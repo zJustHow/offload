@@ -57,8 +57,12 @@ USE
   tools [--computer]                       list what the assistant can do, and what each tool needs
   apps list | add <name> [--env K=V,K=keychain:acct] [--required] [--read-only] [--no-redact] [--timeout S] [--tools a,b] -- <command> [args...]
   apps remove <name> | enable <name> | disable <name> | test [name]   connect assistant apps (MCP servers)
-  suggestions [list | dismiss <id> | done <id>]
-  mcp                                      MCP server on stdio for Claude Desktop / Claude Code
+  suggestions [list | dismiss <id> | done <id> [what you actually sent]]
+  notify --app <bundle-id> --from <sender> [--thread T] [--dry] <text>   decide what to do with a notification and log it (nothing is shown)
+  notifications [--db FILE] [status | probe | replies [--hours N] | poll [--dry] [--backfill HOURS] | watch [--interval S] | ignore <app>... | unignore <app>...]
+                                           read the Mac's notification centre (needs Full Disk Access) and log what would be done; nothing is shown
+  episodes [stats | list [--limit N]]      the decision log the assistant learns your preferences from
+  mcp                                     MCP server on stdio for Claude Desktop / Claude Code
   eval                                     compare retrieval strategies on the bundled corpus
   schedule <install|uninstall|status>      run the cycle nightly through launchd
   reset --yes                              delete the index (not your notes or source files)
@@ -67,7 +71,7 @@ USE
 let argv = Array(CommandLine.arguments.dropFirst())
 guard let command = argv.first else { out(usage); exit(0) }
 let rest = Array(argv.dropFirst())
-let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host"]
+let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "messages-db", "hours"]
 let args = Args(rest, valueFlags: valueFlags)
 
 do {
@@ -86,6 +90,9 @@ do {
     case "tools": try await Commands.tools(args)
     case "apps": try await Commands.apps(args, raw: rest)
     case "suggestions": try Commands.suggestions(args)
+    case "notify": try await Commands.notify(args)
+    case "notifications": try await Commands.notifications(args)
+    case "episodes": try Commands.episodes(args)
     case "mcp": try await Commands.mcp(args)
     case "eval": try await Commands.eval()
     case "schedule": try Commands.schedule(args)

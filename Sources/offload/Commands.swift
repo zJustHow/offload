@@ -49,7 +49,7 @@ enum Commands {
         case .apple: return "Apple on-device"
         case .openaiCompatible: return "\(p.model ?? "?") @ \(p.baseURL ?? "?")"
         case .anthropic: return "Anthropic API \(p.model ?? "?")"
-        case .claudeCLI: return "Claude subscription (claude CLI)\(p.model.map { " " + $0 } ?? "")\(p.memoryTools == true ? ", looks things up itself" : "")\(p.agentTools == true ? ", carries out tasks itself" : "")"
+        case .claudeCLI: return "Claude subscription (claude CLI)\(p.model.map { " " + $0 } ?? "")\(p.memoryTools == true ? ", looks things up itself" : "")\(p.agentTools == true ? ", carries out tasks itself" : "")\(p.agentTools == true && p.vision == true ? ", sees screenshots" : "")"
         case .codexCLI: return "ChatGPT subscription (codex CLI)\(p.model.map { " " + $0 } ?? "")"
         }
     }
@@ -86,7 +86,8 @@ enum Commands {
                 profile = ModelProfile(provider: .anthropic, model: a.flags["model"])
                 if profile.model == nil { fail("--model is required") }
             case "claude-cli":
-                profile = ModelProfile(provider: .claudeCLI, model: a.flags["model"], memoryTools: a.has("memory-tools") ? true : nil, agentTools: a.has("agent-tools") ? true : nil)
+                profile = ModelProfile(provider: .claudeCLI, model: a.flags["model"], vision: a.has("vision") ? true : nil, memoryTools: a.has("memory-tools") ? true : nil, agentTools: a.has("agent-tools") ? true : nil)
+                if a.has("vision"), !a.has("agent-tools") { fail("--vision for claude-cli lets Claude see screenshots while it carries out tasks, so it needs --agent-tools") }
                 if a.has("memory-tools") || a.has("agent-tools"), role != "assistant" { fail("--memory-tools and --agent-tools apply to the assistant role only: triage and knowledge read untrusted text and write notes, so they never get tools") }
             case "codex-cli": profile = ModelProfile(provider: .codexCLI, model: a.flags["model"])
             default: fail("unknown provider '\(provider)' (apple, openai, ollama, lmstudio, anthropic, claude-cli, codex-cli)")
@@ -327,6 +328,8 @@ enum Commands {
         overrides.policy = policy
         if a.has("plan") { overrides.planFirst = true }
         overrides.useMCP = !a.has("no-mcp")
+        // A task about something that just arrived is a notification the assistant should have noticed.
+        _ = try? rt.store.linkSelfTask(task)
 
         let (agent, notice) = await rt.makeAgent(
             computer: computer,
@@ -437,9 +440,12 @@ enum Commands {
                 if !c.sources.isEmpty { out("  sources: \(c.sources.joined(separator: ", "))") }
                 out()
             }
+            try rt.store.markCardsShown(ids: cards.map(\.id))    // listed here, so a suggestion that later expires was seen
         case "dismiss", "done":
             guard a.positional.count >= 2 else { fail("usage: suggestions \(a.positional[0]) <id>") }
-            try rt.store.setCardStatus(id: a.positional[1], status: a.positional[0] == "dismiss" ? "dismissed" : "done")
+            // `done <id> <text>`: what was actually sent, so a changed draft is learned from.
+            let sent = a.positional.dropFirst(2).joined(separator: " ")
+            try rt.store.setCardStatus(id: a.positional[1], status: a.positional[0] == "dismiss" ? "dismissed" : "done", finalText: sent.isEmpty ? nil : sent)
             out("OK")
         default: fail("usage: suggestions [list|dismiss <id>|done <id>]")
         }

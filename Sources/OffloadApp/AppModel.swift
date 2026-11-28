@@ -171,6 +171,11 @@ final class AppModel: ObservableObject {
 
     func setEditing(_ value: Bool) { editing.value = value }
 
+    /// The suggestions window is open: whatever expires unanswered from now on was seen.
+    func cardsShown() {
+        try? runtime?.store.markCardsShown(ids: cards.map(\.id))
+    }
+
     func setCard(_ card: Card, status: String) {
         try? runtime?.store.setCardStatus(id: card.id, status: status)
         refreshCounts()
@@ -267,6 +272,7 @@ final class AppModel: ObservableObject {
                 }
                 edgeGlow.show()                       // the whole display glows while the assistant has the mouse
                 defer { edgeGlow.hide() }
+                _ = try? rt.store.linkSelfTask(text)   // a task about something that just arrived: a notification worth noticing
                 let (agent, toolNotice) = await rt.makeAgent(
                     computer: MacComputerController(),
                     confirm: { [notch] description in await notch.requestConfirmation(description) },

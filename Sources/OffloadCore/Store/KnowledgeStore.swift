@@ -30,6 +30,7 @@ public final class KnowledgeStore: @unchecked Sendable {
             try db.run("INSERT OR IGNORE INTO meta(key,value) SELECT 'read.' || bucket, '1' FROM items GROUP BY bucket")
             try db.run("INSERT INTO meta(key,value) VALUES('migrate.read-markers', '1')")
         }
+        try ensureEpisodeTables()
     }
 
     public convenience init(path: String) throws { try self.init(db: Database(path: path)) }

@@ -31,7 +31,7 @@ struct SuggestionsView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .onAppear { appeared = true }
+        .onAppear { appeared = true; model.cardsShown() }
     }
 }
 
