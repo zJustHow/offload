@@ -208,6 +208,25 @@ final class AgentDelegationTests: XCTestCase {
         XCTAssertEqual(result.status, .failed("model unavailable: claude is not logged in"))
     }
 
+    func testScreenshotsReachTheModelOnlyWhenTheUserAllowedIt() async throws {
+        let withPictures = Box<Bool>(false), hint = Box<String>("")
+        let allowed = DelegatingMockModel(taskVision: true) { _, client in
+            withPictures.mutate { $0 = (try? client.call("screenshot", arguments: [:]))?.image != nil }
+            return "done"
+        }
+        _ = await agent(allowed).run(task: "t")
+        XCTAssertTrue(withPictures.value, "with the option on, the picture travels back through the bridge")
+
+        let notAllowed = DelegatingMockModel(taskVision: false) { _, client in
+            let r = try client.call("screenshot", arguments: [:])
+            hint.mutate { $0 = r.text + (r.image == nil ? "|no image" : "|IMAGE") }
+            return "done"
+        }
+        _ = await agent(notAllowed).run(task: "t")
+        XCTAssertTrue(hint.value.contains("cannot see images") && hint.value.hasSuffix("|no image"), "by default it is told to read the screen as text: \(hint.value)")
+        XCTAssertFalse(ModelCapabilities(contextChars: 1, isLocal: false).taskVision)
+    }
+
     func testAHostedModelIsGivenATaskWithIdentifiersRemoved() async throws {
         let inner = DelegatingMockModel(isLocal: false) { _, _ in "ok" }
         let hosted = RedactingModel(inner)

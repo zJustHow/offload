@@ -61,13 +61,13 @@ public struct ClaudeCLIModel: LanguageModel {
         }
     }
 
-    public init(executable: URL? = nil, model: String? = nil, timeout: TimeInterval = 300, contextChars: Int = 500_000, memoryServer: MemoryServer? = nil, taskServer: MemoryServer? = nil) throws {
+    public init(executable: URL? = nil, model: String? = nil, timeout: TimeInterval = 300, contextChars: Int = 500_000, memoryServer: MemoryServer? = nil, taskServer: MemoryServer? = nil, taskVision: Bool = false) throws {
         guard let exe = executable ?? Subprocess.locate("claude"), FileManager.default.isExecutableFile(atPath: exe.path) else {
             throw LLMError.unavailable("the `claude` command was not found. Install Claude Code and run `claude auth login`.")
         }
         self.executable = exe; self.model = model; self.timeout = timeout; self.memoryServer = memoryServer; self.taskServer = taskServer
         self.name = "claude-cli" + (model.map { ":\($0)" } ?? "")
-        self.capabilities = ModelCapabilities(vision: false, contextChars: contextChars, isLocal: false, canLookUp: memoryServer != nil, runsOwnLoop: taskServer != nil)
+        self.capabilities = ModelCapabilities(vision: false, contextChars: contextChars, isLocal: false, canLookUp: memoryServer != nil, runsOwnLoop: taskServer != nil, taskVision: taskServer != nil && taskVision)
     }
 
     static func arguments(system: String?, model: String?, memoryServer: MemoryServer? = nil) -> [String] {

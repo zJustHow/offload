@@ -357,7 +357,8 @@ public final class Agent: @unchecked Sendable {
 
     private func makeToolbox(state: AgentRunState, onEvent: (@Sendable (AgentEvent) -> Void)?) -> (ToolRegistry, ToolDispatcher) {
         let registry = ToolRegistry()
-        let vision = model.capabilities.vision
+        // A model that runs its own loop sees what the tools return, if the user allowed it; an ordinary request's images are separate.
+        let vision = model.capabilities.runsOwnLoop ? model.capabilities.taskVision : model.capabilities.vision
         for t in [MemoryTools.searchMemory(memory), MemoryTools.readNote(memory), MemoryTools.readItem(memory)] { registry.register(t) }
         // A model that can handle a longer tool list can also browse: the folder tree, and several notes at once.
         // Without them a search that misses leaves it with nothing to try but asking the user.

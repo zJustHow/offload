@@ -286,6 +286,11 @@ private struct ModelPicker: View {
                     Toggle("Let Claude carry out “Do” tasks itself", isOn: Binding(get: { profile.agentTools == true }, set: { profile.agentTools = $0 ? true : nil }))
                     Text("Claude plans and calls the same tools Offload's own assistant has (notes, the web if you turned it on, connected apps, operating your Mac). Every call still runs inside Offload, which asks you before anything risky, shows progress in the notch, and cleans what Claude reads.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if profile.agentTools == true {
+                        Toggle("Let Claude see screenshots", isOn: Binding(get: { profile.vision == true }, set: { profile.vision = $0 ? true : nil }))
+                        Text("Without this Claude can only read the screen as text, so it cannot tell where to click on an ordinary page. With it, screenshots of your whole screen are sent to Anthropic. Unlike text, a picture cannot be cleaned of card numbers or passwords first: close anything private before a task.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
             case .openaiCompatible:
                 TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 }))
@@ -322,12 +327,12 @@ private struct PrivacyTab: View {
             }
             Section("What is never kept") {
                 note("Medical, financial and other very private items are skipped entirely. Card numbers, ID numbers, passports and passwords are removed from text before it is stored.")
+                note("Notifications: the text is read to decide what to do and then dropped. Only who it came from (as a code only this Mac can read) and what happened next are kept. Your replies in Messages are seen as when and where, never what.")
             }
         }
         .formStyle(.grouped)
     }
 
-                note("Notifications: the text is read to decide what to do and then dropped. Only who it came from (as a code only this Mac can read) and what happened next are kept. Your replies in Messages are seen as when and where, never what.")
     private func row(_ title: String, _ url: URL?) -> some View {
         LabeledContent(title) {
             HStack {

@@ -78,8 +78,11 @@ public struct ModelCapabilities: Sendable {
     /// The backend can carry out a whole task itself, calling the assistant's tools back in this process
     /// through a `ToolHost` (`runTask`), instead of being asked for one action per turn.
     public var runsOwnLoop: Bool
-    public init(vision: Bool = false, contextChars: Int, isLocal: Bool, nativeTools: Bool = false, canLookUp: Bool = false, runsOwnLoop: Bool = false) {
-        self.vision = vision; self.contextChars = contextChars; self.isLocal = isLocal; self.nativeTools = nativeTools; self.canLookUp = canLookUp; self.runsOwnLoop = runsOwnLoop
+    /// A backend that runs its own loop can be shown screenshots the tools return, while still ignoring images in an
+    /// ordinary request (`vision`). Opt-in: a screenshot cannot be scanned for card numbers or passwords before it is sent.
+    public var taskVision: Bool
+    public init(vision: Bool = false, contextChars: Int, isLocal: Bool, nativeTools: Bool = false, canLookUp: Bool = false, runsOwnLoop: Bool = false, taskVision: Bool = false) {
+        self.vision = vision; self.contextChars = contextChars; self.isLocal = isLocal; self.nativeTools = nativeTools; self.canLookUp = canLookUp; self.runsOwnLoop = runsOwnLoop; self.taskVision = taskVision
     }
 }
 

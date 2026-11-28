@@ -8,6 +8,8 @@ public struct ModelProfile: Codable, Equatable, Sendable {
     public var model: String?
     /// Keychain account holding the API key (keys never live in the config file).
     public var keyAccount: String?
+    /// OpenAI-compatible: the model accepts images. Claude subscription: Claude may be shown screenshots while it carries
+    /// out "Do" tasks (`agentTools`). Screenshots are not scanned for card numbers or passwords before they are sent.
     public var vision: Bool?
     /// Use the provider's native tool calling for the assistant. On by default for Anthropic; off
     /// for OpenAI-compatible servers, where support depends on the model (set it when yours has it).

@@ -107,7 +107,7 @@ public final class Runtime: @unchecked Sendable {
         case .openaiCompatible:
             guard let base = p.baseURL.flatMap(URL.init(string:)), let model = p.model else { throw LLMError.unavailable("model profile needs baseURL and model") }
             return OpenAICompatibleModel(baseURL: base, model: model, apiKey: p.keyAccount.flatMap { Keychain.get(account: $0) }, vision: p.vision ?? false, nativeTools: p.nativeTools ?? false)
-        case .claudeCLI: return try ClaudeCLIModel(model: p.model, memoryServer: memoryServer, taskServer: taskServer)
+        case .claudeCLI: return try ClaudeCLIModel(model: p.model, memoryServer: memoryServer, taskServer: taskServer, taskVision: p.vision == true)
         case .codexCLI: return try CodexCLIModel(model: p.model)
         case .anthropic:
             guard let model = p.model, let account = p.keyAccount, let key = Keychain.get(account: account) else {

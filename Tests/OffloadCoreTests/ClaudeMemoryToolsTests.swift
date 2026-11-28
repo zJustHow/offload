@@ -134,6 +134,10 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertTrue(model.capabilities.runsOwnLoop)
         XCTAssertFalse(model.capabilities.canLookUp, "tasks and lookups are separate switches")
         XCTAssertFalse(try ClaudeCLIModel(executable: fake).capabilities.runsOwnLoop)
+        XCTAssertFalse(model.capabilities.taskVision, "screenshots are off unless asked for")
+        XCTAssertTrue(try ClaudeCLIModel(executable: fake, taskServer: server, taskVision: true).capabilities.taskVision)
+        XCTAssertFalse(try ClaudeCLIModel(executable: fake, taskVision: true).capabilities.taskVision, "the option means nothing without tasks")
+        XCTAssertFalse(try ClaudeCLIModel(executable: fake, taskServer: server, taskVision: true).capabilities.vision, "an ordinary request still ignores images")
 
         let task = DelegatedTask(system: "SYS", task: "THE TASK: add a note", endpoint: .init(socketPath: "/tmp/x/s", token: "t0k"), tools: ["propose_note_edit"])
         let reply = try await model.runTask(task)

@@ -98,8 +98,8 @@ final class DelegatingMockModel: LanguageModel, @unchecked Sendable {
     private var _tasks: [DelegatedTask] = []
     private let script: @Sendable (DelegatedTask, ToolHostClient) async throws -> String
 
-    init(isLocal: Bool = false, script: @escaping @Sendable (DelegatedTask, ToolHostClient) async throws -> String) {
-        capabilities = ModelCapabilities(vision: false, contextChars: 100_000, isLocal: isLocal, runsOwnLoop: true)
+    init(isLocal: Bool = false, taskVision: Bool = false, script: @escaping @Sendable (DelegatedTask, ToolHostClient) async throws -> String) {
+        capabilities = ModelCapabilities(vision: false, contextChars: 100_000, isLocal: isLocal, runsOwnLoop: true, taskVision: taskVision)
         self.script = script
     }
 
