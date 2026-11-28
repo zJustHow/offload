@@ -10,6 +10,23 @@ public protocol ComputerController: Sendable {
     func openApp(_ name: String) async throws
     func openURL(_ url: URL) async throws
     func openFile(path: String) async throws
+    /// The front window's controls and text, read from its accessibility tree, each control numbered. The numbers
+    /// stay valid until the next call. Cheaper and more exact than a screenshot, when the app exposes its controls.
+    func uiSnapshot() async throws -> UISnapshot
+    /// Acts on a numbered control the way a person would: presses a button, focuses a field. Says what it did.
+    func press(element id: Int) async throws -> String
+    /// Replaces the text of a numbered field. Says what the field shows afterwards if that differs.
+    func setValue(element id: Int, to text: String) async throws -> String
+    /// How the last snapshot named a control (`button "Send"`), for approvals and the irreversibility check.
+    func elementName(_ id: Int) -> String?
+}
+
+/// A controller that cannot read accessibility trees: the tools fall back to screenshots.
+public extension ComputerController {
+    func uiSnapshot() async throws -> UISnapshot { throw ComputerError.unsupported("this computer cannot read the accessibility tree") }
+    func press(element id: Int) async throws -> String { throw ComputerError.unsupported("this computer cannot press controls by id") }
+    func setValue(element id: Int, to text: String) async throws -> String { throw ComputerError.unsupported("this computer cannot set fields by id") }
+    func elementName(_ id: Int) -> String? { nil }
 }
 
 public struct AgentAction: Sendable, Equatable {
@@ -58,13 +75,15 @@ public enum RiskClassifier {
         pattern: #"\b(send|submit|purchase|buy|pay|payment|checkout|place (the )?order|delete|remove|erase|post|publish|transfer|wire|book|reserve|subscribe|confirm|authorize|approve|sign|apply|unsubscribe|reply all)\b"#, options: [.caseInsensitive])
     private static let chinese = ["发送", "提交", "购买", "支付", "付款", "下单", "删除", "移除", "发布", "转账", "预订", "订阅", "确认", "授权", "同意", "签署", "申请", "退订"]
 
-    public static func isIrreversible(_ a: AgentAction) -> Bool {
-        let actionTools: Set<String> = ["click", "type", "key", "open_url"]
+    /// `target`: what the action touches, as the tool describes it. `press` takes only an id, so the words that matter
+    /// (`button "Send"`) are in the control's name, not in the arguments.
+    public static func isIrreversible(_ a: AgentAction, target: String = "") -> Bool {
+        let actionTools: Set<String> = ["click", "type", "key", "open_url", "press", "set_value"]
         guard actionTools.contains(a.tool) else { return false }
         if a.declaredIrreversible { return true }
         // A bare Return/Enter key press submits whatever form is focused.
         if a.tool == "key", ["return", "enter", "cmd+return", "cmd+enter"].contains((a.args.string("combo") ?? "").lowercased()) { return true }
-        let text = a.thought + " " + a.args.values.map { $0.shortDescription(limit: 2_000) }.joined(separator: " ")
+        let text = a.thought + " " + target + " " + a.args.values.map { $0.shortDescription(limit: 2_000) }.joined(separator: " ")
         let ns = text as NSString
         if english.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil { return true }
         return chinese.contains { text.contains($0) }
@@ -138,7 +157,7 @@ public final class Agent: @unchecked Sendable {
 
     private var usesNativeTools: Bool { (options.nativeTools ?? true) && model.capabilities.nativeTools }
 
-    private static let computerToolNames: Set<String> = ["open_source", "screenshot", "screen_text", "click", "type", "key", "scroll", "open_app", "open_url"]
+    private static let computerToolNames: Set<String> = ["open_source", "ui_tree", "press", "set_value", "screenshot", "screen_text", "click", "type", "key", "scroll", "open_app", "open_url"]
 
     // MARK: - Run
 
@@ -450,7 +469,8 @@ public final class Agent: @unchecked Sendable {
                 return await confirm(text)
             },
             backstop: { call, _ in
-                RiskClassifier.isIrreversible(AgentAction(thought: call.thought, tool: call.name, args: call.arguments, declaredIrreversible: call.declaredIrreversible)) ? RiskClassifier.reason : nil
+                let target = ["press", "set_value"].contains(call.name) ? registry.tool(named: call.name)?.describe(call.arguments) ?? "" : ""
+                return RiskClassifier.isIrreversible(AgentAction(thought: call.thought, tool: call.name, args: call.arguments, declaredIrreversible: call.declaredIrreversible), target: target) ? RiskClassifier.reason : nil
             },
             observer: options.observer)
         dispatcher.readOnlyOnly = state.planning
@@ -502,7 +522,8 @@ public final class Agent: @unchecked Sendable {
         var rules = """
             Rules:
             - Check memory before asking the user. Never invent personal facts; if they are not found, ask.
-            - Look at the screen before acting and verify the result afterwards.
+            - Look at the screen before acting and verify the result afterwards. Look with ui_tree first and act on its ids \
+            with press and set_value; take a screenshot and click by position only when ui_tree does not show what you need.
             - \(flag): sending, submitting, \
             paying, buying, booking, deleting, posting, signing. The user is asked before it runs.
             - If a tool is denied or the user declines, do not retry it; find another way or finish with COULD_NOT.

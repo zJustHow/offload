@@ -13,6 +13,16 @@ final class FakeComputer: ComputerController, @unchecked Sendable {
     func openApp(_ name: String) async throws { record("openApp \(name)") }
     func openURL(_ url: URL) async throws { record("openURL \(url.absoluteString)") }
     func openFile(path: String) async throws { record("openFile \(path)") }
+    /// The front window's tree, as an app with accessible controls would show it. nil: the app shows none, the way a
+    /// controller without accessibility support behaves.
+    var tree: UISnapshot?
+    func uiSnapshot() async throws -> UISnapshot {
+        guard let tree else { throw ComputerError.unsupported("no tree") }
+        record("ui_tree"); return tree
+    }
+    func press(element id: Int) async throws -> String { record("press \(id)"); return "pressed \(elementName(id) ?? "?")" }
+    func setValue(element id: Int, to text: String) async throws -> String { record("set \(id) \(text)"); return "set \(elementName(id) ?? "?")" }
+    func elementName(_ id: Int) -> String? { tree?.element(id)?.name }
 }
 
 /// Replays canned model replies in order and records every request.
@@ -221,3 +231,66 @@ final class Box<T>: @unchecked Sendable {
     func mutate(_ f: (inout T) -> Void) { lock.lock(); f(&_value); lock.unlock() }
 }
 extension Box where T == [String] { func append(_ s: String) { mutate { $0.append(s) } } }
+
+/// Looking with the accessibility tree first, and with a screenshot only when it shows nothing to act on.
+extension AgentTests {
+    func mailTree() -> UISnapshot {
+        UITreeBuilder.build(app: "Mail", window: RawUINode(role: "AXWindow", title: "New Message", frame: CGRect(x: 0, y: 0, width: 800, height: 600), children: [
+            RawUINode(role: "AXTextField", title: "To", frame: CGRect(x: 10, y: 10, width: 300, height: 20)),
+            RawUINode(role: "AXButton", title: "Cancel", frame: CGRect(x: 10, y: 50, width: 60, height: 20)),
+            RawUINode(role: "AXButton", title: "Send", frame: CGRect(x: 100, y: 50, width: 60, height: 20)),
+        ]))
+    }
+
+    func testTheTreeIsReadAndActedOnByIdWithoutAScreenshot() async {
+        let computer = FakeComputer(); computer.tree = mailTree()
+        let replies = Replies([
+            #"{"thought":"look","tool":"ui_tree","args":{}}"#,
+            #"{"thought":"fill in the address","tool":"set_value","args":{"id":1,"text":"alvarez@example.com"}}"#,
+            #"{"thought":"close it","tool":"press","args":{"id":2}}"#,
+            #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"ok"}}"#,
+        ])
+        let result = await makeAgent(replies, vision: true, computer: computer, confirm: { _ in XCTFail("nothing here needs asking"); return false }).run(task: "t")
+        XCTAssertEqual(result.status, .done)
+        let looked = replies.requests[1].messages.last!
+        XCTAssertTrue(looked.text.contains(#"[3] button "Send""#), "the model reads the controls: \(looked.text)")
+        XCTAssertTrue(looked.images.isEmpty, "no picture is sent when the tree has controls")
+        XCTAssertTrue(replies.requests[3].messages.last!.text.contains("pressed button \"Cancel\". Front window now:"), "after acting it sees the window again")
+        XCTAssertEqual(computer.log, ["ui_tree", "set 1 alvarez@example.com", "ui_tree", "press 2", "ui_tree"])
+        XCTAssertTrue(replies.requests[0].messages[0].text.contains("Look with ui_tree first"))
+    }
+
+    func testAnAppWithoutControlsFallsBackToAScreenshotInTheSameCall() async {
+        let computer = FakeComputer()   // no tree: the app draws its own interface
+        let replies = Replies([
+            #"{"thought":"look","tool":"ui_tree","args":{}}"#,
+            #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"ok"}}"#,
+        ])
+        _ = await makeAgent(replies, vision: true, computer: computer).run(task: "t")
+        let looked = replies.requests[1].messages.last!
+        XCTAssertEqual(looked.images.count, 1, "the screenshot comes back from the same call")
+        XCTAssertTrue(looked.text.contains("screenshot instead"), looked.text)
+        XCTAssertEqual(computer.log, ["screenshot"])
+    }
+
+    func testPressingSendIsCaughtByTheControlsNameEvenWhenTheThoughtSaysNothing() async {
+        let computer = FakeComputer(); computer.tree = mailTree()
+        let replies = Replies([
+            #"{"thought":"look","tool":"ui_tree","args":{}}"#,
+            #"{"thought":"next step","tool":"press","args":{"id":3},"risk":"none"}"#,
+        ])
+        let asked = Box<[String]>([])
+        let result = await makeAgent(replies, computer: computer, confirm: { asked.append($0); return false }).run(task: "Email my landlord")
+        XCTAssertEqual(asked.value.count, 1)
+        XCTAssertTrue(asked.value.first?.contains(#"press [3] button "Send""#) == true, "the user is told what will be pressed: \(asked.value)")
+        XCTAssertFalse(computer.log.contains("press 3"), "a declined press never happens")
+        XCTAssertEqual(result.status, .couldNot)
+    }
+
+    func testRiskClassifierReadsWhatAPressTouches() {
+        let press = AgentAction(thought: "continue", tool: "press", args: ["id": 7])
+        XCTAssertTrue(RiskClassifier.isIrreversible(press, target: #"press [7] button "Submit order""#))
+        XCTAssertTrue(RiskClassifier.isIrreversible(press, target: #"press [7] button "发送""#))
+        XCTAssertFalse(RiskClassifier.isIrreversible(press, target: #"press [7] button "Cancel""#))
+    }
+}

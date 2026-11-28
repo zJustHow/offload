@@ -1,7 +1,8 @@
 import AppKit
 
 // A target for the computer-control tools: one opaque, full-screen window that covers everything else on the
-// display, and writes a JSON line for every real event it receives (clicks, keys, scrolls) to a log file.
+// display, and writes a JSON line for every real event it receives (clicks, keys, scrolls) to a log file. Its big buttons
+// are only drawn, so accessibility cannot see them; the DELTA button and NAME field below them are real controls.
 //
 //   offload-target --log <file> [--code 4821] [--timeout 60]
 //
@@ -73,6 +74,9 @@ final class Root: NSView {
     override var acceptsFirstResponder: Bool { true }
     var typed = "" { didSet { needsDisplay = true } }
     var scroller: ScrollPane!
+    /// Real AppKit controls, unlike the buttons above, which are only drawn: these are what an accessibility tree lists.
+    let delta = NSButton(title: "DELTA", target: nil, action: nil)
+    let nameField = NSTextField(frame: .zero)
     let buttons: [(name: String, frame: NSRect, color: NSColor)]
     let quit: NSRect
     let typeBox: NSRect, scrollBox: NSRect
@@ -102,7 +106,14 @@ final class Root: NSView {
             log(["event": "offset", "x": Double(b.origin.x), "y": Double(b.origin.y)])
         }
         addSubview(scroller)
+        delta.frame = NSRect(x: 200, y: 830, width: 200, height: 40)
+        delta.target = self; delta.action = #selector(deltaPressed)
+        nameField.frame = NSRect(x: 440, y: 836, width: 420, height: 28)
+        nameField.placeholderString = "NAME"
+        addSubview(delta); addSubview(nameField)
     }
+
+    @objc func deltaPressed() { log(["event": "delta", "field": nameField.stringValue]) }
     required init?(coder: NSCoder) { fatalError() }
 
     func text(_ s: String, at p: NSPoint, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .white, mono: Bool = false) {
@@ -180,6 +191,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 "screen": [Double(screen.frame.width), Double(screen.frame.height)], "backingScale": Double(screen.backingScaleFactor),
                 "buttons": Dictionary(uniqueKeysWithValues: root.buttons.map { ($0.name, [Double($0.frame.midX), Double($0.frame.midY)]) }),
                 "typeBox": [Double(root.typeBox.midX), Double(root.typeBox.midY)], "scrollBox": [Double(root.scrollBox.midX), Double(root.scrollBox.midY)],
+                "delta": [Double(root.delta.frame.midX), Double(root.delta.frame.midY)],
             ])
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { log(["event": "quit", "reason": "timeout"]); NSApp.terminate(nil) }

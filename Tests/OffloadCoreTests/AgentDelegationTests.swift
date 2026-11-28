@@ -37,7 +37,7 @@ final class AgentDelegationTests: XCTestCase {
         XCTAssertEqual(result.summary, "All done.")
         let task = try XCTUnwrap(model.tasks.first)
         let offered = Set(task.tools)
-        for expected in ["search_memory", "read_note", "read_item", "click", "type", "key", "scroll", "open_app", "open_url", "open_source", "screenshot", "screen_text",
+        for expected in ["search_memory", "read_note", "read_item", "click", "type", "key", "scroll", "open_app", "open_url", "open_source", "screenshot", "screen_text", "ui_tree", "press", "set_value",
                          "propose_note_edit", "mcp__notes__add", "ask_user", "todo_write"] {
             XCTAssertTrue(offered.contains(expected), "\(expected) is offered; got \(offered.sorted())")
         }

@@ -314,6 +314,51 @@ final class ComputerControlLiveTests: XCTestCase {
         }
     }
 
+    /// The accessibility path on a real window: the real controls are listed and acted on by id, with no mouse and no
+    /// screenshot, and the controls that are only drawn are not listed, which is when the tools fall back to a screenshot.
+    func testTheTreeListsRealControlsAndActsOnThem() async throws {
+        let code = String(Int.random(in: 1000...9999))
+        let ready = try launchTarget(code: code)
+        let pid = Int32(ready["pid"] as? Int ?? 0)
+        let computer = MacComputerController()
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try guardTarget(pid: pid, "the first screenshot")
+        guard try OCR.recognize(imageData: try await computer.screenshot()).contains(code) else { throw StopTest("the target is not what the screenshot shows; nothing was done") }
+
+        let started = Date()
+        var tree = try await computer.uiSnapshot()
+        print("read in \(String(format: "%.2f", Date().timeIntervalSince(started))) s:\n\(tree.rendered)")
+        guard let delta = tree.elements.first(where: { $0.name == #"button "DELTA""# })?.id,
+              let field = tree.elements.first(where: { $0.role == "text field" && $0.label == "NAME" })?.id else {
+            throw StopTest("the tree does not list the target's real controls; nothing was done")
+        }
+        XCTAssertFalse(tree.rendered.contains("ALPHA"), "drawn buttons are invisible to accessibility")
+        // Its listed position is where the button really is, in the same pixels a click takes.
+        let centre = ready["delta"] as? [Double] ?? [0, 0]
+        if let at = tree.element(delta)?.center, let shot = CGImageSourceCreateWithData(try await computer.screenshot() as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+            let k = Double(shot.width) / (ready["screen"] as? [Double] ?? [1])[0]
+            XCTAssertEqual(Double(at.x), centre[0] * k, accuracy: 2); XCTAssertEqual(Double(at.y), centre[1] * k, accuracy: 2)
+        }
+
+        try guardTarget(pid: pid, "setting the field")
+        let set = try await computer.setValue(element: field, to: "offload 你好")
+        tree = try await computer.uiSnapshot()
+        XCTAssertEqual(tree.elements.first { $0.label == "NAME" || $0.value == "offload 你好" }?.value, "offload 你好", "set_value: \(set)")
+
+        try guardTarget(pid: pid, "pressing DELTA")
+        let pressed = try await computer.press(element: tree.elements.first { $0.name == #"button "DELTA""# }!.id!)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(pressed.hasPrefix("pressed"), pressed)
+        XCTAssertEqual(events().last { $0["event"] as? String == "delta" }?["field"] as? String, "offload 你好", "the button's action ran, and saw the field's new text")
+        XCTAssertTrue(clicks().isEmpty, "no mouse was used")
+
+        try guardTarget(pid: pid, keys: true, "focusing the field")
+        let focused = try await computer.press(element: tree.elements.first { $0.value == "offload 你好" }!.id!)
+        XCTAssertTrue(focused.hasPrefix("focused"), focused)
+        let after = try await computer.uiSnapshot()
+        XCTAssertEqual(after.elements.first { $0.role == "text field" }?.focused, true)
+    }
+
     /// The tool says "negative scrolls down". In a real scroll view: which way does the content go for each sign, on each axis?
     func testScrollDirectionInARealScrollView() async throws {
         let ready = try launchTarget(code: String(Int.random(in: 1000...9999)))

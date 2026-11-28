@@ -16,9 +16,12 @@ public enum ComputerPermissions {
 }
 
 public enum ComputerError: Error, CustomStringConvertible {
-    case permission(String), noDisplay, encoding, badKey(String)
+    case permission(String), noDisplay, encoding, badKey(String), unsupported(String), staleElement(Int), accessibility(String)
     public var description: String {
         switch self {
+        case .unsupported(let m): return m
+        case .staleElement(let id): return "there is no control [\(id)] in the last ui_tree; call ui_tree again"
+        case .accessibility(let m): return m
         case .permission(let m): return "permission needed: \(m)"
         case .noDisplay: return "no display found"
         case .encoding: return "could not encode the screenshot"
@@ -40,6 +43,10 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
     private var pointsPerPixelY: CGFloat = 1
     private var origin: CGPoint = .zero
     private var lastScroll = Date.distantPast
+    /// Whether the pixel geometry above came from a real screenshot, rather than from the display's size.
+    private var measured = false
+    /// The live elements behind the last `uiSnapshot`, so the ids in it can be acted on.
+    private var tree: AccessibilityTable?
     /// A scroll view treats wheel events that follow each other closely as one gesture and can ignore the second axis:
     /// measured on a real scroll view, a horizontal scroll 0.5 s after a vertical one did nothing, 0.8 s did. Keeping scrolls this far
     /// apart makes each one its own gesture.
@@ -83,7 +90,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
     private func markScroll() { lock.lock(); lastScroll = Date(); lock.unlock() }
 
     private func setGeometry(scaleX: CGFloat, scaleY: CGFloat, origin: CGPoint) {
-        lock.lock(); pointsPerPixelX = scaleX; pointsPerPixelY = scaleY; self.origin = origin; lock.unlock()
+        lock.lock(); pointsPerPixelX = scaleX; pointsPerPixelY = scaleY; self.origin = origin; measured = true; lock.unlock()
     }
 
     private func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -91,9 +98,29 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         return CGPoint(x: origin.x + CGFloat(x) * pointsPerPixelX, y: origin.y + CGFloat(y) * pointsPerPixelY)
     }
 
+    /// Screenshot pixels for a global point, the inverse of `point`, or nil when it is not on the captured display. Before
+    /// any screenshot the geometry is worked out from the display's size the same way a screenshot would be scaled, so a
+    /// position listed by `uiSnapshot` can be clicked straight away.
+    func pixels(for p: CGPoint) -> CGPoint? {
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        lock.lock(); defer { lock.unlock() }
+        if !measured {
+            let k = min(1, longEdge / max(bounds.width, bounds.height, 1))
+            pointsPerPixelX = 1 / k; pointsPerPixelY = 1 / k; origin = bounds.origin
+        }
+        guard bounds.contains(p) else { return nil }
+        return CGPoint(x: (p.x - origin.x) / pointsPerPixelX, y: (p.y - origin.y) / pointsPerPixelY)
+    }
+
+    func withTree<T>(_ body: (inout AccessibilityTable?) -> T) -> T { lock.lock(); defer { lock.unlock() }; return body(&tree) }
+
     public func click(x: Int, y: Int, double: Bool) async throws {
         guard ComputerPermissions.accessibility else { throw ComputerError.permission("Accessibility") }
-        let p = point(x, y)
+        try await click(at: point(x, y), double: double)
+    }
+
+    /// Clicks a global point with the real mouse.
+    func click(at p: CGPoint, double: Bool) async throws {
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
         try await Task.sleep(nanoseconds: 60_000_000)
         for n in 1...(double ? 2 : 1) {

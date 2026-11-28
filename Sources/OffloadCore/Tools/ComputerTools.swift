@@ -5,11 +5,34 @@ public enum ComputerTools {
     /// `vision`: whether the model can look at images. When it cannot, a screenshot is described
     /// as text (`screen_text`) instead of attached.
     public static func make(computer: ComputerController, memory: MemoryService, vision: Bool) -> [Tool] {
-        /// After any screen action, show the result (as an image when the model can see, else as text).
+        /// After an action by position (click, type, key, scroll), show the result as a picture, the way the model was
+        /// already looking (as an image when it can see, else nothing more).
         @Sendable func acted(_ what: String) async throws -> ToolOutput {
             try await Task.sleep(nanoseconds: 400_000_000)
             let shot = try await computer.screenshot()
             return vision ? .ok(what + "; new screenshot attached", image: shot) : .ok(what)
+        }
+
+        /// The front window, tree first: its numbered controls when the app exposes them, else a screenshot (as an image
+        /// when the model can see, else the text read off it).
+        @Sendable func look(_ what: String) async throws -> ToolOutput {
+            let lead = what.isEmpty ? "" : what + ". "
+            var why = ""
+            do {
+                let tree = try await computer.uiSnapshot()
+                if tree.isUsable { return .ok(lead + "Front window now:\n" + tree.rendered + "\n(take a screenshot if what you need is not listed)") }
+                why = "\(tree.app) shows no controls to accessibility here, so this is a screenshot instead"
+            } catch { why = "the controls could not be read (\(error)), so this is a screenshot instead" }
+            let shot = try await computer.screenshot()
+            if vision { return .ok(lead + why + "; click by position in it.", image: shot) }
+            guard let text = try? OCR.recognize(imageData: shot) else { return .ok(lead + why + ", which could not be read") }
+            return .ok(lead + why + ". Text on screen:\n" + text)
+        }
+
+        /// How an approval names a control: by what the last tree called it, not by its number.
+        @Sendable func named(_ args: JSONObject) -> String {
+            guard let id = args.int("id") else { return "an unknown control" }
+            return "[\(id)] " + (computer.elementName(id) ?? "a control from an earlier ui_tree")
         }
 
         return [
@@ -26,12 +49,36 @@ public enum ComputerTools {
                 return .ok("opened \(uri)", image: try await computer.screenshot())
             },
             FunctionTool(ToolSpec(
-                name: "screenshot", description: "look at the screen (click coordinates are pixels in that image)", promptExample: "{}"
+                name: "ui_tree", description: "list the front window's controls and text, each control with an id for press and set_value; look with this first (falls back to a screenshot when the app shows no controls)",
+                promptExample: "{}"
+            )) { _ in try await look("") },
+            FunctionTool(ToolSpec(
+                name: "press", description: "press a control from the last ui_tree by its id: a button, link, checkbox, tab or menu item; a text field is focused so you can type into it",
+                inputSchema: JSONSchema.object(["id": JSONSchema.integer("the number in [ ] from ui_tree")], required: ["id"]), tier: .act,
+                promptExample: #"{"id": 3}"#
+            ), describe: { "press \(named($0))" }) { args in
+                guard let id = args.int("id") else { return .error("id is required") }
+                let did = try await computer.press(element: id)
+                try await Task.sleep(nanoseconds: 400_000_000)
+                return try await look(did)
+            },
+            FunctionTool(ToolSpec(
+                name: "set_value", description: "replace the text of a field from the last ui_tree by its id (if the app ignores it, press the field and use type)",
+                inputSchema: JSONSchema.object(["id": JSONSchema.integer("the number in [ ] from ui_tree"), "text": JSONSchema.string()], required: ["id", "text"]), tier: .act,
+                promptExample: #"{"id": 3, "text": "..."}"#
+            ), describe: { "set \(named($0)) to \"\(($0.string("text") ?? "").prefix(200))\"" }) { args in
+                guard let id = args.int("id"), let text = args.string("text") else { return .error("id and text are required") }
+                let did = try await computer.setValue(element: id, to: text)
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return try await look(did)
+            },
+            FunctionTool(ToolSpec(
+                name: "screenshot", description: "look at the screen as a picture (click coordinates are pixels in it); use it when ui_tree does not show what you need", promptExample: "{}"
             )) { _ in
                 let shot = try await computer.screenshot()
-                return vision ? .ok("screenshot attached", image: shot) : .ok("this model cannot see images; use screen_text")
+                return vision ? .ok("screenshot attached", image: shot) : .ok("this model cannot see images; use ui_tree or screen_text")
             },
-            FunctionTool(ToolSpec(name: "screen_text", description: "read the text on screen", promptExample: "{}")) { _ in
+            FunctionTool(ToolSpec(name: "screen_text", description: "read the text on screen from a screenshot, when ui_tree does not show it", promptExample: "{}")) { _ in
                 .ok(try OCR.recognize(imageData: try await computer.screenshot()))
             },
             FunctionTool(ToolSpec(
@@ -74,7 +121,8 @@ public enum ComputerTools {
             )) { args in
                 guard let n = args.string("name") else { return .error("name is required") }
                 try await computer.openApp(n)
-                return try await acted("opened \(n)")
+                try await Task.sleep(nanoseconds: 600_000_000)
+                return try await look("opened \(n)")
             },
             FunctionTool(ToolSpec(
                 name: "open_url", description: "open a web or mail link in the default app",
