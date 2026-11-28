@@ -112,7 +112,6 @@ struct KnowledgeView: View {
 
     @ViewBuilder private var detail: some View {
         switch model.mode {
-        case .graph: graphView
         case .edit: editor
         case .read: reader
         }
@@ -175,31 +174,6 @@ struct KnowledgeView: View {
         case .unsaved: Label("Editing", systemImage: "pencil").font(.system(size: 12)).foregroundStyle(Theme.secondary)
         case .failed(let m): Label(m, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1)
         }
-    }
-
-    @ViewBuilder private var graphView: some View {
-        ZStack {
-            AppBackground()
-            if let g = model.graph, g.nodes.count > 1 {
-                GraphView(graph: g, points: model.positions, selection: model.selection) { model.select($0) }
-                VStack { Spacer(); legend(g) }.padding(14)
-            } else if model.graph == nil && !model.notes.isEmpty {
-                VStack(spacing: 12) { ThinkingDot(size: 14); ShimmerText("Arranging your notes…") }
-            } else {
-                ContentUnavailableView("Not much to connect yet", systemImage: "point.3.connected.trianglepath.dotted", description: Text("Notes link to each other with [[double brackets]]. Once there are a few, they appear here as a constellation."))
-            }
-        }
-    }
-
-    private func legend(_ g: KnowledgeGraph) -> some View {
-        HStack(spacing: 14) {
-            ForEach(Array(g.domains.enumerated()), id: \.offset) { i, d in
-                HStack(spacing: 6) { Circle().fill(GraphView.palette[i % GraphView.palette.count]).frame(width: 8, height: 8); Text(d).font(.system(size: 12)).foregroundStyle(Theme.secondary) }
-            }
-            Spacer()
-            Text("\(g.nodes.count) notes · \(g.edges.count) links").font(.system(size: 12)).foregroundStyle(Theme.tertiary)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10).surfaceCard(cornerRadius: 14)
     }
 
     private func icon(_ k: SourceKind) -> String {

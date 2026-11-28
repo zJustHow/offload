@@ -1,5 +1,19 @@
 import Foundation
 
+extension DatabaseSnapshot {
+    /// Changes whenever the database or its write-ahead log is written, without opening it. nil when the
+    /// files cannot be examined, which callers must treat as "go and read it" so a permission problem
+    /// shows up with its real error instead of looking like silence.
+    static func signature(of url: URL) -> String? {
+        let fm = FileManager.default
+        let parts = ["", "-wal"].compactMap { suffix -> String? in
+            guard let a = try? fm.attributesOfItem(atPath: url.path + suffix) else { return nil }
+            return "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)|\((a[.size] as? NSNumber)?.intValue ?? 0)"
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ";")
+    }
+}
+
 /// A notification as the system's notification database holds it.
 public struct StoredNotification: Sendable, Equatable {
     public var rowID: Int64
@@ -77,8 +91,7 @@ public struct NotificationCenterReader: Sendable {
                 batch.items.append(StoredNotification(
                     rowID: row.id, key: key,
                     event: NotificationEvent(
-                        date: date, app: app, title: decoded.title, subtitle: decoded.subtitle, body: decoded.body, thread: decoded.thread,
-                        people: decoded.people)))
+                        date: date, app: app, title: decoded.title, subtitle: decoded.subtitle, body: decoded.body, thread: decoded.thread)))
             }
             return batch
         }
@@ -101,7 +114,6 @@ public struct NotificationCenterReader: Sendable {
         var app: String?
         var date: Date?
         var title = "", subtitle = "", body = "", thread = ""
-        var people: [String] = []
     }
 
     /// nil when the payload is not a property list dictionary. A notification with no text at all (a
@@ -121,7 +133,6 @@ public struct NotificationCenterReader: Sendable {
         out.subtitle = text("subt", "subtitle")
         out.body = text("body")
         out.thread = text("thre", "threadIdentifier")
-        out.people = (req["peop"] as? [Any])?.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } ?? []
         return out
     }
 

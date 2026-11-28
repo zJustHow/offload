@@ -41,21 +41,6 @@ enum Fixtures {
         a.warnings = ["The knowledge base was written by the built-in model, which is less accurate."]
         return a
     }
-
-    static var graphNotes: [(path: String, title: String, body: String)] {
-        [("README.md", "About", "[[Apartment]] [[Acme]] [[Priya]] [[Japan trip]] [[Sourdough]] [[Fundraising]] [[Flights]] [[Taxes]]"),
-         ("Home/Apartment.md", "Apartment", "Lease. See [[Taxes]] and [[Sourdough]]."),
-         ("Home/Sourdough.md", "Sourdough", "Recipe notes."),
-         ("Home/Taxes.md", "Taxes", "Quarterly. [[Acme]]"),
-         ("Work/Acme.md", "Acme", "[[Fundraising]] [[Priya]] [[Flights]]"),
-         ("Work/Fundraising.md", "Fundraising", "Series A. [[Acme]]"),
-         ("Work/Priya.md", "Priya", "Weekly sync. [[Acme]]"),
-         ("Travel/Japan trip.md", "Japan trip", "[[Flights]] [[Kyoto]]"),
-         ("Travel/Flights.md", "Flights", "UA 837. [[Japan trip]]"),
-         ("Travel/Kyoto.md", "Kyoto", "Ryokan. [[Japan trip]]"),
-         ("People/Alvarez.md", "Alvarez", "Landlord. [[Apartment]]"),
-         ("People/Wang.md", "Wang", "[[Apartment]]")]
-    }
 }
 
 extension Fixtures {

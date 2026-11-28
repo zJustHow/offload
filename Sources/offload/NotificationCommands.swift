@@ -13,15 +13,13 @@ extension Commands {
         if body.isEmpty, isatty(0) == 0 { body = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
         let rt = try Runtime()
         let event = NotificationEvent(app: app, title: from, body: body.trimmingCharacters(in: .whitespacesAndNewlines), thread: a.flags["thread"] ?? "")
-        let decider = NotificationDecider(store: rt.store, memory: rt.memory, model: rt.assistantModel)
+        let decider = NotificationDecider(store: rt.store)
         let dry = a.has("dry")
-        let decision = dry ? try await decider.decide(event) : try await decider.shadow(event)
+        let decision = dry ? try decider.decide(event) : try decider.shadow(event)
         guard let d = decision else { out("Already logged."); return }
-        out("action      : \(d.action.rawValue)\(d.kind.isEmpty ? "" : " (\(d.kind))")")
-        out("urgency     : \(d.urgency), confidence \(d.confidence.rawValue)")
+        out("action      : \(d.action.rawValue)")
         out("decided by  : \(d.decidedBy)")
-        if !d.why.isEmpty { out("why         : \(d.why)") }
-        out("your history: \(d.preference.summary)")
+        out("why         : \(d.why)")
         out(dry ? "(dry run: nothing was logged)" : "Logged. Nothing was shown.")
     }
 
@@ -43,12 +41,10 @@ extension Commands {
             }
             return "\(error)"
         }
-        let messages: IMessageSentReader = a.flags["messages-db"].map { IMessageSentReader(databaseURL: URL(fileURLWithPath: $0)) } ?? IMessageSentReader()
         /// `lease`: a long-running watcher holds the watch, so a second one (the app's) stands aside instead of deciding everything twice.
         func watcher(lease: Bool = false) -> NotificationWatcher {
             NotificationWatcher(
-                reader: reader, store: rt.store, decider: NotificationDecider(store: rt.store, memory: rt.memory, model: rt.assistantModel),
-                replies: a.has("no-replies") ? nil : messages, owner: lease ? "terminal:\(ProcessInfo.processInfo.processIdentifier)" : nil)
+                reader: reader, store: rt.store, decider: NotificationDecider(store: rt.store), owner: lease ? "terminal:\(ProcessInfo.processInfo.processIdentifier)" : nil)
         }
         func show(_ report: NotificationWatcher.Report, dry: Bool) {
             if report.started {
@@ -58,17 +54,15 @@ extension Commands {
             let f = DateFormatter(); f.dateFormat = "HH:mm"
             for h in report.handled {
                 let e = h.notification.event, d = h.decision
-                out("\(f.string(from: e.date))  \(e.app)  \(String(e.title.prefix(28)))  ->  \(d.action.rawValue)\(d.kind.isEmpty ? "" : " (\(d.kind))")  [\(d.decidedBy)]")
+                out("\(f.string(from: e.date))  \(e.app)  \(String(e.title.prefix(28)))  ->  \(d.action.rawValue)  [\(d.decidedBy)]")
             }
             var notes: [String] = []
             if report.alreadyLogged > 0 { notes.append("\(report.alreadyLogged) already logged") }
             if report.skippedIgnored > 0 { notes.append("\(report.skippedIgnored) from ignored apps") }
             if report.skippedEmpty > 0 { notes.append("\(report.skippedEmpty) with no text") }
             if report.skippedOld > 0 { notes.append("\(report.skippedOld) too old") }
-            if report.repliesFound > 0 { notes.append("\(report.repliesFound) you answered yourself") }
             if report.unreadable > 0 { notes.append("\(report.unreadable) could not be decoded (run `offload notifications probe`)") }
             if !notes.isEmpty { out("(" + notes.joined(separator: ", ") + ")") }
-            if let problem = report.replyProblem { err("could not check your replies in Messages (they count as unanswered until then): \(problem)") }
             for failure in report.failures.prefix(3) { err("could not decide: \(failure)") }
             if report.more { out("(more are waiting; run again)") }
             if dry { out("(dry run: nothing was logged)") }
@@ -83,10 +77,6 @@ extension Commands {
                 out("access   : ok, \(m.total) notifications in the notification centre")
                 out("position : \(seen == nil ? "not started (run `offload notifications poll`)" : "\(m.waiting) new since the last poll")")
             } catch { out("access   : no\n" + explain(error).split(separator: "\n").map { "           " + $0 }.joined(separator: "\n")) }
-            do {
-                _ = try messages.sent(since: Date().addingTimeInterval(-60))
-                out("replies  : your own replies in Messages can be seen (text is never read)")
-            } catch { out("replies  : cannot see your replies in Messages: \(error)") }
             if let who = try rt.store.notificationWatcher() { out("watching : \(who) is reading notifications now") }
             let ignored = try rt.store.notificationIgnoredApps()
             out("ignored  : \(ignored.isEmpty ? "none" : ignored.sorted().joined(separator: ", ")) (Offload's own notifications are always skipped)")
@@ -114,36 +104,6 @@ extension Commands {
                 out("apps in the newest rows (use `offload notifications ignore <app>` to skip one):")
                 for c in p.apps.prefix(15) { out("  \(String(c.count).padding(toLength: 4, withPad: " ", startingAt: 0)) \(c.app)") }
                 if p.sampled > 0, p.decoded < p.sampled { out("Some rows do not decode: this reader does not match this macOS version's format.") }
-            } catch { fail(explain(error)) }
-
-        case "replies":
-            // Can notifications be tied to the conversations you write in? Prints only what identifiers look like, never what they are.
-            let hours = a.flags["hours"].flatMap(Double.init) ?? 24
-            do {
-                let all = try reader.read(limit: 500).items.map(\.event).filter { Date().timeIntervalSince($0.date) <= hours * 3_600 }
-                let check = try ReplyCheck.run(all, source: messages)
-                let items = check.items
-                out("Messages notifications in the last \(Int(hours)) h: \(items.count)")
-                let tied = items.filter { !$0.via.isEmpty }
-                out("  tied to a conversation in your Messages: \(tied.count)")
-                for way in ["thread", "person", "title"] { out("    through the \(way): \(items.filter { $0.via.contains(way) }.count)") }
-                let answered = items.compactMap(\.repliedAfter)
-                let earlier = items.filter { ($0.latestWrite ?? 0) < 0 }.count
-                if earlier > 0 { out("  you had last written in that conversation before the notification arrived: \(earlier)") }
-                out("  you wrote back within 6 h: \(answered.count)\(answered.isEmpty ? "" : " (after " + answered.map { "\(Int($0 / 60)) min" }.joined(separator: ", ") + ")")")
-                let loose = items.filter { $0.via.isEmpty }
-                if !loose.isEmpty {
-                    out("  not tied, and what their identifiers look like (letters a, digits 9):")
-                    for i in loose.prefix(5) {
-                        out("    thread \"\(ConversationIdentity.shape(i.thread))\"  people [\(i.people.map { "\"" + ConversationIdentity.shape($0) + "\"" }.joined(separator: ", "))]  title \"\(ConversationIdentity.shape(i.title))\"")
-                    }
-                    out("  the conversations in your Messages look like (distinct shapes):")
-                    var shown = Set<String>()
-                    for c in check.conversations {
-                        let line = c.map { "\"" + ConversationIdentity.shape($0) + "\"" }.joined(separator: "  ")
-                        if shown.insert(line).inserted, shown.count <= 6 { out("    " + line) }
-                    }
-                }
             } catch { fail(explain(error)) }
 
         case "poll":
@@ -187,6 +147,32 @@ extension Commands {
                 try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
 
+        case "model":
+            // The small model learned from your answers: how many it has, how well it does on ones it has not seen, and how
+            // the scores it gave compare with what you then did. Only codes for words, senders and apps are involved.
+            let model = try rt.store.personalModel()
+            out("answers   : \(model.examples) (accepted \(model.accepted), dismissed \(model.dismissed))")
+            out("ready     : \(model.isReady ? "yes" : "no, it needs \(PersonalIntentModel.minExamples) answers with at least \(PersonalIntentModel.minPerClass) of each")")
+            out("deciding  : \(try rt.store.notificationLearned() ? "on: it decides when it is sure" : "off: it only writes its estimate beside each decision")")
+            if let e = try rt.store.personalEvaluation() {
+                func pct(_ x: Double) -> String { String(format: "%.0f%%", x * 100) }
+                out(String(format: "checked    : on answers it had not seen (%d-fold): right %@ of the time (guessing the usual answer: %@), log loss %.2f (guessing: %.2f)",
+                           e.folds, pct(e.accuracy), pct(e.baselineAccuracy), e.logLoss, e.baselineLogLoss))
+                out("verdict   : \(e.beatsBaseline ? "better than guessing" : "not better than guessing yet")")
+            } else { out("checked    : too few answers to check") }
+            let bands = try rt.store.personalCalibration()
+            if bands.contains(where: { $0.answered > 0 }) {
+                out("its scores against what you did:")
+                for b in bands where b.answered > 0 {
+                    out(String(format: "  %.1f to %.1f: %d answered, %.0f%% accepted", b.low, b.high, b.answered, 100 * Double(b.accepted) / Double(b.answered)))
+                }
+            }
+
+        case "learn":
+            guard let word = a.positional.dropFirst().first, ["on", "off"].contains(word) else { fail("usage: notifications learn <on|off>") }
+            try rt.store.setNotificationLearned(word == "on")
+            out(word == "on" ? "On: when the small model is ready and sure, it decides; otherwise the language model reads the notification." : "Off: the small model only writes its estimate beside each decision.")
+
         case "ignore", "unignore":
             guard a.positional.count > 1 else { fail("usage: notifications \(sub) <bundle-id>...") }
             var apps = try rt.store.notificationIgnoredApps()
@@ -194,23 +180,21 @@ extension Commands {
             try rt.store.setNotificationIgnored(apps)
             out("ignored: \(apps.isEmpty ? "none" : apps.sorted().joined(separator: ", "))")
 
-        default: fail("usage: notifications [--db FILE] [status | probe | replies | poll [--dry] [--backfill HOURS] [--limit N] | watch [--interval S] [--backfill HOURS] | ignore <app>... | unignore <app>...]")
+        default: fail("usage: notifications [--db FILE] [status | probe | model | learn <on|off> | poll [--dry] [--backfill HOURS] [--limit N] | watch [--interval S] [--backfill HOURS] | ignore <app>... | unignore <app>...]")
         }
     }
 
-    /// `offload episodes`: the decision log, and what the assistant has concluded from it so far.
+    /// `offload episodes`: the decision log.
     static func episodes(_ a: Args) throws {
         let rt = try Runtime()
         switch a.positional.first ?? "stats" {
         case "stats":
             let all = try rt.store.episodes()
             if all.isEmpty { out("Nothing logged yet. Suggestions and `offload notify` add to it."); return }
-            let model = try rt.store.preferenceModel()
             for (origin, list) in Dictionary(grouping: all, by: \.origin).sorted(by: { $0.key < $1.key }) {
                 out("\(origin): \(list.count)")
                 let counts = Dictionary(grouping: list, by: \.outcome).mapValues(\.count)
                 for outcome in EpisodeOutcome.allCases { if let n = counts[outcome] { out("  \(outcome.rawValue.padding(toLength: 16, withPad: " ", startingAt: 0)) \(n)") } }
-                for app in Set(list.map(\.app)).sorted() { out("  \(app): \(model.estimate(origin: origin, app: app).summary)") }
                 out()
             }
         case "list":
@@ -218,7 +202,7 @@ extension Commands {
             let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
             for e in try rt.store.episodes(limit: limit) {
                 let score = e.score.map { String(format: " p=%.2f", $0) } ?? ""
-                out("\(f.string(from: e.createdAt))  \(e.origin.padding(toLength: 12, withPad: " ", startingAt: 0)) \(e.outcome.rawValue.padding(toLength: 15, withPad: " ", startingAt: 0)) \(e.app)\(e.kind.isEmpty ? "" : " [\(e.kind)]")  \(e.proposed ?? "")\(score)")
+                out("\(f.string(from: e.createdAt))  \(e.origin.padding(toLength: 12, withPad: " ", startingAt: 0)) \(e.outcome.rawValue.padding(toLength: 15, withPad: " ", startingAt: 0)) \(e.app)  \(e.origin == "instruction" ? String((e.action ?? "").prefix(60)) : (e.proposed ?? ""))\(score)")
             }
         default: fail("usage: episodes [stats | list [--limit N]]")
         }

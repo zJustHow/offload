@@ -113,7 +113,9 @@ final class AgentTests: XCTestCase {
         }
         XCTAssertTrue(RiskClassifier.isIrreversible(a("click", "click the Submit button")))
         XCTAssertTrue(RiskClassifier.isIrreversible(a("click", "点击发送按钮")))
-        XCTAssertTrue(RiskClassifier.isIrreversible(a("type", "type address", ["text": "please delete my account"])))
+        XCTAssertFalse(RiskClassifier.isIrreversible(a("type", "type the reply, then send it", ["text": "please delete my account"])), "typing a draft sends nothing")
+        XCTAssertTrue(RiskClassifier.isIrreversible(a("type", "type the reply", ["text": "Friday works\n"])), "a line break submits most chat fields")
+        XCTAssertFalse(RiskClassifier.isIrreversible(a("set_value", "fill in the reply to send", ["id": 3, "text": "I confirm Friday"])))
         XCTAssertTrue(RiskClassifier.isIrreversible(a("key", "confirm field", ["combo": "Return"])))
         XCTAssertTrue(RiskClassifier.isIrreversible(a("click", "ok", flagged: true)))
         XCTAssertFalse(RiskClassifier.isIrreversible(a("click", "click the search field")))
@@ -285,6 +287,50 @@ extension AgentTests {
         XCTAssertTrue(asked.value.first?.contains(#"press [3] button "Send""#) == true, "the user is told what will be pressed: \(asked.value)")
         XCTAssertFalse(computer.log.contains("press 3"), "a declined press never happens")
         XCTAssertEqual(result.status, .couldNot)
+    }
+
+    /// A reply is drafted into the field without asking; sending it is asked about, and the question shows the draft.
+    func testAReplyIsDraftedFreelyAndTheSendApprovalShowsIt() async {
+        let computer = FakeComputer(); computer.tree = mailTree()
+        let replies = Replies([
+            #"{"thought":"look","tool":"ui_tree","args":{}}"#,
+            #"{"thought":"draft the reply; I will send it after","tool":"set_value","args":{"id":1,"text":"Hi Mr. Alvarez, I confirm Friday at 3pm."}}"#,
+            #"{"thought":"next step","tool":"press","args":{"id":3}}"#,
+            #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"Replied."}}"#,
+        ])
+        let asked = Box<[String]>([])
+        let result = await makeAgent(replies, computer: computer, confirm: { asked.append($0); return true }).run(task: "reply to Alvarez")
+        XCTAssertEqual(result.status, .done)
+        XCTAssertEqual(asked.value.count, 1, "writing the draft is not asked about; sending is: \(asked.value)")
+        XCTAssertTrue(asked.value[0].contains(#"button "Send""#))
+        XCTAssertTrue(asked.value[0].contains("Message: \u{201C}Hi Mr. Alvarez, I confirm Friday at 3pm.\u{201D}"), asked.value[0])
+        XCTAssertEqual(computer.log.filter { $0 != "ui_tree" }, ["set 1 Hi Mr. Alvarez, I confirm Friday at 3pm.", "press 3"])
+    }
+
+    func testSensitiveInputIsRecognisedFromTheTextTheFieldOrTheReason() {
+        func a(_ tool: String, _ thought: String, _ text: String) -> AgentAction { AgentAction(thought: thought, tool: tool, args: ["text": .string(text)]) }
+        XCTAssertTrue(RiskClassifier.isSensitiveInput(a("type", "fill in payment", "4111 1111 1111 1111")), "a card number, whatever the field")
+        XCTAssertTrue(RiskClassifier.isSensitiveInput(a("set_value", "next field", "hunter22"), target: #"set password field "Password" to "hunter22""#))
+        XCTAssertTrue(RiskClassifier.isSensitiveInput(a("type", "enter the verification code", "482913")))
+        XCTAssertTrue(RiskClassifier.isSensitiveInput(a("type", "输入验证码", "482913")))
+        XCTAssertFalse(RiskClassifier.isSensitiveInput(a("type", "write the reply", "Friday at 3pm works for me")))
+        XCTAssertFalse(RiskClassifier.isSensitiveInput(a("press", "enter the password", "")), "only filling a field counts")
+    }
+
+    func testFillingAPasswordFieldIsAskedAboutAndADeclineKeepsItEmpty() async {
+        let computer = FakeComputer()
+        computer.tree = UITreeBuilder.build(app: "Safari", window: RawUINode(role: "AXWindow", title: "Sign in", frame: CGRect(x: 0, y: 0, width: 800, height: 600), children: [
+            RawUINode(role: "AXTextField", subrole: "AXSecureTextField", title: "Password", frame: CGRect(x: 10, y: 10, width: 300, height: 20)),
+        ]))
+        let replies = Replies([
+            #"{"thought":"look","tool":"ui_tree","args":{}}"#,
+            #"{"thought":"next field","tool":"set_value","args":{"id":1,"text":"hunter22"}}"#,
+        ])
+        let asked = Box<[String]>([])
+        _ = await makeAgent(replies, computer: computer, confirm: { asked.append($0); return false }).run(task: "sign in")
+        XCTAssertEqual(asked.value.count, 1)
+        XCTAssertTrue(asked.value[0].contains(RiskClassifier.sensitiveReason), asked.value[0])
+        XCTAssertFalse(computer.log.contains { $0.hasPrefix("set 1") }, "a declined fill never happens")
     }
 
     func testRiskClassifierReadsWhatAPressTouches() {

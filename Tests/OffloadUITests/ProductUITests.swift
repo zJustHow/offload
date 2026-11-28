@@ -102,53 +102,6 @@ final class OnboardingModelTests: XCTestCase {
     }
 }
 
-final class GraphTests: XCTestCase {
-    let notes: [(path: String, title: String, body: String)] = [
-        ("README.md", "About", "[[Apartment]] [[Acme]] [[Ghost]]"),
-        ("Home/Apartment.md", "Apartment", "See [[Acme|the company]] and [[apartment]] (itself) and [[Taxes#2026]]."),
-        ("Home/Taxes.md", "Taxes", "No links."),
-        ("Work/Acme.md", "Acme", "[[Apartment]] again, and [[Taxes]]."),
-        ("Work/Priya.md", "Priya", "Isolated."),
-    ]
-
-    func testEdgesResolveTitlesAliasesAndHeadingsAndDropGhostsAndSelfLinks() {
-        let g = KnowledgeGraph.build(notes: notes)
-        XCTAssertEqual(g.nodes.map(\.id), ["Home/Apartment.md", "Home/Taxes.md", "README.md", "Work/Acme.md", "Work/Priya.md"], "stable order")
-        func name(_ i: Int) -> String { g.nodes[i].title }
-        let pairs = Set(g.edges.map { Set([name($0.0), name($0.1)]) })
-        XCTAssertEqual(pairs, [["About", "Apartment"], ["About", "Acme"], ["Apartment", "Acme"], ["Apartment", "Taxes"], ["Acme", "Taxes"]])
-        XCTAssertEqual(g.edges.count, 5, "duplicates and Apartment->Acme / Acme->Apartment collapse; self-link and [[Ghost]] vanish")
-        XCTAssertEqual(g.nodes.first { $0.title == "Priya" }?.degree, 0)
-        XCTAssertEqual(g.nodes.first { $0.title == "Apartment" }?.degree, 3)
-        XCTAssertEqual(g.domains, ["Home", "Work"])
-        XCTAssertEqual(g.nodes.first { $0.id == "README.md" }?.domainIndex, -1, "the overview belongs to no folder")
-    }
-
-    func testLayoutIsDeterministicFiniteBoundedAndGroupsFolders() {
-        var many: [(path: String, title: String, body: String)] = [("README.md", "About", "")]
-        for d in 0..<3 { for i in 0..<10 { many.append(("D\(d)/N\(i).md", "D\(d) N\(i)", i == 0 ? "" : "[[D\(d) N0]] [[D\(d) N\((i % 9) + 1)]]")) } }
-        let g = KnowledgeGraph.build(notes: many)
-        let a = GraphLayout.positions(for: g), b = GraphLayout.positions(for: g)
-        XCTAssertEqual(a, b, "same input, same picture")
-        XCTAssertEqual(a.count, g.nodes.count)
-        XCTAssertTrue(a.allSatisfy { $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 1.0001 && abs($0.y) <= 1.0001 })
-        func dist(_ i: Int, _ j: Int) -> Double { Double(hypot(a[i].x - a[j].x, a[i].y - a[j].y)) }
-        var intra = [Double](), inter = [Double]()
-        for i in g.nodes.indices { for j in (i + 1)..<g.nodes.count where g.nodes[i].domainIndex >= 0 && g.nodes[j].domainIndex >= 0 {
-            if g.nodes[i].domainIndex == g.nodes[j].domainIndex { intra.append(dist(i, j)) } else { inter.append(dist(i, j)) } } }
-        XCTAssertLessThan(intra.reduce(0, +) / Double(intra.count), inter.reduce(0, +) / Double(inter.count), "notes of one folder sit together")
-        let points = Set(a.map { "\(Int($0.x * 1000)),\(Int($0.y * 1000))" })
-        XCTAssertEqual(points.count, a.count, "no two stars on top of each other")
-    }
-
-    func testDegenerateGraphs() {
-        XCTAssertTrue(GraphLayout.positions(for: KnowledgeGraph.build(notes: [])).isEmpty)
-        XCTAssertEqual(GraphLayout.positions(for: KnowledgeGraph.build(notes: [("A/x.md", "x", "")])), [.zero])
-        let two = GraphLayout.positions(for: KnowledgeGraph.build(notes: [("A/x.md", "x", "[[y]]"), ("A/y.md", "y", "")]))
-        XCTAssertEqual(two.count, 2); XCTAssertTrue(two.allSatisfy { $0.x.isFinite })
-    }
-}
-
 final class HomeTextTests: XCTestCase {
     func testGreetingFollowsTheClock() {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
@@ -242,10 +195,7 @@ final class ScreenRenderTests: XCTestCase {
             if running { var a = AnalysisState(); a.phase = .running; a.stage = "Reading"; a.source = "Apple Notes"; a.done = 34; a.total = 120; home.data.analysis = a }
             screens.append(("home running=\(running)", render(HomeView(model: home, fixedPhase: 2.6))))
         }
-        let graph = KnowledgeGraph.build(notes: [("README.md", "Overview", "[[A]] [[B]] [[C]]"), ("Home/A.md", "A", "[[B]]"), ("Work/B.md", "B", "[[C]]"), ("Travel/C.md", "C", "[[A]]"),
-                                                 ("People/D.md", "D", "[[A]]"), ("Health/E.md", "E", "[[B]]"), ("Misc/F.md", "F", "[[C]]"), ("Misc2/G.md", "G", "[[D]]")])
-        screens.append(("graph", render(ZStack { Color.black; GraphView(graph: graph, points: GraphLayout.positions(for: graph), selection: "Home/A.md", onSelect: { _ in }) }.frame(width: 600, height: 400))))
-        enum Mode: String, CaseIterable { case read = "Read", edit = "Edit", graph = "Graph" }
+        enum Mode: String, CaseIterable { case read = "Read", edit = "Edit" }
         screens.append(("shared controls", render(VStack(alignment: .leading, spacing: 12) {
             PillPicker(selection: .constant(Mode.read), options: Mode.allCases, title: { $0.rawValue })
             SidebarRow(symbol: "gearshape", title: "Settings", selected: true) {}
@@ -261,7 +211,7 @@ final class ScreenRenderTests: XCTestCase {
         }
         // The palettes themselves, so a stray color is caught even when it is not on a screen above.
         for hex in IntelligenceStyle.hexes { XCTAssertTrue(((hex >> 16) & 0xFF) == ((hex >> 8) & 0xFF) && ((hex >> 8) & 0xFF) == (hex & 0xFF), String(hex, radix: 16)) }
-        for c in GraphView.palette + [Theme.good, Theme.warn, Theme.secondary, Theme.tertiary] {
+        for c in [Theme.good, Theme.warn, Theme.secondary, Theme.tertiary] {
             let n = NSColor(c).usingColorSpace(.sRGB)!
             XCTAssertEqual(n.redComponent, n.greenComponent, accuracy: 0.001); XCTAssertEqual(n.greenComponent, n.blueComponent, accuracy: 0.001)
         }

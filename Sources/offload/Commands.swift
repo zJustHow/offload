@@ -282,6 +282,7 @@ enum Commands {
         let q = a.positional.joined(separator: " ")
         guard !q.isEmpty else { fail("usage: ask <question>") }
         let rt = try Runtime()
+        _ = try? rt.store.recordInstruction(q, surface: "offload.ask")
         let answer = try await MemoryQA(memory: rt.memory, model: rt.assistantModel).ask(q)
         out(answer.text)
         if !answer.sources.isEmpty { out("\nSources:"); for s in answer.sources { out("  - \(s)") } }
@@ -289,6 +290,7 @@ enum Commands {
 
     static func draft(_ a: Args) async throws {
         let rt = try Runtime()
+        _ = try? rt.store.recordInstruction(a.flags["instruction"] ?? "", surface: "offload.draft")
         var visible = ""
         var shot: Data?
         if a.has("screen") {
@@ -328,6 +330,7 @@ enum Commands {
         overrides.policy = policy
         if a.has("plan") { overrides.planFirst = true }
         overrides.useMCP = !a.has("no-mcp")
+        _ = try? rt.store.recordInstruction(task, surface: "offload.do")
         // A task about something that just arrived is a notification the assistant should have noticed.
         _ = try? rt.store.linkSelfTask(task)
 
@@ -440,10 +443,9 @@ enum Commands {
                 if !c.sources.isEmpty { out("  sources: \(c.sources.joined(separator: ", "))") }
                 out()
             }
-            try rt.store.markCardsShown(ids: cards.map(\.id))    // listed here, so a suggestion that later expires was seen
         case "dismiss", "done":
             guard a.positional.count >= 2 else { fail("usage: suggestions \(a.positional[0]) <id>") }
-            // `done <id> <text>`: what was actually sent, so a changed draft is learned from.
+            // `done <id> <text>`: what was actually sent after editing the draft; only that is kept.
             let sent = a.positional.dropFirst(2).joined(separator: " ")
             try rt.store.setCardStatus(id: a.positional[1], status: a.positional[0] == "dismiss" ? "dismissed" : "done", finalText: sent.isEmpty ? nil : sent)
             out("OK")

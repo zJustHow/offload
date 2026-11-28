@@ -72,11 +72,13 @@ sqlite3 .sandbox/home/offload.sqlite "select verdict, title, reason from items o
     terminal.
 11. **Retrieval quality.** `run eval` prints the strategy comparison on the bundled corpus.
 12. **The app.** `Scripts/sandbox.sh app`: the first-run guide opens (the sandbox config has not finished
-    it). Check Home, Knowledge (browse, edit, search, graph), Settings, the notch (click it or press
-    ⌘⇧Space) for Ask. For Reply (needs Screen Recording, and Accessibility for Insert): open a mail or chat
-    with a message waiting, click into its reply field, press ⌘⇧Space, choose Reply, type an instruction such
-    as "say Friday works" (or nothing) and press return. The draft should follow the instruction and not quote
-    the notch's own text; Insert should paste it into the field you were in, without sending. For a fast look
+    it). Check Home, Knowledge (browse, edit, search), Settings, the notch (click it or press
+    ⌘⇧Space) with a question: it should answer from memory without touching the screen. For a reply (needs
+    Screen Recording and Accessibility): open a mail or chat with a message waiting, press ⌘⇧Space, type a request
+    such as "reply that Friday works" and press return. The assistant should write the draft into the reply field
+    without asking, then ask before sending, with the draft shown in the question; say No and the message must stay
+    unsent in the field. Ask it to sign in somewhere: filling the password field must be asked about first. Then ask it to do something on the
+    Mac: the screen edge should glow only once it starts clicking or typing. For a fast look
     at one window: `OFFLOAD_DEBUG_WINDOW=home|onboarding|knowledge|suggestions|settings|chats
     Scripts/sandbox.sh app`.
 13. **No network.** Repeat any command with `offline` instead of `run`. With the default built-in models
@@ -90,4 +92,4 @@ sqlite3 .sandbox/home/offload.sqlite "select verdict, title, reason from items o
   it; a manual test needs a hosted provider, or a fake server on a non-loopback address.
 * Mail, Messages, Apple Notes, Calendar and Google need real data or a real account; their readers are
   only covered by unit tests with fixtures.
-* The global hotkeys and the notch's live animation still need a person at the Mac. Computer control can be tried safely against a window that covers the screen and records what it gets: `swift build && OFFLOAD_LIVE_SCREEN=1 swift test --filter ComputerControlLiveTests` (needs Screen Recording and Accessibility, called "Device Control and Data Access" on newer macOS, for the app running the command; keep your hands off the mouse for about twenty seconds).
+* The global hotkeys and the notch's live animation still need a person at the Mac. Computer control can be tried safely against a window that covers the screen and records what it gets: `swift build && OFFLOAD_LIVE_SCREEN=1 swift test --filter ComputerControlLiveTests` (needs Screen Recording and Accessibility, called "Device Control and Data Access" on newer macOS, for the app running the command; keep your hands off the mouse for about twenty seconds). To look at the notch's live frosted glass and glowing caret (which the PNG renders cannot draw): `OFFLOAD_LIVE_NOTCH=<dir> swift test --filter NotchLiveTests` (needs Screen Recording; it opens the panel at the notch over a striped backdrop for a few seconds and saves screenshots to `<dir>`). To see what the accessibility tree gives the assistant for whatever app is in front, without touching it: `OFFLOAD_LIVE_AX=1 swift test --filter AccessibilityLiveTests` (needs Accessibility only; it reads and prints, nothing else).

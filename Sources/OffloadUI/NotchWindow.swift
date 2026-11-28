@@ -31,6 +31,17 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
     @MainActor @preconcurrency required dynamic init?(coder: NSCoder) { fatalError("not used") }
 }
 
+/// The panel's content view: the SwiftUI notch, with the glowing caret drawn above it. (SwiftUI's
+/// hosting view keeps its own layer tree, so an AppKit view added inside it is never drawn.)
+/// Clicks that reach the container itself, outside the surface, fall through.
+final class NotchContainerView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let v = super.hitTest(point)
+        return v === self ? nil : v
+    }
+}
+
 /// Owns the panel that hosts `NotchView`, keeps it glued to the notch (also when displays change),
 /// and turns clicks on the notch into an `onNotchClick` callback while the assistant is hidden.
 @MainActor
@@ -39,6 +50,9 @@ public final class NotchWindowController {
     public var onNotchClick: (() -> Void)?
 
     private var panel: NotchPanel?
+    private var hosting: PassthroughHostingView<NotchView>?
+    /// Spotlight's glowing white caret in the panel's text fields.
+    private var glowCaret: GlowCaret?
     private var clickMonitor: Any?
     private var moveMonitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
@@ -68,9 +82,17 @@ public final class NotchWindowController {
         // must not resize it.
         hosting.sizingOptions = []
         let p = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.contentView = hosting
+        let container = NotchContainerView()
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        p.contentView = container
+        self.hosting = hosting
         p.isOpaque = false
         p.backgroundColor = .clear
+        // The notch is always dark, like every other window of the app. Left to follow a Mac in light mode,
+        // AppKit-drawn parts (the text field's placeholder, its text) fall back to light-mode colors:
+        // near-black text on the black surface.
+        p.appearance = NSAppearance(named: .darkAqua)
         p.hasShadow = false
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
@@ -85,6 +107,7 @@ public final class NotchWindowController {
         p.acceptsMouseMovedEvents = true
         p.onEscape = { [weak self] in self?.model.dismiss() }
         panel = p
+        glowCaret = GlowCaret(window: p)
         reposition()
 
         phaseSub = model.$phase.sink { [weak self] phase in self?.phaseChanged(phase) }
@@ -98,14 +121,24 @@ public final class NotchWindowController {
             MainActor.assumeIsolated { self?.reposition() }
         })
 
-        // Clicking the notch opens the assistant. Global monitors see mouse events in other apps
-        // without any special permission.
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+        // Clicking the notch opens the assistant; clicking anywhere else closes it. Global monitors see
+        // mouse events in other apps without any special permission. Clicks on the panel outside the
+        // surface fall through to the app underneath, so they arrive here too.
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, self.model.phase == .hidden, self.geometry.contains(NSEvent.mouseLocation) else { return }
-                self.onNotchClick?()
+                guard let self else { return }
+                if self.model.phase == .hidden {
+                    if event.type == .leftMouseDown, self.geometry.contains(NSEvent.mouseLocation) { self.onNotchClick?() }
+                } else {
+                    self.closeIfClickedAway(at: NSEvent.mouseLocation)
+                }
             }
         }
+        // Clicks in this app's own windows (Home, Settings, the menu) never reach the global monitor.
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
+            MainActor.assumeIsolated { if let self, event.window !== self.panel { self.closeIfClickedAway(at: NSEvent.mouseLocation) } }
+            return event
+        }) { moveMonitors.append(l) }
         // While visible, the panel only accepts the mouse over its surface; elsewhere it is invisible to it.
         let update: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.updateMousePassthrough() } }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: update) { moveMonitors.append(g) }
@@ -117,10 +150,14 @@ public final class NotchWindowController {
         moveMonitors.forEach(NSEvent.removeMonitor); moveMonitors = []
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
         phaseSub = nil; changeSub = nil; hideTask?.cancel()
-        panel?.orderOut(nil); panel = nil
+        glowCaret?.invalidate(); glowCaret = nil
+        panel?.orderOut(nil); panel = nil; hosting = nil
     }
 
-    public func present(mode: NotchModel.Mode? = nil) { model.present(mode: mode) }
+    public func present() { model.present() }
+
+    /// The panel itself, for tests.
+    var panelForTesting: NSPanel? { panel }
 
     /// For diagnostics: the panel's real frame and window level.
     public var debugDescription: String {
@@ -138,16 +175,17 @@ public final class NotchWindowController {
         let size = NotchView.canvas
         panel.setFrame(NSRect(x: geometry.rect.midX - size.width / 2, y: geometry.screenFrame.maxY - size.height, width: size.width, height: size.height), display: true)
         // Replacing the root view mid-update is risky; only do it when the display really changed.
-        if geometry != previous, let hosting = panel.contentView as? PassthroughHostingView<NotchView> { hosting.rootView = NotchView(model: model, geometry: geometry) }
+        if geometry != previous, let hosting { hosting.rootView = NotchView(model: model, geometry: geometry) }
     }
 
     private func phaseChanged(_ phase: NotchModel.Phase) {
         guard let panel else { return }
         hideTask?.cancel()
         if phase == .hidden {
-            // Let the collapse animation play before the window goes away.
+            // Let the retract into the notch finish before the window goes away; cut short, the
+            // surface would vanish while still outside the cutout.
             hideTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 450_000_000)
+                try? await Task.sleep(for: .seconds(IntelligenceStyle.notchRetractDuration + 0.05))
                 guard !Task.isCancelled, let self, self.model.phase == .hidden else { return }
                 self.panel?.orderOut(nil)
                 self.panel?.ignoresMouseEvents = true
@@ -162,11 +200,25 @@ public final class NotchWindowController {
     /// The surface's clickable area in the panel's top-left-origin coordinates; clicks elsewhere fall through.
     private var interactiveRect: CGRect { NotchView.interactiveRect(model: model, geometry: geometry) }
 
-    private func updateMousePassthrough() {
-        guard let panel, panel.isVisible else { return }
+    /// The clickable area in screen coordinates (origin bottom-left).
+    private var interactiveScreenRect: NSRect? {
+        guard let panel else { return nil }
         let r = interactiveRect
-        let screenRect = NSRect(x: panel.frame.minX + r.minX, y: panel.frame.maxY - r.maxY, width: r.width, height: r.height)
-        panel.ignoresMouseEvents = !screenRect.contains(NSEvent.mouseLocation)
+        return NSRect(x: panel.frame.minX + r.minX, y: panel.frame.maxY - r.maxY, width: r.width, height: r.height)
+    }
+
+    private func updateMousePassthrough() {
+        guard let panel, panel.isVisible, let rect = interactiveScreenRect else { return }
+        panel.ignoresMouseEvents = !rect.contains(NSEvent.mouseLocation)
+    }
+
+    /// A click outside the surface closes it, when nothing is at stake (see `closesOnClickAway`).
+    private func closeIfClickedAway(at point: NSPoint) {
+        guard let panel, panel.isVisible, model.closesOnClickAway,
+              let rect = interactiveScreenRect, !rect.contains(point) else { return }
+        // Picking a candidate in an input method's window (pinyin and the like) is part of typing.
+        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return }
+        model.dismiss()
     }
 }
 

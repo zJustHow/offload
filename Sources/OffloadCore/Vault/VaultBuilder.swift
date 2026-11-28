@@ -17,6 +17,13 @@ public struct VaultUpdateReport: Sendable {
     public var gaveUp = 0
 }
 
+/// Where a knowledge update is: `done` of `total` batches merged (both 0 before the batches are known).
+public struct VaultProgress: Sendable, Equatable {
+    public var message: String
+    public var done = 0
+    public var total = 0
+}
+
 /// Turns pending item summaries into knowledge-base edits.
 ///
 /// How it works, and why:
@@ -43,7 +50,7 @@ public final class VaultBuilder: @unchecked Sendable {
         self.store = store; self.model = model; self.embedder = embedder; self.workspace = workspace; self.limits = limits
     }
 
-    public func update(shouldSkip: @Sendable () -> Bool = { false }, progress: (@Sendable (String) -> Void)? = nil) async throws -> VaultUpdateReport {
+    public func update(shouldSkip: @Sendable () -> Bool = { false }, progress: (@Sendable (VaultProgress) -> Void)? = nil) async throws -> VaultUpdateReport {
         var report = VaultUpdateReport()
         let pending = try store.unmergedSurvivors()
         report.considered = pending.count
@@ -77,7 +84,7 @@ public final class VaultBuilder: @unchecked Sendable {
         let batches = Self.slice(pending, budget: Int(Double(contextChars) * 0.35), maxItems: maxItems)
         for (n, batch) in batches.enumerated() {
             try Task.checkCancellation()   // staging is discarded by `defer`; nothing is half-applied
-            progress?("Updating knowledge: batch \(n + 1) of \(batches.count)")
+            progress?(VaultProgress(message: "Updating your knowledge base", done: n, total: batches.count))
             report.batches += 1
             let related = try await relatedNotes(for: batch, notes: notes, searcher: searcher)
             let prompt = Self.mergePrompt(batch: batch, notes: notes, related: related, limits: limits, budget: contextChars)
@@ -109,11 +116,12 @@ public final class VaultBuilder: @unchecked Sendable {
             }
             try await scratchIndexer.embedPending()
         }
+        progress?(VaultProgress(message: "Updating your knowledge base", done: batches.count, total: batches.count))
 
         // The portrait is refreshed only when the vault actually changed (or has none yet).
         let portraitPaths = changedPaths.filter { $0 != "README.md" }
         if (!portraitPaths.isEmpty || notes["README.md"] == nil), notes.keys.contains(where: { $0 != "README.md" }) {
-            progress?("Writing the portrait")
+            progress?(VaultProgress(message: "Writing the portrait", done: batches.count, total: batches.count))
             if let portrait = try? await writePortrait(notes: notes) {
                 notes["README.md"] = VaultREADME.render(portrait: portrait, notes: notes)
                 report.portraitUpdated = true

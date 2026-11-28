@@ -21,11 +21,8 @@ public final class NotificationMonitor: @unchecked Sendable {
         }
         public var state: State = .stopped
         public var lastPoll: Date?
-        /// Since this monitor started: notifications decided, and notifications found answered by the user.
+        /// Notifications decided since this monitor started.
         public var handled = 0
-        public var answered = 0
-        /// Why the user's own replies cannot be seen, when they cannot (notifications are still handled).
-        public var replyProblem: String?
         public init() {}
     }
 
@@ -34,25 +31,36 @@ public final class NotificationMonitor: @unchecked Sendable {
     private let maxBackoff: TimeInterval
     private let accessRetry: TimeInterval
     private let onChange: (@Sendable (Status) -> Void)?
+    private let recognizer: IntentRecognizer?
+    private let onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)?
+    private var stopped = false
+    /// A notification older than this when it is decided is not offered: help with something from before the Mac woke is noise.
+    public var maxInterventionAge: TimeInterval = 10 * 60
+    /// How far the personal model may decide for itself, when the user has let it.
+    public var policy = PersonalPolicy()
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var current = Status()
 
     public init(
         watcher: NotificationWatcher, interval: TimeInterval = 10, maxBackoff: TimeInterval = 300, accessRetry: TimeInterval = 30,
-        onChange: (@Sendable (Status) -> Void)? = nil
+        recognizer: IntentRecognizer? = nil, onChange: (@Sendable (Status) -> Void)? = nil,
+        onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil
     ) {
-        self.watcher = watcher; self.interval = interval; self.maxBackoff = maxBackoff; self.accessRetry = accessRetry; self.onChange = onChange
+        self.watcher = watcher; self.interval = interval; self.maxBackoff = maxBackoff; self.accessRetry = accessRetry
+        self.recognizer = recognizer; self.onChange = onChange; self.onIntervene = onIntervene
     }
 
-    /// The monitor the app uses: decisions by the assistant model, replies seen in Messages, the watch held as "app:<pid>".
-    public convenience init(runtime: Runtime, interval: TimeInterval = 10, onChange: (@Sendable (Status) -> Void)? = nil) {
+    /// The monitor the app uses: decisions by the rules, the watch held as "app:<pid>".
+    public convenience init(
+        runtime: Runtime, interval: TimeInterval = 10, onChange: (@Sendable (Status) -> Void)? = nil,
+        onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil
+    ) {
         self.init(
             watcher: NotificationWatcher(
                 store: runtime.store,
-                decider: NotificationDecider(store: runtime.store, memory: runtime.memory, model: runtime.assistantModel),
-                replies: IMessageSentReader(), owner: "app:\(ProcessInfo.processInfo.processIdentifier)"),
-            interval: interval, onChange: onChange)
+                decider: NotificationDecider(store: runtime.store), owner: "app:\(ProcessInfo.processInfo.processIdentifier)"),
+            interval: interval, recognizer: IntentRecognizer(model: runtime.assistantModel), onChange: onChange, onIntervene: onIntervene)
     }
 
     deinit { task?.cancel() }
@@ -62,12 +70,13 @@ public final class NotificationMonitor: @unchecked Sendable {
     public func start() {
         lock.lock(); defer { lock.unlock() }
         guard task == nil else { return }
+        stopped = false
         task = Task { [weak self] in await self?.run() }
     }
 
     /// Stops polling and gives the watch back, so another process can take it at once.
     public func stop() {
-        lock.lock(); let running = task; task = nil; lock.unlock()
+        lock.lock(); let running = task; task = nil; stopped = true; lock.unlock()
         running?.cancel()
         watcher.release()
         update { $0 = Status() }
@@ -88,9 +97,8 @@ public final class NotificationMonitor: @unchecked Sendable {
                     s.lastPoll = Date()
                     s.state = report.heldBy.map { .heldElsewhere($0) } ?? .running
                     s.handled += report.handled.count
-                    s.answered += report.repliesFound
-                    if let problem = report.replyProblem { s.replyProblem = problem } else if report.repliesChecked { s.replyProblem = nil }
                 }
+                actOn(report)
                 pause = interval
             } catch is CancellationError {
                 return
@@ -102,6 +110,57 @@ public final class NotificationMonitor: @unchecked Sendable {
             }
             try? await Task.sleep(nanoseconds: UInt64(max(0.01, pause) * 1_000_000_000))
         }
+    }
+
+    /// The decisions to act on: the rules did not skip it, it is from an app the user switched on, and it is recent.
+    /// The decision is the rules' alone; which apps get acted on is the user's. Each is then looked at once by the
+    /// recognizer, off the polling loop so a slow model never holds up the next poll.
+    private func actOn(_ report: NotificationWatcher.Report) {
+        guard onIntervene != nil, !report.handled.isEmpty, let live = try? watcher.liveApps(), !live.isEmpty else { return }
+        for handled in report.handled where handled.decision.action.intervenes && live.contains(handled.notification.event.app)
+            && Date().timeIntervalSince(handled.notification.event.date) <= maxInterventionAge {
+            Task { [weak self] in await self?.consider(handled) }
+        }
+    }
+
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    /// Asks the recognizer whether there is anything to help with. Nothing needed: nothing is shown, and the log says so.
+    /// If it cannot say (no model, an unreadable answer, too slow), the rules' verdict stands and help is offered:
+    /// a model that is down must not turn the feature off, or make it louder than before.
+    private func consider(_ handled: NotificationWatcher.Handled) async {
+        // First the personal model, which costs nothing: it learns from what this user took up and turned down. Its estimate is
+        // always written beside the decision. Only when the user has let it, and it has seen enough answers, and it is sure
+        // does it decide; whatever it is unsure about goes to the language model, as before.
+        if let assessment = watcher.assess(handled.notification.event), assessment.ready {
+            watcher.recordScore(assessment.probability, for: handled)
+            if watcher.learnedDecisions() {
+                if assessment.probability >= policy.offerAbove {
+                    guard !isStopped else { return }
+                    watcher.note("offer: learned", for: handled)
+                    onIntervene?(handled, nil)
+                    return
+                }
+                if assessment.probability <= policy.skipBelow {
+                    guard !isStopped else { return }
+                    if policy.random() < policy.exploreRate {         // let a few through, or it could never learn it was wrong
+                        watcher.note("offer: explore", for: handled)
+                        onIntervene?(handled, nil)
+                    } else {
+                        watcher.note("skip: learned", for: handled)
+                    }
+                    return
+                }
+            }
+        }
+        var intent: NotificationIntent?
+        if let recognizer { intent = try? await recognizer.recognize(handled.notification.event) }
+        guard !isStopped else { return }
+        if let intent {
+            watcher.recordIntent(intent, for: handled)
+            if !intent.worthHelping { return }
+        }
+        onIntervene?(handled, intent)
     }
 
     /// Applies a change and tells the observer, but only when something actually differs.

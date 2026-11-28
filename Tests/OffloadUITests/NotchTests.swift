@@ -20,6 +20,54 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertFalse(g.contains(CGPoint(x: 300, y: 975)))
     }
 
+    func testTheNotchIsAsDeepAsItsDeepestMenuBarArea() {
+        // Some displays report the menu-bar areas a little deeper than the safe-area inset.
+        let g = NotchGeometry.compute(
+            screenFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117), safeAreaTop: 37,
+            topLeft: CGRect(x: 0, y: 1079, width: 764, height: 38), topRight: CGRect(x: 964, y: 1079, width: 764, height: 38))
+        XCTAssertEqual(g.width, 200, accuracy: 0.01)
+        XCTAssertEqual(g.height, 38)
+        XCTAssertEqual(g.rect.maxY, 1117, "still flush with the top edge")
+    }
+
+    /// Notches differ between Macs, and in points they change with display scaling. Whatever the notch,
+    /// the surface hides as exactly that notch, opens out of it with the same clearance at its shoulders,
+    /// and keeps its proportions.
+    func testEverySizeFollowsTheRealNotch() {
+        let notches = [CGSize(width: 160, height: 30), CGSize(width: 185, height: 32), CGSize(width: 200, height: 38), CGSize(width: 250, height: 44)]
+        let open: [NotchModel.Phase] = [.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt]
+        for notch in notches {
+            XCTAssertEqual(NotchLayout.size(phase: .hidden, notch: notch), notch, "hidden is the notch itself")
+            XCTAssertEqual(NotchLayout.size(phase: .compact, notch: notch).height, notch.height)
+            XCTAssertEqual(NotchLayout.size(phase: .compact, notch: notch).width, notch.width + 208, "a fixed wing either side of the camera")
+            let hidden = NotchLayout.radii(phase: .hidden, notchHeight: notch.height)
+            XCTAssertEqual(hidden.bottom, notch.height / 3, accuracy: 0.001, "the hardware notch's own corner")
+            XCTAssertEqual(NotchLayout.radii(phase: .compact, notchHeight: notch.height).bottom, hidden.bottom, accuracy: 0.001)
+            for phase in open {
+                let s = NotchLayout.size(phase: phase, notch: notch, steps: 4, answerLength: 300, checklist: 9, planLines: 20, options: 9)
+                XCTAssertGreaterThanOrEqual(s.width - notch.width, 235, "\(phase) at \(notch): the shoulders clear the notch")
+                XCTAssertLessThanOrEqual(s.width, NotchLayout.maxWidth, "\(phase) at \(notch)")
+                XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(phase) at \(notch)")
+                let r = NotchLayout.radii(phase: phase, notchHeight: notch.height)
+                XCTAssertEqual(r.bottom / notch.height, NotchLayout.radii(phase: phase, notchHeight: 32).bottom / 32, accuracy: 0.001, "\(phase): same shape on every notch")
+                XCTAssertGreaterThan(r.bottom, hidden.bottom, "\(phase): rounder open than tucked in")
+            }
+        }
+        // A 14-inch MacBook Pro's notch keeps the sizes it had before they followed the notch.
+        let mbp = CGSize(width: 185, height: 32)
+        XCTAssertEqual(NotchLayout.size(phase: .input, notch: mbp).width, 500)
+        // The input is only the field now: 8 pt under the notch, the 46-pt field, 14 pt of padding, no footer row.
+        XCTAssertGreaterThanOrEqual(NotchLayout.size(phase: .input, notch: mbp).height, mbp.height + 8 + 46 + 14)
+        XCTAssertLessThanOrEqual(NotchLayout.size(phase: .input, notch: mbp).height, mbp.height + 8 + 46 + 14 + 6, "no empty band under the field")
+        XCTAssertEqual(NotchLayout.size(phase: .thinking, notch: mbp).width, 420)
+        XCTAssertEqual(NotchLayout.size(phase: .answer, notch: mbp).width, 540)
+        XCTAssertEqual(NotchLayout.radii(phase: .input, notchHeight: 32).bottom, 28, accuracy: 0.001)
+        // A wider notch gets a wider surface, and a long answer then needs fewer lines.
+        let wide = CGSize(width: 250, height: 32)
+        XCTAssertGreaterThan(NotchLayout.size(phase: .input, notch: wide).width, 500)
+        XCTAssertLessThanOrEqual(NotchLayout.size(phase: .answer, notch: wide, answerLength: 300).height, NotchLayout.size(phase: .answer, notch: mbp, answerLength: 300).height)
+    }
+
     func testMacsWithoutANotchGetACenteredPill() {
         let g = NotchGeometry.compute(screenFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080), safeAreaTop: 0, topLeft: nil, topRight: nil)
         XCTAssertFalse(g.hasHardwareNotch)
@@ -43,7 +91,7 @@ final class NotchGeometryTests: XCTestCase {
 
     func testLayoutNeverShrinksBelowTheNotchAndAnswersGrowThenCap() {
         let notch = CGSize(width: 185, height: 32)
-        for phase in [NotchModel.Phase.hidden, .compact, .input, .thinking, .working, .confirm, .question, .answer, .error] {
+        for phase in [NotchModel.Phase.hidden, .compact, .input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
             let s = NotchLayout.size(phase: phase, notch: notch, steps: 3, answerLength: 200, checklist: 9, planLines: 20, options: 9)
             XCTAssertGreaterThanOrEqual(s.width, notch.width, "\(phase)")
             XCTAssertGreaterThanOrEqual(s.height, notch.height, "\(phase)")
@@ -62,11 +110,22 @@ final class NotchGeometryTests: XCTestCase {
 }
 
 final class GlassFadeTests: XCTestCase {
-    func testOnlyALongAnswerFadesToGlass() {
-        XCTAssertFalse(NotchLayout.fadesToGlass(phase: .answer, answerLength: NotchLayout.longAnswer), "at the limit it still fits as a plain card")
-        XCTAssertTrue(NotchLayout.fadesToGlass(phase: .answer, answerLength: NotchLayout.longAnswer + 1))
-        for phase in [NotchModel.Phase.hidden, .compact, .input, .thinking, .working, .confirm, .question, .error] {
-            XCTAssertFalse(NotchLayout.fadesToGlass(phase: phase, answerLength: 60_000), "\(phase) keeps the plain black surface")
+    func testEveryOpenSurfaceFadesToGlass() {
+        for phase in [NotchModel.Phase.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
+            XCTAssertTrue(NotchLayout.fadesToGlass(phase: phase), "\(phase)")
+        }
+        XCTAssertFalse(NotchLayout.fadesToGlass(phase: .hidden), "solid black, to merge into the hardware notch")
+        XCTAssertFalse(NotchLayout.fadesToGlass(phase: .compact), "the menu-bar strip is only as tall as the notch")
+    }
+
+    func testTheTopStaysSolidWhereTheSurfaceMeetsTheNotch() {
+        // The black only starts to thin at `solidUntil` of the height; the shortest open surface
+        // must still be solid over the whole notch band, or the camera cutout would show a seam.
+        for notch in [CGSize(width: 160, height: 30), CGSize(width: 185, height: 38), CGSize(width: 250, height: 44)] {
+            for phase in [NotchModel.Phase.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
+                let h = NotchLayout.size(phase: phase, notch: notch).height
+                XCTAssertGreaterThanOrEqual(h * GlassFade.solidUntil, notch.height, "\(phase) at \(notch)")
+            }
         }
     }
 
@@ -78,12 +137,13 @@ final class GlassFadeTests: XCTestCase {
         XCTAssertTrue(opacities(GlassFade.surfaceStops(fade: 0)).allSatisfy { abs($0 - 1) < 0.001 }, "fade 0 must be fully opaque everywhere")
     }
 
-    func testFullFadeStaysSolidThenEasesDownToANonZeroFloor() {
+    func testFullFadeStaysSolidThenEasesDownToTranslucentGlass() {
         let stops = GlassFade.surfaceStops(fade: 1), a = opacities(stops)
         XCTAssertEqual(a.first ?? 0, 1, accuracy: 0.001)
         XCTAssertEqual(a[1], 1, accuracy: 0.001, "solid until the fade starts")
-        XCTAssertEqual(a.last ?? 0, CGFloat(GlassFade.floorOpacity), accuracy: 0.005, "never fully clear: the footer must stay readable")
-        XCTAssertGreaterThan(a.last ?? 0, 0)
+        XCTAssertEqual(a.last ?? 0, CGFloat(GlassFade.floorOpacity), accuracy: 0.005, "ends on glass with a little black left over it")
+        XCTAssertGreaterThan(a.last ?? 0, 0, "never bare glass: the footer must stay readable")
+        XCTAssertLessThan(a.last ?? 1, 0.5, "mostly glass at the bottom, so what is behind shows through")
         for (x, y) in zip(a, a.dropFirst()) { XCTAssertGreaterThanOrEqual(x + 0.001, y, "opacity only ever decreases toward the bottom") }
         let locations = stops.map(\.location)
         XCTAssertEqual(locations, locations.sorted())
@@ -109,10 +169,42 @@ final class GlassFadeTests: XCTestCase {
 
 @MainActor
 final class NotchModelTests: XCTestCase {
+    func testClickingAwayClosesOnlyWhenNothingIsAtStake() async {
+        let m = NotchModel()
+        XCTAssertFalse(m.closesOnClickAway, "hidden: nothing to close")
+        m.present()
+        XCTAssertTrue(m.closesOnClickAway, "typing")
+        m.input = "when is my flight"; m.submit()
+        XCTAssertFalse(m.closesOnClickAway, "thinking: the request is in flight")
+        m.finish(answer: "March 3", sources: [])
+        XCTAssertTrue(m.closesOnClickAway, "reading an answer")
+        m.fail("No model")
+        XCTAssertTrue(m.closesOnClickAway, "an error")
+        m.dismiss()
+        m.showBackground(status: "Reading mail")
+        XCTAssertEqual(m.phase, .compact)
+        XCTAssertFalse(m.closesOnClickAway, "the menu-bar status is not a panel")
+        m.dismiss()
+        m.present(); m.input = "archive old mail"; m.submit()
+        m.addStep("Opening Mail")
+        XCTAssertEqual(m.phase, .working)
+        XCTAssertFalse(m.closesOnClickAway, "the assistant's own clicks on this Mac must not close it")
+        async let allowed = m.requestConfirmation("Delete 3 files")
+        while m.phase != .confirm { await Task.yield() }
+        XCTAssertFalse(m.closesOnClickAway, "a stray click must not deny an approval")
+        m.resolveConfirmation(false)
+        _ = await allowed
+        async let reply = m.requestAnswer(question: "Which account?")
+        while m.phase != .question { await Task.yield() }
+        XCTAssertFalse(m.closesOnClickAway, "a stray click must not skip a question")
+        m.skipQuestion()
+        _ = await reply
+    }
+
     func testHappyPathAskFlow() {
         let m = NotchModel()
-        var submitted: [(String, NotchModel.Mode)] = []
-        m.onSubmit = { submitted.append(($0, $1)) }
+        var submitted: [String] = []
+        m.onSubmit = { submitted.append($0) }
         XCTAssertEqual(m.phase, .hidden)
         m.present()
         XCTAssertEqual(m.phase, .input)
@@ -122,7 +214,7 @@ final class NotchModelTests: XCTestCase {
         m.submit()
         XCTAssertEqual(m.phase, .thinking)
         XCTAssertEqual(submitted.count, 1)
-        XCTAssertEqual(submitted[0].0, "when is my flight", "trimmed")
+        XCTAssertEqual(submitted[0], "when is my flight", "trimmed")
         XCTAssertEqual(m.input, "", "the field clears once sent")
         m.finish(answer: "March 3", sources: ["Flight.md"])
         XCTAssertEqual(m.phase, .answer)
@@ -133,24 +225,21 @@ final class NotchModelTests: XCTestCase {
         XCTAssertEqual(m.answer, "")
     }
 
-    func testReplyModeNeedsNoInstructionAndOffersTheDraftForReview() {
+    func testADraftedReplyIsOfferedForReview() {
         let m = NotchModel()
-        var submitted: [(String, NotchModel.Mode)] = []
+        var submitted: [String] = []
         var actions: [(NotchModel.DraftAction, String)] = []
-        m.onSubmit = { submitted.append(($0, $1)) }
+        m.onSubmit = { submitted.append($0) }
         m.onDraftAction = { actions.append(($0, $1)) }
 
-        // Ask still ignores an empty field; Reply does not, because "reply to this" is a whole request.
-        m.present(mode: .ask); m.submit()
+        // There is no mode to pick: whitespace is ignored, and any request goes to the app as typed.
+        m.present(); m.input = "   "; m.submit()
         XCTAssertEqual(m.phase, .input)
         XCTAssertTrue(submitted.isEmpty)
-        m.mode = .reply   // what the mode buttons do; `present` is ignored while the field is already open
+        m.input = "reply that Friday works"
         m.submit()
         XCTAssertEqual(m.phase, .thinking)
-        XCTAssertEqual(m.status, "Drafting reply…")
-        XCTAssertEqual(submitted.count, 1)
-        XCTAssertEqual(submitted[0].0, "")
-        XCTAssertEqual(submitted[0].1, .reply)
+        XCTAssertEqual(submitted, ["reply that Friday works"])
 
         m.finishDraft("Friday at 3pm works.", sources: ["Calendar.md"])
         XCTAssertEqual(m.phase, .answer)
@@ -206,9 +295,8 @@ final class NotchModelTests: XCTestCase {
     func testSecondSubmitWhileBusyIsIgnoredAndStepsAreCapped() {
         let m = NotchModel()
         var count = 0
-        m.onSubmit = { _, _ in count += 1 }
-        m.present(mode: .act)
-        XCTAssertEqual(m.mode, .act)
+        m.onSubmit = { _ in count += 1 }
+        m.present()
         m.input = "do it"; m.submit()
         m.input = "again"; m.submit()
         XCTAssertEqual(count, 1)
@@ -266,7 +354,7 @@ final class NotchModelTests: XCTestCase {
         let m = NotchModel()
         m.setChecklist([.init("a", .active)])
         XCTAssertTrue(m.checklist.isEmpty, "nothing to show before a task is running")
-        m.present(mode: .act); m.input = "x"; m.submit()
+        m.present(); m.input = "x"; m.submit()
         m.setChecklist([.init("Find the lease", .done), .init("Write the reply", .active), .init("Show the draft", .pending)])
         XCTAssertEqual(m.phase, .working, "a checklist is progress: it takes the surface out of 'thinking'")
         XCTAssertEqual(m.checklist.map(\.state), [.done, .active, .pending])
@@ -276,12 +364,12 @@ final class NotchModelTests: XCTestCase {
 
         m.finish(answer: "done")
         XCTAssertTrue(m.checklist.isEmpty, "the answer replaces it")
-        m.present(mode: .act); m.input = "y"; m.submit()
+        m.present(); m.input = "y"; m.submit()
         XCTAssertTrue(m.checklist.isEmpty, "a new task starts with a clean list")
     }
 
     func testALongChecklistShowsAWindowAroundTheStepInProgress() {
-        let m = NotchModel(); m.present(mode: .act); m.input = "x"; m.submit()
+        let m = NotchModel(); m.present(); m.input = "x"; m.submit()
         var items = (0..<10).map { NotchModel.ChecklistItem("step \($0)", $0 < 6 ? .done : .pending) }
         items[6].state = .active
         m.setChecklist(items)
@@ -296,7 +384,7 @@ final class NotchModelTests: XCTestCase {
 
     func testPlansAndApprovalsOfEveryKindResolveAndDismissalIsNeverAYes() async {
         let m = NotchModel()
-        m.present(mode: .act); m.input = "x"; m.submit(); m.addStep("planning")
+        m.present(); m.input = "x"; m.submit(); m.addStep("planning")
         let plan = Task { await m.requestApproval(.init(kind: .plan, detail: "Plan: 1. Open Mail 2. Find the thread")) }
         await Task.yield()
         XCTAssertEqual(m.phase, .confirm)
@@ -319,7 +407,7 @@ final class NotchModelTests: XCTestCase {
         XCTAssertFalse(r)
         XCTAssertNil(m.approval)
 
-        m.present(mode: .act); m.input = "x"; m.submit()
+        m.present(); m.input = "x"; m.submit()
         let legacy = Task { await m.requestConfirmation("press Send") }
         await Task.yield()
         XCTAssertEqual(m.approval?.kind, .irreversible, "the original question is the irreversible kind")
@@ -341,7 +429,7 @@ final class NotchModelTests: XCTestCase {
 
     func testQuestionsCanBeAnsweredByButtonByTextOrSkippedAndNeverHangWhenDismissed() async {
         let m = NotchModel()
-        m.present(mode: .act); m.input = "x"; m.submit(); m.addStep("working")
+        m.present(); m.input = "x"; m.submit(); m.addStep("working")
 
         let picked = Task { await m.requestAnswer(question: "Which address?", options: ["work", "home", "", "both", "extra", "more"]) }
         await Task.yield()
@@ -376,7 +464,7 @@ final class NotchModelTests: XCTestCase {
         let a4 = await dismissed.value
         XCTAssertNil(a4, "closing the notch answers nothing, and the assistant is not left waiting")
 
-        m.present(mode: .act); m.input = "x"; m.submit()
+        m.present(); m.input = "x"; m.submit()
         let first = Task { await m.requestAnswer(question: "one") }
         await Task.yield()
         let second = Task { await m.requestAnswer(question: "two") }
@@ -497,11 +585,11 @@ final class NotchRenderTests: XCTestCase {
             ("compact", model { $0.showBackground(status: "Drafting reply…") }),
             ("input", model { $0.present() }),
             ("thinking", model { $0.present(); $0.input = "q"; $0.submit() }),
-            ("working", model { $0.present(mode: .act); $0.input = "x"; $0.submit(); $0.addStep("Opening Mail")
+            ("working", model { $0.present(); $0.input = "x"; $0.submit(); $0.addStep("Opening Mail")
                 $0.setChecklist([.init("Find the lease", .done), .init("Write the reply", .active), .init("Show the draft", .pending)]) }),
             ("answer", model { $0.present(); $0.input = "q"; $0.submit(); $0.finish(answer: "March 3", sources: ["Flight.md"]) }),
             ("long answer", model { $0.present(); $0.input = "q"; $0.submit(); $0.finish(answer: String(repeating: "word ", count: 200), sources: ["Flight.md"]) }),
-            ("draft", model { $0.present(mode: .reply); $0.input = "x"; $0.submit(); $0.finishDraft("Friday works.", sources: ["Lease.md"]) }),
+            ("draft", model { $0.present(); $0.input = "x"; $0.submit(); $0.finishDraft("Friday works.", sources: ["Lease.md"]) }),
             ("error", model { $0.present(); $0.input = "q"; $0.submit(); $0.fail("Usage limit reached") }),
         ]
         for (name, m) in states {
@@ -540,11 +628,11 @@ final class NotchRenderTests: XCTestCase {
             return n
         }
         let centre = 140...520
-        let list = NotchModel(); list.present(mode: .act); list.input = "x"; list.submit(); list.addStep("Opening Mail")
+        let list = NotchModel(); list.present(); list.input = "x"; list.submit(); list.addStep("Opening Mail")
         list.setChecklist([.init("Find the lease", .done), .init("Write the reply", .active), .init("Show the draft", .pending)])
-        let plan = NotchModel(); plan.present(mode: .act); plan.input = "x"; plan.submit()
+        let plan = NotchModel(); plan.present(); plan.input = "x"; plan.submit()
         Task { @MainActor in _ = await plan.requestApproval(.init(kind: .plan, detail: "1. Open Mail 2. Reply")) }
-        let ask = NotchModel(); ask.present(mode: .act); ask.input = "x"; ask.submit()
+        let ask = NotchModel(); ask.present(); ask.input = "x"; ask.submit()
         Task { @MainActor in _ = await ask.requestAnswer(question: "Which address?", options: ["work", "home"]) }
         for (name, model, phase) in [("checklist", list, NotchModel.Phase.working), ("plan", plan, .confirm), ("question", ask, .question)] {
             let img = try XCTUnwrap(render(model), name)
@@ -554,5 +642,215 @@ final class NotchRenderTests: XCTestCase {
             let text = lightPixels(img, rows: Int(geo.height) + 10...Int(surface.height) - 10, columns: centre)
             XCTAssertGreaterThan(text, 40, "\(name): text is drawn inside its surface")
         }
+    }
+}
+
+
+/// A prompt is the assistant speaking first: it must wait for a free surface, never answer for the user,
+/// and never take over from something the user started.
+@MainActor
+final class NotchPromptTests: XCTestCase {
+    /// What was reported to the app, in order.
+    final class Reported { var value: [String] = []; func mutate(_ change: (inout [String]) -> Void) { change(&value) } }
+
+    private func prompt(_ id: String = "n1", detail: String = "Can you confirm the term sheet?", group: String? = nil) -> NotchModel.Prompt {
+        NotchModel.Prompt(id: id, title: "Priya Shah", detail: detail, source: "Messages", task: "Help me with: \(detail)", group: group ?? id)
+    }
+
+    private func model(duration: TimeInterval = 30) -> (NotchModel, Reported) {
+        let m = NotchModel()
+        m.promptDuration = duration
+        m.promptGap = 0.01
+        let ended = Reported()
+        m.onPromptEnd = { p, outcome in ended.mutate { $0.append("\(p.id):\(outcome)") } }
+        return (m, ended)
+    }
+
+    private func eventually(_ timeout: TimeInterval = 3, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 10_000_000) }
+        return condition()
+    }
+
+    func testAPromptAppearsOnAFreeSurfaceAndAnswersAreReported() {
+        let (m, ended) = model()
+        m.offer(prompt("a"))
+        XCTAssertEqual(m.phase, .prompt)
+        XCTAssertEqual(m.prompt?.title, "Priya Shah")
+        m.acceptPrompt()
+        XCTAssertEqual(m.phase, .hidden)
+        XCTAssertNil(m.prompt)
+        XCTAssertEqual(ended.value, ["a:accepted"])
+
+        m.offer(prompt("b"))
+        m.dismissPrompt()
+        XCTAssertEqual(ended.value, ["a:accepted", "b:dismissed"])
+        m.offer(prompt("c"))
+        m.dismiss()                                   // Escape, a click on Close: the same as "not now"
+        XCTAssertEqual(ended.value.last, "c:dismissed")
+    }
+
+    func testTheAppCanOpenTheAssistantFromTheAcceptCallback() {
+        let m = NotchModel()
+        m.onPromptEnd = { p, outcome in if outcome == .accepted { m.present(); m.input = p.task } }
+        m.offer(prompt("a", detail: "Wire the deposit today"))
+        m.acceptPrompt()
+        XCTAssertEqual(m.phase, .input, "the surface was free by the time the app was told")
+        XCTAssertEqual(m.input, "Help me with: Wire the deposit today")
+    }
+
+    func testAPromptLapsesIfNobodyAnswers() async {
+        let (m, ended) = model(duration: 0.05)
+        m.offer(prompt("a"))
+        let lapsed = await eventually { m.phase == .hidden }
+        XCTAssertTrue(lapsed)
+        XCTAssertEqual(ended.value, ["a:expired"])
+    }
+
+    func testItNeverTakesTheSurfaceFromTheUserAndWaitsForItsTurn() async {
+        let (m, ended) = model()
+        m.present()
+        m.input = "what is on my calendar"
+        m.offer(prompt("a"))
+        XCTAssertEqual(m.phase, .input, "the user is typing: not now")
+        XCTAssertEqual(m.input, "what is on my calendar")
+        XCTAssertNil(m.prompt)
+        m.dismiss()
+        let shown = await eventually { m.phase == .prompt }
+        XCTAssertTrue(shown, "once the surface is free, the waiting prompt appears")
+        XCTAssertEqual(m.prompt?.id, "a")
+        XCTAssertTrue(ended.value.isEmpty)
+    }
+
+    func testPromptsAboutTheSamePersonBecomeOneWithTheNewestText() {
+        let (m, ended) = model()
+        m.offer(prompt("first", detail: "Are you free?", group: "priya"))
+        m.offer(prompt("second", detail: "Hello? It is urgent", group: "priya"))
+        XCTAssertEqual(m.prompt?.id, "first", "the first one stays")
+        XCTAssertEqual(m.prompt?.detail, "Hello? It is urgent")
+        XCTAssertEqual(m.prompt?.task, "Help me with: Hello? It is urgent")
+        m.acceptPrompt()
+        XCTAssertEqual(ended.value, ["first:accepted"], "one answer for the whole burst")
+    }
+
+    func testQueuedPromptsAreMergedTooAndComeOneAtATime() async {
+        let (m, ended) = model()
+        m.offer(prompt("a", group: "g1"))
+        m.offer(prompt("b", detail: "old", group: "g2"))
+        m.offer(prompt("c", detail: "newer", group: "g2"))          // merges into the waiting b
+        m.dismissPrompt()
+        let next = await eventually { m.phase == .prompt }
+        XCTAssertTrue(next)
+        XCTAssertEqual(m.prompt?.id, "b")
+        XCTAssertEqual(m.prompt?.detail, "newer")
+        m.dismissPrompt()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(m.phase, .hidden)
+        XCTAssertEqual(ended.value, ["a:dismissed", "b:dismissed"])
+    }
+
+    func testOnlyAFewWaitAndTheRestAreDroppedWithoutAnOutcome() async {
+        let (m, ended) = model()
+        for i in 0..<12 { m.offer(prompt("p\(i)")) }
+        for _ in 0..<12 {
+            _ = await eventually(0.3) { m.phase == .prompt }
+            m.dismissPrompt()
+        }
+        XCTAssertEqual(ended.value.count, 1 + NotchModel.maxQueuedPrompts, "one on screen and the few that waited")
+    }
+
+    func testTheUsersOwnRequestComesFirstAndLeavesThePromptUnanswered() {
+        let (m, ended) = model()
+        m.offer(prompt("a"))
+        m.present()
+        XCTAssertEqual(m.phase, .input)
+        XCTAssertNil(m.prompt)
+        XCTAssertTrue(ended.value.isEmpty, "being pushed aside is not an answer")
+    }
+
+    func testAnotherSurfaceTakingOverLeavesAnAnswerAloneWhenTheTimerFires() async {
+        let (m, ended) = model(duration: 0.05)
+        m.offer(prompt("a"))
+        m.finish(answer: "Your flight is at 11:40")                // something else finished and took the surface
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(m.phase, .answer, "a late timer must not close what the user is reading")
+        XCTAssertEqual(m.answer, "Your flight is at 11:40")
+        XCTAssertTrue(ended.value.isEmpty)
+    }
+
+    func testThePromptHasASizeAndIsClickable() {
+        let m = NotchModel()
+        let g = NotchGeometry.compute(screenFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080), safeAreaTop: 0, topLeft: nil, topRight: nil)
+        m.offer(prompt("a"))
+        let r = NotchView.interactiveRect(model: m, geometry: g)
+        let s = NotchLayout.size(phase: .prompt, notch: g.rect.size)
+        XCTAssertGreaterThan(s.height, g.rect.height + 100)
+        XCTAssertTrue(r.contains(CGRect(x: (NotchView.canvas.width - s.width) / 2, y: 0, width: s.width, height: s.height)))
+        XCTAssertFalse(m.closesOnClickAway, "a stray click must not answer a prompt")
+    }
+}
+
+/// The glowing caret's placement, against a real (off-screen) text view.
+@MainActor
+final class GlowCaretTests: XCTestCase {
+    private func editor(_ text: String) -> (NSTextView, NSView) {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSView(frame: w.contentLayoutRect); w.contentView = host
+        let tv = NSTextView(frame: NSRect(x: 40, y: 30, width: 300, height: 20))
+        tv.isFieldEditor = true; tv.font = .systemFont(ofSize: 15); tv.textContainerInset = .zero
+        host.addSubview(tv); tv.string = text
+        return (tv, host)
+    }
+
+    func testAnEmptyFieldPutsTheCaretWhereTextWouldStart() throws {
+        let (tv, host) = editor("")
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let r = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        XCTAssertEqual(r.minX, 40 + (tv.textContainer?.lineFragmentPadding ?? 0), accuracy: 0.5)
+        XCTAssertGreaterThan(r.height, 12); XCTAssertLessThanOrEqual(r.height, 20)
+        XCTAssertTrue(tv.frame.insetBy(dx: -1, dy: -1).contains(r), "inside the field")
+    }
+
+    func testASelectionShowsNoCaret() {
+        let (tv, host) = editor("hello")
+        tv.setSelectedRange(NSRange(location: 1, length: 3))
+        XCTAssertNil(GlowCaret.caretRect(of: tv, in: host), "a selection is drawn as a highlight, not a caret")
+    }
+
+    func testTheCaretBlinksAtOnceWithTheSystemRhythm() throws {
+        let v = GlowCaretView(frame: .zero)
+        v.place(at: NSRect(x: 10, y: 10, width: 0, height: 18), restartBlink: true)
+        let a = try XCTUnwrap(v.layer?.animation(forKey: "blink") as? CAKeyframeAnimation)
+        XCTAssertEqual(a.beginTime, 0, "no extra delay: it starts as soon as it is placed")
+        XCTAssertEqual((a.values?.first as? NSNumber)?.doubleValue, 1, "lit first")
+        let litFor = GlowCaretView.blinkPeriod * (a.keyTimes?[1].doubleValue ?? 0)
+        XCTAssertEqual(litFor, 0.53, accuracy: 0.05, "first dims about half a second in, as the system caret does")
+    }
+
+    func testTheCaretIsClickThrough() {
+        let v = GlowCaretView(frame: NSRect(x: 0, y: 0, width: 2, height: 18))
+        XCTAssertNil(v.hitTest(NSPoint(x: 1, y: 9)))
+    }
+
+    func testTheGlowIsLightWarmBelowAndCoolAbove() {
+        // Light colors (bright, never deep), so it reads as light with a tint rather than as color.
+        for g in GlowCaretView.glow { XCTAssertGreaterThanOrEqual((g.r + g.g + g.b) / 3, 0.7); XCTAssertEqual(max(g.r, g.g, g.b), 1) }
+        let below = GlowCaretView.glow.filter { $0.dy < 0 }, above = GlowCaretView.glow.filter { $0.dy > 0 }
+        XCTAssertTrue(below.allSatisfy { $0.r > $0.b }, "warm gold along the lower half, as Spotlight's caret")
+        XCTAssertTrue(above.allSatisfy { $0.b > $0.r }, "a hint of cool light at the top")
+        XCTAssertGreaterThan(below.map(\.opacity).max() ?? 0, above.map(\.opacity).max() ?? 1, "the warm light is the strong one")
+    }
+}
+
+@MainActor
+final class NotchPanelAppearanceTests: XCTestCase {
+    func testThePanelIsDarkEvenWhenTheMacIsInLightMode() throws {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        defer { NSApp.appearance = nil }
+        let c = NotchWindowController(model: NotchModel())
+        c.install(); defer { c.uninstall() }
+        let panel = try XCTUnwrap(c.panelForTesting)
+        XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua,
+                       "light mode would draw the field's placeholder and text in near-black on the black surface")
     }
 }

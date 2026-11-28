@@ -6,9 +6,7 @@ import SwiftUI
 /// so SwiftUI can observe it directly.
 @MainActor
 public final class NotchModel: ObservableObject {
-    public enum Phase: Equatable, Sendable { case hidden, compact, input, thinking, working, confirm, question, answer, error }
-    /// `reply` drafts an answer to the message on screen; its text is an optional instruction.
-    public enum Mode: String, CaseIterable, Sendable { case ask = "Ask", act = "Do", reply = "Reply" }
+    public enum Phase: Equatable, Sendable { case hidden, compact, input, thinking, working, confirm, question, answer, error, prompt }
     public enum DraftAction: Sendable { case copy, insert }
 
     /// What the user is being asked to approve. `irreversible` is the original "this cannot be undone"
@@ -26,6 +24,26 @@ public final class NotchModel: ObservableObject {
         }
     }
 
+    /// Something the assistant noticed by itself and offers to help with. The user answers it, ignores it, or lets it lapse.
+    public struct Prompt: Equatable, Sendable, Identifiable {
+        public var id: String
+        /// Who it is from.
+        public var title: String
+        /// What it says: shown while the prompt is up, and kept nowhere.
+        public var detail: String
+        /// Where it came from (an app's name).
+        public var source: String
+        /// What the assistant is asked if the user accepts: put in the input for them to change before sending.
+        public var task: String
+        /// Prompts with the same group are about the same thing (one person's burst of messages) and become one.
+        public var group: String
+        public init(id: String, title: String, detail: String, source: String, task: String, group: String) {
+            self.id = id; self.title = title; self.detail = detail; self.source = source; self.task = task; self.group = group
+        }
+    }
+    /// How a prompt ended. A prompt that was pushed aside before the user could answer it has no outcome.
+    public enum PromptOutcome: Sendable { case accepted, dismissed, expired }
+
     /// One line of the assistant's own checklist for a task with several steps.
     public struct ChecklistItem: Equatable, Sendable {
         public enum State: Equatable, Sendable { case pending, active, done }
@@ -35,7 +53,6 @@ public final class NotchModel: ObservableObject {
     }
 
     @Published public private(set) var phase: Phase = .hidden
-    @Published public var mode: Mode = .ask
     @Published public var input = ""
     @Published public private(set) var status = ""
     @Published public private(set) var steps: [String] = []
@@ -53,12 +70,24 @@ public final class NotchModel: ObservableObject {
     /// The text the user is typing as an answer to `question`.
     @Published public var answerInput = ""
     @Published public private(set) var errorText = ""
+    /// The prompt on screen, in the `prompt` phase.
+    @Published public private(set) var prompt: Prompt?
 
-    public var onSubmit: ((String, Mode) -> Void)?
+    /// Called with what the user typed. The app decides what it asks for (an answer, a draft, an action).
+    public var onSubmit: ((String) -> Void)?
     /// Called with the draft's text when the user copies it or asks for it to be inserted.
     public var onDraftAction: ((DraftAction, String) -> Void)?
     public var onStop: (() -> Void)?
     public var onDismiss: (() -> Void)?
+    /// Called when a prompt that was shown to the user ends, with how.
+    public var onPromptEnd: ((Prompt, PromptOutcome) -> Void)?
+    /// How long a prompt stays up before it lapses.
+    public var promptDuration: TimeInterval = 45
+    /// How long to wait before the next queued prompt once the surface is free, so the last one has finished retracting.
+    public var promptGap: TimeInterval = 0.7
+    public nonisolated static let maxQueuedPrompts = 5
+    private var promptQueue: [Prompt] = []
+    private var promptTimer: Task<Void, Never>?
 
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var answerContinuation: CheckedContinuation<String?, Never>?
@@ -72,27 +101,22 @@ public final class NotchModel: ObservableObject {
     // MARK: Lifecycle
 
     /// Opens the input field.
-    public func present(mode: Mode? = nil) {
+    public func present() {
+        if phase == .prompt { endPrompt(nil) }          // the user's own request comes first; the prompt is not answered
         guard phase == .hidden || phase == .compact || phase == .answer || phase == .error else { return }
         resetOutput()
-        if let mode { self.mode = mode }
         set(.input)
     }
 
-    /// Sends the current text. Ignored when a task is already running, and when the text is empty,
-    /// except in Reply mode, where no instruction means "just reply to what is on screen".
+    /// Sends the current text. Ignored when a task is already running, and when the text is empty.
     public func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard phase == .input, !text.isEmpty || mode == .reply else { return }
+        guard phase == .input, !text.isEmpty else { return }
         input = ""
-        switch mode {
-        case .ask: status = "Thinking…"
-        case .act: status = "Working on it…"
-        case .reply: status = "Drafting reply…"
-        }
+        status = "Thinking…"
         steps = []; checklist = []
         set(.thinking)
-        onSubmit?(text, mode)
+        onSubmit?(text)
     }
 
     /// Shows a background activity without taking over (for example drafting a reply).
@@ -241,23 +265,84 @@ public final class NotchModel: ObservableObject {
         set(.error)
     }
 
+    /// Whether a click outside the surface closes it: only while it waits on the user with nothing at
+    /// stake (typing, reading an answer, an error). Never while working, since the assistant's own clicks
+    /// on this Mac would close it, nor on an approval or a question, where a stray click must not answer.
+    public var closesOnClickAway: Bool { phase == .input || phase == .answer || phase == .error }
+
     public func stop() {
         onStop?()
         dismiss()
     }
 
     public func dismiss() {
+        if phase == .prompt { endPrompt(.dismissed); return }
         if let cont = confirmContinuation { confirmContinuation = nil; cont.resume(returning: false) }
         if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: nil) }
         resetOutput()
         input = ""
         phase = .hidden
         onDismiss?()
+        showNextPromptSoon()
+    }
+
+    // MARK: Prompts
+
+    /// Offers help with something. It appears when the surface is free: never over what the user is doing, and
+    /// never two at once. Prompts about the same thing merge into one that shows the newest text, and only a few
+    /// wait; the rest are dropped, which is not an answer.
+    public func offer(_ new: Prompt) {
+        if var shown = prompt, shown.group == new.group {
+            shown.detail = new.detail; shown.task = new.task; prompt = shown; return
+        }
+        if let i = promptQueue.firstIndex(where: { $0.group == new.group }) {
+            promptQueue[i].detail = new.detail; promptQueue[i].task = new.task; return
+        }
+        guard promptQueue.count < Self.maxQueuedPrompts else { return }
+        promptQueue.append(new)
+        showNextPromptIfFree()
+    }
+
+    public func acceptPrompt() { if phase == .prompt { endPrompt(.accepted) } }
+    public func dismissPrompt() { if phase == .prompt { endPrompt(.dismissed) } }
+
+    private func showNextPromptIfFree() {
+        guard phase == .hidden, prompt == nil, !promptQueue.isEmpty else { return }
+        prompt = promptQueue.removeFirst()
+        set(.prompt)
+        let seconds = promptDuration
+        promptTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.endPrompt(.expired)
+        }
+    }
+
+    private func showNextPromptSoon() {
+        guard !promptQueue.isEmpty else { return }
+        let gap = promptGap
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.0, gap) * 1_000_000_000))
+            self?.showNextPromptIfFree()
+        }
+    }
+
+    /// Closes the prompt on screen. With an outcome the app is told; without one (the user went elsewhere) it is not.
+    private func endPrompt(_ outcome: PromptOutcome?) {
+        promptTimer?.cancel(); promptTimer = nil
+        guard let ended = prompt else { return }
+        set(.hidden)                                     // before telling the app, so it can open the input at once
+        if let outcome { onPromptEnd?(ended, outcome) }
+        showNextPromptSoon()
     }
 
     // MARK: internals
 
-    private func set(_ new: Phase) { phase = new }
+    private func set(_ new: Phase) {
+        // Whatever takes the surface from an unanswered prompt, the prompt is over (and not answered).
+        if phase == .prompt, new != .prompt { promptTimer?.cancel(); promptTimer = nil; prompt = nil }
+        phase = new
+    }
 
     private func resetOutput() {
         status = ""; steps = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""; isDraft = false; copied = false

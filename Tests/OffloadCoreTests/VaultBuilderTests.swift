@@ -26,9 +26,9 @@ final class VaultBuilderTests: XCTestCase {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: base) }
 
-    func model() -> MockModel {
+    func model(contextChars: Int = 60_000) -> MockModel {
         let script = self.script
-        return MockModel(contextChars: 60_000) { req in
+        return MockModel(contextChars: contextChars) { req in
             let system = req.messages.first?.text ?? ""
             let user = req.messages.last?.text ?? ""
             if system.contains("opening portrait") { script.recordPortrait(); return "The user is a founder who rents an apartment and travels often for work." }
@@ -167,6 +167,21 @@ final class VaultBuilderTests: XCTestCase {
         XCTAssertEqual(report.rejected["invalidPath"], 1)
         XCTAssertEqual(report.deferred, 1)
         XCTAssertEqual(try store.unmergedSurvivors().count, 1, "information the model tried to record, but could not, must not be dropped")
+    }
+
+    func testProgressCountsBatches() async throws {
+        for i in 1...5 { try addItem("i\(i)", title: "Item \(i)", summary: "The user does notable thing number \(i).") }
+        final class Seen: @unchecked Sendable {
+            private let lock = NSLock(); private var items: [VaultProgress] = []
+            func add(_ p: VaultProgress) { lock.lock(); items.append(p); lock.unlock() }
+            var all: [VaultProgress] { lock.lock(); defer { lock.unlock() }; return items }
+        }
+        let seen = Seen()
+        // A small context gets two items per batch: five items make three batches.
+        let report = try await builder(model(contextChars: 5_000)).update(progress: { seen.add($0) })
+        XCTAssertEqual(report.batches, 3)
+        let counts = seen.all.filter { $0.message.hasPrefix("Updating") }.map { [$0.done, $0.total] }
+        XCTAssertEqual(counts, [[0, 3], [1, 3], [2, 3], [3, 3]], "the bar advances with each batch and ends full")
     }
 
     func testSmallContextsGetSmallBatches() throws {

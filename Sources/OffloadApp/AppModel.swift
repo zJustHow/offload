@@ -8,6 +8,9 @@ import SwiftUI
 
 enum SettingsTab: String, CaseIterable { case general, sources, models, privacy, schedule, advanced }
 
+/// An app that has sent notifications, for choosing which ones the assistant offers help with.
+struct NotificationAppChoice: Identifiable, Equatable { var id: String; var name: String }
+
 /// The app's one shared state: configuration, the runtime built from it, the cycle that reads your
 /// data, and the windows. Everything is on the main actor; long work runs in tasks that report back.
 @MainActor
@@ -29,6 +32,11 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(notificationWatchEnabled, forKey: "notificationWatchEnabled"); restartNotificationWatch() }
     }
     @Published private(set) var notificationStatus = NotificationMonitor.Status()
+    /// The apps the user has switched on: their notifications get an offer of help. Every other app is only logged.
+    @Published private(set) var notificationLiveApps: Set<String> = []
+    @Published private(set) var notificationApps: [NotificationAppChoice] = []
+    /// Whether the small model learned from the user's answers may decide when it is sure.
+    @Published private(set) var notificationLearned = false
 
     let notch = NotchModel()
     let home = HomeModel()
@@ -63,9 +71,10 @@ final class AppModel: ObservableObject {
     private func finishSetup() {
         notchController.install()
         notchController.onNotchClick = { [weak self] in self?.notch.present() }
-        notch.onSubmit = { [weak self] text, mode in self?.runAssistant(text, mode: mode) }
+        notch.onSubmit = { [weak self] text in self?.runAssistant(text) }
         notch.onDraftAction = { [weak self] action, text in self?.handleDraft(action, text) }
         notch.onStop = { [weak self] in self?.assistantTask?.cancel() }
+        notch.onPromptEnd = { [weak self] prompt, outcome in self?.promptEnded(prompt, outcome) }
         windows.onClose = { [weak self] id in self?.windowClosed(id) }
         wireHome()
         installHotkey()
@@ -109,8 +118,8 @@ final class AppModel: ObservableObject {
         if sync.start() { liveSync = sync } else { AppLog.shared.info("live sync is on, but there is no folder to watch yet") }
     }
 
-    /// Whether the assistant model runs on this Mac. Notifications are decided by it, so with a hosted one their
-    /// text (cleaned of card numbers, passwords and the like first) would go to that provider.
+    /// Whether the assistant model runs on this Mac. For the apps the user switched on it reads each notification, so with a
+    /// hosted one their text (cleaned of card numbers, passwords and the like first) goes to that provider.
     var assistantIsLocal: Bool { runtime?.assistantModel.capabilities.isLocal ?? true }
 
     /// (Re)starts reading notifications in the background, if the user turned that on. Always stops the old
@@ -120,12 +129,82 @@ final class AppModel: ObservableObject {
         notificationMonitor = nil
         notificationStatus = NotificationMonitor.Status()
         guard notificationWatchEnabled, let rt = runtime else { return }
-        if !rt.assistantModel.capabilities.isLocal {
-            AppLog.shared.warning("notifications: the assistant uses a hosted model (\(rt.assistantModel.name)), so notification text is sent to that provider.")
-        }
-        let monitor = NotificationMonitor(runtime: rt) { [weak self] status in Task { @MainActor in self?.notificationStatus = status } }
+        let monitor = NotificationMonitor(
+            runtime: rt,
+            onChange: { [weak self] status in Task { @MainActor in self?.notificationStatus = status } },
+            onIntervene: { [weak self] handled, intent in Task { @MainActor in self?.offerHelp(with: handled, intent: intent) } })
         monitor.start()
         notificationMonitor = monitor
+        refreshNotificationApps()
+    }
+
+    // MARK: Offering help with a notification
+
+    /// The apps that have sent a notification, with whether each is switched on, for the settings screen.
+    func refreshNotificationApps() {
+        guard let store = runtime?.store else { return }
+        let live = (try? store.notificationLiveApps()) ?? []
+        let seen = Set((try? store.notificationAppsSeen()) ?? []).union(live)
+            .filter { !NotificationWatcher.ownApps.contains($0) && !$0.hasPrefix(NotificationWatcher.systemPrefix) }
+        notificationLiveApps = live
+        notificationLearned = (try? store.notificationLearned()) ?? false
+        notificationApps = seen.map { NotificationAppChoice(id: $0, name: Self.appName($0)) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func setNotificationLearned(_ on: Bool) {
+        try? runtime?.store.setNotificationLearned(on)
+        notificationLearned = on
+    }
+
+    func setNotificationLive(_ app: String, _ on: Bool) {
+        guard let store = runtime?.store else { return }
+        var live = (try? store.notificationLiveApps()) ?? []
+        if on { live.insert(app) } else { live.remove(app) }
+        try? store.setNotificationLive(live)
+        refreshNotificationApps()
+    }
+
+    /// A notification the rules let through, and the recognizer found something to help with (or could not say), is offered
+    /// in the notch. The notification's text lives only in the prompt, on screen. When the recognizer said what is needed,
+    /// the prompt says it, and the task the assistant is given starts from the kind of help.
+    private func offerHelp(with handled: NotificationWatcher.Handled, intent: NotificationIntent?) {
+        let e = handled.notification.event
+        let source = Self.appName(e.app)
+        let who = e.title.isEmpty ? source : e.title
+        let said = e.body.isEmpty ? e.subtitle : e.body
+        let summary = intent?.summary ?? ""
+        let verb: String
+        switch intent?.kind {
+        case .reply: verb = "Help me reply to"
+        case .followUp: verb = "Help me follow up on"
+        case .reminder: verb = "Help me remember"
+        case .booking: verb = "Help me arrange what is asked in"
+        case .research: verb = "Help me look into"
+        case .other, nil: verb = "Help me with"
+        }
+        notch.offer(NotchModel.Prompt(
+            id: "notification:" + e.id, title: who, detail: String((summary.isEmpty ? said : summary).prefix(300)), source: source,
+            task: "\(verb) this \(source) notification from \(who): \(String(said.prefix(1_000)))", group: e.app + "\u{1F}" + e.title))
+    }
+
+    /// What the user did about a prompt is what the log learns from. Accepting opens the assistant with the task in its
+    /// input, for the user to change and send; nothing runs until they do.
+    private func promptEnded(_ prompt: NotchModel.Prompt, _ outcome: NotchModel.PromptOutcome) {
+        let recorded: EpisodeOutcome
+        switch outcome { case .accepted: recorded = .accepted; case .dismissed: recorded = .dismissed; case .expired: recorded = .expired }
+        _ = try? runtime?.store.resolveEpisode(id: prompt.id, outcome: recorded, onlyIfPending: true)
+        if outcome == .accepted {
+            notch.present()
+            notch.input = prompt.task
+        }
+    }
+
+    /// An app's name as the user knows it, from its bundle identifier.
+    static func appName(_ bundleID: String) -> String {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        }
+        return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
     }
 
     /// Changes the configuration, saves it, and rebuilds what depends on it (after a running cycle
@@ -199,13 +278,9 @@ final class AppModel: ObservableObject {
 
     func setEditing(_ value: Bool) { editing.value = value }
 
-    /// The suggestions window is open: whatever expires unanswered from now on was seen.
-    func cardsShown() {
-        try? runtime?.store.markCardsShown(ids: cards.map(\.id))
-    }
-
-    func setCard(_ card: Card, status: String) {
-        try? runtime?.store.setCardStatus(id: card.id, status: status)
+    /// `finalText`: the draft as the user edited it, when they did. Only that is kept, never the draft before.
+    func setCard(_ card: Card, status: String, finalText: String? = nil) {
+        try? runtime?.store.setCardStatus(id: card.id, status: status, finalText: finalText)
         refreshCounts()
         refreshHome()
     }
@@ -270,61 +345,62 @@ final class AppModel: ObservableObject {
         }) { hotkeyMonitors.append(l) }
     }
 
-    private func runAssistant(_ text: String, mode: NotchModel.Mode) {
+    /// The tools that act on this Mac: while the assistant uses one, the whole display glows.
+    private static let computerActions: Set<String> = ["click", "type", "key", "scroll", "press", "set_value", "open_app", "open_url", "open_source"]
+
+    /// One path for everything typed in the notch: the assistant decides from the words whether to answer from
+    /// memory or operate the Mac (a reply is drafted into the app's own field and sent only once the user approves).
+    /// What it can use depends on the permissions the user gave, never on a guess: without Screen Recording and
+    /// Accessibility it cannot operate the Mac. Sending, and filling in sensitive information, need the user's OK.
+    private func runAssistant(_ text: String) {
         guard let rt = runtime else { notch.fail("Not ready: \(startupError ?? "no configuration")"); return }
+        // What the user asks for is a case where they wanted help, in their own words.
+        _ = try? rt.store.recordInstruction(text, surface: "offload.assistant")
         assistantTask?.cancel()
         assistantTask = Task { @MainActor in
-            switch mode {
-            case .ask:
-                do {
-                    let answer = try await MemoryQA(memory: rt.memory, model: rt.assistantModel).ask(text)
-                    if !Task.isCancelled { notch.finish(answer: answer.text, sources: answer.sources) }
-                } catch { AppLog.shared.error("question failed: \(error)"); if !Task.isCancelled { notch.fail(ErrorText.friendly(error)) } }
-            case .reply:
-                // Reading the screen needs Screen Recording; Accessibility is only needed later, to
-                // insert the draft, and without it the draft can still be copied.
-                guard ComputerPermissions.screenRecording else {
-                    ComputerPermissions.requestScreenRecording()
-                    notch.fail("To read the message on your screen I need Screen Recording permission. Allow it in System Settings, then try again.")
-                    return
-                }
-                do {
-                    let draft = try await draftReply(rt, instruction: text)
-                    if !Task.isCancelled { notch.finishDraft(draft.text, sources: Self.sourceNames(for: draft, in: rt)) }
-                } catch { AppLog.shared.error("reply draft failed: \(error)"); if !Task.isCancelled { notch.fail("Couldn't draft a reply: \(ErrorText.friendly(error))") } }
-            case .act:
-                guard ComputerPermissions.screenRecording, ComputerPermissions.accessibility else {
-                    ComputerPermissions.requestScreenRecording(); ComputerPermissions.requestAccessibility()
-                    notch.fail("To operate your Mac I need Screen Recording and Accessibility permission. Allow them in System Settings, then try again.")
-                    return
-                }
-                edgeGlow.show()                       // the whole display glows while the assistant has the mouse
-                defer { edgeGlow.hide() }
-                _ = try? rt.store.linkSelfTask(text)   // a task about something that just arrived: a notification worth noticing
-                let (agent, toolNotice) = await rt.makeAgent(
-                    computer: MacComputerController(),
-                    confirm: { [notch] description in await notch.requestConfirmation(description) },
-                    ask: { [notch] question in await notch.requestAnswer(question: question) },
-                    approval: { [notch] request in await notch.requestApproval(.init(request)) },
-                    askChoice: { [notch] question, options in await notch.requestAnswer(question: question, options: options) })
-                if let toolNotice { AppLog.shared.warning(toolNotice) }
-                let result = await agent.run(task: text) { [notch] event in
-                    switch event {
-                    case .action(let a): Task { @MainActor in notch.addStep(Dashboard.stepDescription(a)) }
-                    case .todos(let items): Task { @MainActor in notch.setChecklist(items.map(NotchModel.ChecklistItem.init)) }
-                    default: break
+            let canSee = ComputerPermissions.screenRecording
+            let canAct = canSee && ComputerPermissions.accessibility
+            _ = try? rt.store.linkSelfTask(text)   // a task about something that just arrived: a notification worth noticing
+
+            let (agent, toolNotice) = await rt.makeAgent(
+                computer: canAct ? MacComputerController() : nil,
+                confirm: { [notch] description in await notch.requestConfirmation(description) },
+                ask: { [notch] question in await notch.requestAnswer(question: question) },
+                approval: { [notch] request in await notch.requestApproval(.init(request)) },
+                askChoice: { [notch] question, options in await notch.requestAnswer(question: question, options: options) })
+            if let toolNotice { AppLog.shared.warning(toolNotice) }
+            // Events arrive on their own tasks, so one may land after the run has ended: it must not turn the glow back on.
+            let run = RunFlag()
+            defer { run.ended = true; edgeGlow.hide() }
+            let result = await agent.run(task: text) { [notch, edgeGlow] event in
+                switch event {
+                case .action(let a):
+                    Task { @MainActor in
+                        if !run.ended, Self.computerActions.contains(a.tool) { edgeGlow.show() }   // it has the mouse now
+                        notch.addStep(Dashboard.stepDescription(a))
                     }
+                case .todos(let items): Task { @MainActor in notch.setChecklist(items.map(NotchModel.ChecklistItem.init)) }
+                default: break
                 }
-                if Task.isCancelled { return }
-                switch result.status {
-                case .done: notch.finish(answer: result.summary.isEmpty ? "Done." : result.summary)
-                case .couldNot, .maxSteps: notch.finish(answer: "I couldn't finish this. " + result.summary)
-                case .cancelled: break
-                case .failed(let why): notch.fail(why)
+            }
+            if Task.isCancelled { return }
+            switch result.status {
+            case .done: notch.finish(answer: result.summary.isEmpty ? "Done." : result.summary)
+            case .couldNot, .maxSteps:
+                var answer = "I couldn't finish this. " + result.summary
+                if !canAct {
+                    answer += canSee
+                        ? " To operate your Mac I need Accessibility permission too."
+                        : " To operate your Mac I need Screen Recording and Accessibility permission."
                 }
+                notch.finish(answer: answer)
+            case .cancelled: break
+            case .failed(let why): notch.fail(why)
             }
         }
     }
+
+    @MainActor private final class RunFlag { var ended = false }
 
     // MARK: Double tap (reply drafting)
 
@@ -360,13 +436,6 @@ final class AppModel: ObservableObject {
         let ws = rt.workspace
         let drafter = ReplyDrafter(memory: rt.memory, model: rt.assistantModel, writingStyle: { WritingStyle.read(in: ws) })
         return try await drafter.draft(visibleText: visible, screenshot: shot, instruction: instruction)
-    }
-
-    /// The names shown under a draft: the notes and the items it drew on.
-    private static func sourceNames(for draft: Draft, in rt: Runtime) -> [String] {
-        let items = draft.usedItems.compactMap { (try? rt.store.item(id: $0))?.title }
-        var seen = Set<String>()
-        return (draft.usedNotes + items).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     /// Copy puts the draft on the clipboard. Insert pastes it into the field the user was in, once the

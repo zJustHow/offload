@@ -59,7 +59,7 @@ USE
   apps remove <name> | enable <name> | disable <name> | test [name]   connect assistant apps (MCP servers)
   suggestions [list | dismiss <id> | done <id> [what you actually sent]]
   notify --app <bundle-id> --from <sender> [--thread T] [--dry] <text>   decide what to do with a notification and log it (nothing is shown)
-  notifications [--db FILE] [status | probe | replies [--hours N] | poll [--dry] [--backfill HOURS] | watch [--interval S] | ignore <app>... | unignore <app>...]
+  notifications [--db FILE] [status | probe | model | learn <on|off> | poll [--dry] [--backfill HOURS] | watch [--interval S] | ignore <app>... | unignore <app>...]
                                            read the Mac's notification centre (needs Full Disk Access) and log what would be done; nothing is shown
   episodes [stats | list [--limit N]]      the decision log the assistant learns your preferences from
   mcp                                     MCP server on stdio for Claude Desktop / Claude Code
@@ -71,7 +71,7 @@ USE
 let argv = Array(CommandLine.arguments.dropFirst())
 guard let command = argv.first else { out(usage); exit(0) }
 let rest = Array(argv.dropFirst())
-let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "messages-db", "hours"]
+let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db"]
 let args = Args(rest, valueFlags: valueFlags)
 
 do {

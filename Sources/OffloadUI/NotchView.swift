@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The assistant that lives in the notch. It grows out of the notch's own silhouette and shrinks back
-/// when it is done. It is black, white and gray only: no colored glow, no accent colors.
+/// when it is done. It is black, white and gray only: no colored glow, no accent colors. The one
+/// exception is the text caret's faint glow (`GlowCaret`), which is drawn by AppKit, outside this view.
 public struct NotchView: View {
     @ObservedObject var model: NotchModel
     let geometry: NotchGeometry
@@ -38,33 +39,61 @@ public struct NotchView: View {
         let s = surfaceSize(model: model, geometry: geometry)
         return CGRect(x: (canvas.width - s.width) / 2, y: 0, width: s.width, height: s.height).insetBy(dx: -24, dy: -8)
     }
-    /// A long answer's card dissolves from black into glass along its bottom edge.
-    private var fadesToGlass: Bool { NotchLayout.fadesToGlass(phase: phase, answerLength: model.answer.count) }
-    private var shape: NotchShape { let r = NotchLayout.radii(phase: phase); return NotchShape(topRadius: r.top, bottomRadius: r.bottom) }
+    /// The open surface dissolves from black into frosted glass along its bottom edge.
+    private var fade: Double { NotchLayout.fadesToGlass(phase: phase) ? 1 : 0 }
+    /// Content keeps the same distance from the surface's straight sides on every notch: the concave
+    /// top corners grow with the notch's depth, so the inset grows with them (22 pt open at a 32-pt notch).
+    private var sideInset: CGFloat { NotchLayout.radii(phase: phase, notchHeight: geometry.height).top + (phase == .compact ? 4 : 12) }
+    private var shape: NotchShape { let r = NotchLayout.radii(phase: phase, notchHeight: geometry.height); return NotchShape(topRadius: r.top, bottomRadius: r.bottom) }
 
+    private var visible: Bool { phase != .hidden }
+    /// Opening and morphing use one spring; closing uses a curve that ends without a bounce.
+    private var morph: Animation {
+        if reduceMotion { return visible ? .easeInOut(duration: 0.24) : .easeOut(duration: 0.18) }
+        return visible ? IntelligenceStyle.notchSpring : IntelligenceStyle.notchRetract
+    }
+
+    /// The surface is never removed. When hidden it is exactly the hardware notch (its size and its
+    /// corner), so opening swells out of the real cutout and closing retracts back into it, the way a
+    /// physical shape would, rather than fading in and out on top of it. The panel orders out once the
+    /// retract has played (see `NotchWindowController`). Without a hardware notch there is nothing to
+    /// hide in, so there the shape also fades as it shrinks.
     public var body: some View {
         ZStack(alignment: .top) {
-            if phase != .hidden {
-                ZStack(alignment: .top) {
-                    NotchSurface(shape: shape, fade: fadesToGlass ? 1 : 0)
+            NotchSurface(shape: shape, fade: fade, shadowOpacity: visible ? 0.55 : 0)
+                .opacity(visible || geometry.hasHardwareNotch ? 1 : 0)
+            ZStack(alignment: .top) {
+                if visible {
+                    // Laid out at its own size and clipped by the moving shape, so text never reflows while
+                    // the surface grows or shrinks. A view being removed keeps its last frame, so on close
+                    // the content dissolves as it was, while the shape draws it back into the notch.
                     content
-                        .padding(.top, phase == .compact ? 0 : geometry.height + 8).padding(.horizontal, phase == .compact ? 10 : 22).padding(.bottom, phase == .compact ? 0 : 14)
+                        .padding(.top, phase == .compact ? 0 : geometry.height + 8).padding(.horizontal, sideInset).padding(.bottom, phase == .compact ? 0 : 14)
                         .frame(width: size.width, height: size.height, alignment: .top)
-                        .clipShape(shape)
+                        .compositingGroup()
+                        .transition(still(Self.dissolve))
                 }
-                .frame(width: size.width, height: size.height)
-                .transition(still(.opacity.combined(with: .scale(scale: 0.9, anchor: .top))))
             }
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .clipShape(shape)
         }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        // The whole notch sits a touch smaller while tucked in, so it reads as being drawn into the cutout.
+        .scaleEffect(reduceMotion || visible || !geometry.hasHardwareNotch ? 1 : 0.94, anchor: .top)
         .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
-        // Reduce Motion: surfaces still change size and content, but with a quick fade, not a spring.
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : IntelligenceStyle.notchSpring, value: phase)
+        // Reduce Motion: surfaces still change size and content, but with a quick ease, not a spring.
+        .animation(fixedPhase != nil ? nil : morph, value: phase)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.steps.count)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.checklist)
         .onKeyPress(.escape) { model.dismiss(); return .handled }
         .onChange(of: phase) { _, p in if p == .input || (p == .question && model.options.isEmpty) { focused = true } }
         .onAppear { if phase == .input || (phase == .question && model.options.isEmpty) { focused = true } }
     }
+
+    /// Content arriving out of the notch and dissolving back into it: a blur, a fade and a slight
+    /// top-anchored scale, timed by the surface's own spring or retract curve.
+    private static let dissolve = AnyTransition.modifier(
+        active: NotchDissolve(blur: 7, opacity: 0, scale: 0.97), identity: NotchDissolve(blur: 0, opacity: 1, scale: 1))
 
     /// Still renders (previews, tests) capture a view the instant it is inserted, when a transition
     /// would still hold it at zero opacity; they get no transition at all.
@@ -84,6 +113,7 @@ public struct NotchView: View {
         case .question: questionView.transition(contentTransition)
         case .answer: answer.transition(contentTransition)
         case .error: error.transition(contentTransition)
+        case .prompt: promptView.transition(contentTransition)
         }
     }
 
@@ -97,41 +127,29 @@ public struct NotchView: View {
         .frame(height: geometry.height)
     }
 
-    /// ChatGPT's composer: a round field with the send arrow at its end, and the mode as quiet pills under it.
+    /// Spotlight's field: the surface itself is the field, with the text straight on the black-to-glass
+    /// fade (no box of its own, which would cut across the fade) and the send arrow as a bare glyph at
+    /// the end, like Spotlight's microphone. There is no mode to pick: the assistant works out from the
+    /// words whether to answer, draft a reply or act.
     private var inputRow: some View {
-        VStack(spacing: 10) {
-            let placeholder = Self.placeholder(for: model.mode)
-            let canSend = !model.input.isEmpty || model.mode == .reply   // a reply needs no instruction
-            HStack(spacing: 10) {
-                if fixedPhase != nil {
-                    // `ImageRenderer` cannot draw AppKit-backed controls, so stills use static text.
-                    Text(model.input.isEmpty ? placeholder : model.input).font(.system(size: 16))
-                        .foregroundStyle(model.input.isEmpty ? Theme.tertiary : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    TextField("", text: $model.input, prompt: Text(placeholder).foregroundStyle(Theme.tertiary))
-                        .textFieldStyle(.plain).font(.system(size: 16)).foregroundStyle(Theme.text).focused($focused)
-                        .onSubmit { model.submit() }
-                }
-                SendButton(Self.sendLabel(for: model.mode), enabled: canSend, size: 32) { model.submit() }
+        let placeholder = Self.placeholder
+        let canSend = !model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: 12) {
+            if fixedPhase != nil {
+                // `ImageRenderer` cannot draw AppKit-backed controls, so stills use static text.
+                Text(model.input.isEmpty ? placeholder : model.input).font(.system(size: 18))
+                    .foregroundStyle(model.input.isEmpty ? Theme.tertiary : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("", text: $model.input, prompt: Text(placeholder).foregroundStyle(Theme.tertiary))
+                    .textFieldStyle(.plain).font(.system(size: 18)).foregroundStyle(Theme.text).focused($focused)
+                    .onSubmit { model.submit() }
             }
-            .padding(.leading, 18).padding(.trailing, 7).frame(height: 46)
-            .background(Theme.surface, in: Capsule())
-            HStack(spacing: 6) {
-                ForEach(NotchModel.Mode.allCases, id: \.self) { m in
-                    Button { withAnimation(.easeOut(duration: 0.15)) { model.mode = m } } label: {
-                        Text(m.rawValue).font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 11).padding(.vertical, 4)
-                            .background(model.mode == m ? AnyShapeStyle(Theme.surfaceRaised) : AnyShapeStyle(.clear), in: Capsule())
-                            .overlay(Capsule().strokeBorder(model.mode == m ? .clear : Theme.border, lineWidth: 1))
-                            .foregroundStyle(model.mode == m ? Theme.text : Theme.secondary)
-                    }.buttonStyle(.plain)
-                        .accessibilityAddTraits(model.mode == m ? .isSelected : [])
-                        .accessibilityHint(Self.hint(for: m))
-                }
-                Spacer()
-                Text("esc to close").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
-            }
+            Button { model.submit() } label: { Image(systemName: "arrow.up") }
+                .buttonStyle(NotchGlyphButton())
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
         }
+        .padding(.leading, 6).padding(.trailing, 4).frame(height: 46)
     }
 
     /// A source's file name, cut in the middle when long, so a few capsules and the buttons fit on one row.
@@ -142,29 +160,7 @@ public struct NotchView: View {
         return String(name.prefix(head)) + "…" + String(name.suffix(tail))
     }
 
-    static func placeholder(for mode: NotchModel.Mode) -> String {
-        switch mode {
-        case .ask: return "Ask about anything you know…"
-        case .act: return "What should I do on this Mac?"
-        case .reply: return "Say what to reply, or just press return"
-        }
-    }
-
-    static func sendLabel(for mode: NotchModel.Mode) -> String {
-        switch mode {
-        case .ask: return "Ask"
-        case .act: return "Do it"
-        case .reply: return "Draft a reply"
-        }
-    }
-
-    static func hint(for mode: NotchModel.Mode) -> String {
-        switch mode {
-        case .ask: return "Answer from what Offload knows"
-        case .act: return "Let Offload operate this Mac, asking before anything risky"
-        case .reply: return "Draft a reply to the message on screen, then review it before it goes anywhere"
-        }
-    }
+    static let placeholder = "Ask, reply or get something done…"
 
     private var thinking: some View {
         HStack(spacing: 12) {
@@ -310,6 +306,30 @@ public struct NotchView: View {
         }
     }
 
+    /// The assistant noticed something and asks whether to help. Nothing happens unless the user says so.
+    private var promptView: some View {
+        let p = model.prompt
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+                Text(p?.title ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                Text(p?.source ?? "").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+                Spacer()
+            }
+            Text(p?.detail ?? "").font(.system(size: 13)).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text("Want a hand with this?").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+                Spacer()
+                Button("Not now") { model.dismissPrompt() }.buttonStyle(NotchButton(prominent: false))
+                    .accessibilityHint("Closes this without doing anything")
+                Button("Help me") { model.acceptPrompt() }.buttonStyle(NotchButton(prominent: true))
+                    .accessibilityHint("Opens the assistant with this as the task, for you to change before you send it")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     private var error: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white.opacity(0.85))
@@ -322,6 +342,13 @@ public struct NotchView: View {
     private var stopButton: some View {
         Button { model.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.secondary) }
             .buttonStyle(.plain).accessibilityLabel("Stop")
+    }
+}
+
+private struct NotchDissolve: ViewModifier {
+    let blur: CGFloat, opacity: Double, scale: CGFloat
+    func body(content: Content) -> some View {
+        content.blur(radius: blur).opacity(opacity).scaleEffect(scale, anchor: .top)
     }
 }
 
@@ -340,5 +367,20 @@ struct NotchButton: ButtonStyle {
             }
             .contentShape(Capsule())
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// A bare glyph button, in the style of Spotlight's microphone: a thin light-gray symbol with no
+/// circle or outline around it. Bright when it can be pressed, dim when there is nothing to do.
+struct NotchGlyphButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 19, weight: .regular))
+            .foregroundStyle(isEnabled ? Theme.text : Theme.tertiary.opacity(0.7))
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: isEnabled)
     }
 }

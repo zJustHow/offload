@@ -3,10 +3,10 @@ import Foundation
 import OffloadCore
 import OffloadUI
 
-/// State of the Knowledge window: which note is open, the text being edited, search, and the graph.
+/// State of the Knowledge window: which note is open, the text being edited, and search.
 @MainActor
 final class KnowledgeModel: ObservableObject {
-    enum Mode: String, CaseIterable { case read = "Read", edit = "Edit", graph = "Graph" }
+    enum Mode: String, CaseIterable { case read = "Read", edit = "Edit" }
     enum SaveState: Equatable { case saved, unsaved, saving, failed(String) }
 
     unowned let app: AppModel
@@ -19,8 +19,6 @@ final class KnowledgeModel: ObservableObject {
     @Published private(set) var results: [SearchHit] = []
     @Published private(set) var searching = false
     @Published private(set) var evidence: [ItemRecord] = []
-    @Published private(set) var graph: KnowledgeGraph?
-    @Published private(set) var positions: [CGPoint] = []
     @Published private(set) var saveState: SaveState = .saved
     @Published var error: String?
     @Published var showingNewNote = false
@@ -29,7 +27,6 @@ final class KnowledgeModel: ObservableObject {
     private var loadingDraft = false
     private var saveTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
-    private var graphTask: Task<Void, Never>?
 
     init(app: AppModel) { self.app = app }
 
@@ -48,8 +45,6 @@ final class KnowledgeModel: ObservableObject {
             notes = all.filter { $0.path != "README.md" }
             if selection == nil || selectedNote == nil { selection = overview != nil ? "README.md" : notes.first?.path }
             loadEvidence()
-            graph = nil
-            if mode == .graph { buildGraph() }
         }
     }
 
@@ -63,7 +58,6 @@ final class KnowledgeModel: ObservableObject {
         Task { @MainActor in
             await flush()
             selection = path
-            if mode == .graph { mode = .read }
             if mode == .edit { loadDraft() }
             loadEvidence()
         }
@@ -89,7 +83,6 @@ final class KnowledgeModel: ObservableObject {
         case .edit:
             guard canEdit else { mode = .read; if selection == "README.md" { error = "The Overview is written by Offload, so it can't be edited. Edit any other note." }; return }
             loadDraft()
-        case .graph: buildGraph()
         case .read: break
         }
     }
@@ -122,7 +115,7 @@ final class KnowledgeModel: ObservableObject {
                 notes[i] = NoteRecord(path: n.path, title: Indexer.title(of: draft, fallbackPath: path), body: draft, hash: Hashing.sha256Hex(draft), mtime: Date())
             }
             saveState = draft == notes.first(where: { $0.path == path })?.body ? .saved : .unsaved
-            if saveState == .saved { app.setEditing(false); graph = nil }
+            if saveState == .saved { app.setEditing(false) }
         } catch {
             saveState = .failed("\(error)")
             self.error = "Couldn't save: \(error)"
@@ -142,7 +135,6 @@ final class KnowledgeModel: ObservableObject {
                 mode = .edit
                 loadDraft()
                 loadEvidence()
-                graph = nil
             } catch { self.error = "\(error)" }
         }
     }
@@ -157,7 +149,7 @@ final class KnowledgeModel: ObservableObject {
                 saveState = .saved; app.setEditing(false)
                 mode = .read
                 selection = overview != nil ? "README.md" : notes.first?.path
-                loadEvidence(); graph = nil
+                loadEvidence()
             } catch { self.error = "\(error)" }
         }
     }
@@ -190,19 +182,4 @@ final class KnowledgeModel: ObservableObject {
         else if let uri = hit.source?.uri, uri.hasPrefix("/") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: uri)]) }
     }
 
-    // MARK: Graph
-
-    private func buildGraph() {
-        guard graph == nil else { return }
-        let input = ([overview].compactMap { $0 } + notes).map { (path: $0.path, title: $0.title, body: $0.body) }
-        graphTask?.cancel()
-        graphTask = Task { @MainActor in
-            let (g, pts) = await Task.detached(priority: .userInitiated) { () -> (KnowledgeGraph, [CGPoint]) in
-                let g = KnowledgeGraph.build(notes: input)
-                return (g, GraphLayout.positions(for: g))
-            }.value
-            guard !Task.isCancelled else { return }
-            graph = g; positions = pts
-        }
-    }
 }

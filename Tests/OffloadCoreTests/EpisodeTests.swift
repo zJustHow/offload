@@ -8,11 +8,11 @@ final class EpisodeTests: XCTestCase {
     override func setUp() async throws { store = try T.store() }
 
     private func episode(
-        _ id: String, app: String = "com.test.chat", sender: String = "", kind: String = "", outcome: EpisodeOutcome,
+        _ id: String, app: String = "com.test.chat", sender: String = "", outcome: EpisodeOutcome,
         daysAgo: Double = 0, origin: String = "notification"
     ) -> Episode {
         let date = now.addingTimeInterval(-daysAgo * 86_400)
-        return Episode(id: id, createdAt: date, origin: origin, app: app, sender: sender, kind: kind, outcome: outcome, outcomeAt: date)
+        return Episode(id: id, createdAt: date, origin: origin, app: app, sender: sender, outcome: outcome, outcomeAt: date)
     }
 
     // MARK: Log
@@ -27,7 +27,7 @@ final class EpisodeTests: XCTestCase {
     func testExpiryNeverUndoesAnAnswer() throws {
         try store.recordEpisode(episode("a", outcome: .pending))
         try store.resolveEpisode(id: "a", outcome: .accepted, at: now)
-        XCTAssertFalse(try store.resolveEpisode(id: "a", outcome: .expiredSeen, at: now, onlyIfPending: true))
+        XCTAssertFalse(try store.resolveEpisode(id: "a", outcome: .expired, at: now, onlyIfPending: true))
         XCTAssertEqual(try store.episode(id: "a")?.outcome, .accepted)
     }
 
@@ -49,29 +49,6 @@ final class EpisodeTests: XCTestCase {
         XCTAssertEqual(try store.senderKey(""), "")
         let other = try T.store()
         XCTAssertNotEqual(a, try other.senderKey("Mom"), "each database has its own salt")
-    }
-
-    func testEditedTextIsToldFromAcceptedAndKeepsTheFinalVersion() throws {
-        try store.recordEpisode(episode("same", outcome: .pending))
-        try store.recordEpisode(episode("changed", outcome: .pending))
-        try store.resolveEpisode(id: "same", proposedText: "See you at 7.", finalText: "See you at 7.", at: now)
-        try store.resolveEpisode(id: "changed", proposedText: "See you at 7.", finalText: "Running late, start without me!", at: now)
-        XCTAssertEqual(try store.episode(id: "same")?.outcome, .accepted)
-        let changed = try XCTUnwrap(store.episode(id: "changed"))
-        XCTAssertEqual(changed.outcome, .edited)
-        XCTAssertEqual(changed.action, "Running late, start without me!")
-        XCTAssertGreaterThan(changed.editRatio ?? 0, 0.5)
-    }
-
-    func testStaleNotificationsCloseAsNothingButAnsweredOnesStay() throws {
-        try store.recordEpisode(episode("old", outcome: .pending, daysAgo: 1))
-        try store.recordEpisode(episode("answered", outcome: .pending, daysAgo: 1))
-        try store.recordEpisode(episode("fresh", outcome: .pending, daysAgo: 0))
-        try store.resolveEpisode(id: "answered", outcome: .handledManually, at: now)
-        XCTAssertEqual(try store.closeStaleEpisodes(origin: "notification", olderThan: now.addingTimeInterval(-3_600), at: now), 1)
-        XCTAssertEqual(try store.episode(id: "old")?.outcome, .nothing)
-        XCTAssertEqual(try store.episode(id: "answered")?.outcome, .handledManually)
-        XCTAssertEqual(try store.episode(id: "fresh")?.outcome, .pending)
     }
 
     // MARK: Self-issued tasks
@@ -110,7 +87,7 @@ final class EpisodeTests: XCTestCase {
 
     func testNotificationTextIsNotKept() throws {
         try notify("Priya Shah", "Wire the money to account 12345678 tonight", minutesAgo: 1, id: "n")
-        let dump = try store.db.query("SELECT group_concat(id||proposed||sender||thread||kind||COALESCE(action,'')||terms, ' ') FROM episodes") { $0.text(0) }.joined()
+        let dump = try store.db.query("SELECT group_concat(id||proposed||sender||thread||COALESCE(action,'')||terms, ' ') FROM episodes") { $0.text(0) }.joined()
         for secret in ["Priya", "Wire", "money", "12345678", "tonight"] { XCTAssertFalse(dump.localizedCaseInsensitiveContains(secret), secret) }
     }
 
@@ -131,35 +108,94 @@ final class EpisodeTests: XCTestCase {
         XCTAssertEqual(try store.episode(id: "card:" + c.id)?.outcome, .pending)
     }
 
-    func testAcceptingADraftWithEditsIsRecordedAsEdited() throws {
-        let a = card("A")
-        try store.replaceReadyCards([a], now: now)
-        try store.setCardStatus(id: a.id, status: "done", finalText: "Confirmed. Sending the signed copy tomorrow morning.", now: now)
-        let e = try XCTUnwrap(store.episode(id: "card:" + a.id))
-        XCTAssertEqual(e.outcome, .edited)
+    func testAnEditedDraftIsAcceptedAndOnlyTheEditedTextIsKept() throws {
+        let edited = card("Edited"), same = card("Same"), plain = card("Plain")
+        try store.replaceReadyCards([edited, same, plain], now: now)
+        try store.setCardStatus(id: edited.id, status: "done", finalText: "Confirmed. Sending the signed copy tomorrow morning.", now: now)
+        try store.setCardStatus(id: same.id, status: "done", finalText: "  Hi, confirming the term sheet.  ", now: now)   // the prepared text: no edit
+        try store.setCardStatus(id: plain.id, status: "done", now: now)
+        let e = try XCTUnwrap(store.episode(id: "card:" + edited.id))
+        XCTAssertEqual(e.outcome, .accepted, "there is no separate outcome for an edit")
         XCTAssertEqual(e.action, "Confirmed. Sending the signed copy tomorrow morning.")
+        for other in [same, plain] {
+            let unedited = try XCTUnwrap(store.episode(id: "card:" + other.id))
+            XCTAssertEqual(unedited.outcome, .accepted)
+            XCTAssertNil(unedited.action, "nothing was changed, so there is nothing to keep: the card holds the draft")
+        }
+        let everything = try store.db.query("SELECT group_concat(COALESCE(proposed,'')||COALESCE(action,'')||sender||terms, ' ') FROM episodes") { $0.text(0) }.joined()
+        XCTAssertFalse(everything.contains("confirming the term sheet"), "the draft before the edit is not kept")
     }
 
-    func testAnIgnoredCardLeavesATraceOnlyIfItWasSeen() throws {
-        let seen = card("Seen"), unseen = card("Unseen")
-        try store.replaceReadyCards([seen, unseen], now: now)
-        try store.markCardsShown(ids: [seen.id])
+    func testAnEditedDraftWithNothingLeftIsJustAccepted() throws {
+        let a = card("A")
+        try store.replaceReadyCards([a], now: now)
+        try store.setCardStatus(id: a.id, status: "done", finalText: "   ", now: now)
+        let e = try XCTUnwrap(store.episode(id: "card:" + a.id))
+        XCTAssertEqual(e.outcome, .accepted)
+        XCTAssertNil(e.action)
+    }
+
+    func testACardThatLeavesTheDeckUnansweredIsClosedAsExpired() throws {
+        let a = card("A"), b = card("B")
+        try store.replaceReadyCards([a, b], now: now)
+        try store.setCardStatus(id: b.id, status: "dismissed", now: now)
         try store.replaceReadyCards([card("Tomorrow's")], now: now.addingTimeInterval(86_400))
-        XCTAssertEqual(try store.episode(id: "card:" + seen.id)?.outcome, .expiredSeen)
-        XCTAssertEqual(try store.episode(id: "card:" + unseen.id)?.outcome, .expiredUnseen)
-        let model = PreferenceModel(episodes: try store.episodes(), now: now)
-        let est = model.estimate(origin: "card", app: "offload.cards", kind: "reply")
-        XCTAssertEqual(est.evidence, 0.5, accuracy: 0.05, "only the seen one counts, as half a no")
+        let e = try XCTUnwrap(store.episode(id: "card:" + a.id))
+        XCTAssertEqual(e.outcome, .expired)
+        XCTAssertEqual(e.outcomeAt, now.addingTimeInterval(86_400))
+        XCTAssertEqual(try store.episode(id: "card:" + b.id)?.outcome, .dismissed, "an answer is never overwritten by the expiry")
+    }
+
+    func testALogFromWhenSuggestionsWereTrackedAsSeenIsUpgraded() throws {
+        let db = try Database.inMemory()
+        try db.exec(
+            """
+            CREATE TABLE episodes(id TEXT PRIMARY KEY, created_at REAL NOT NULL, origin TEXT NOT NULL, app TEXT NOT NULL,
+                sender TEXT NOT NULL DEFAULT '', thread TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', proposed TEXT,
+                shown INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL DEFAULT 'pending', outcome_at REAL, action TEXT,
+                edit_ratio REAL, score REAL, terms TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '');
+            CREATE INDEX episodes_key ON episodes(app, sender, kind);
+            INSERT INTO episodes(id, created_at, origin, app, proposed, shown, outcome, kind) VALUES
+                ('a', 1700000000, 'card', 'offload.cards', 'A', 1, 'expiredSeen', 'reply'),
+                ('b', 1700000000, 'card', 'offload.cards', 'B', 0, 'expiredUnseen', 'reply'),
+                ('c', 1700000000, 'card', 'offload.cards', 'C', 1, 'accepted', 'reply'),
+                ('d', 1700000000, 'card', 'offload.cards', 'D', 1, 'pending', 'reply');
+            INSERT INTO episodes(id, created_at, origin, app, proposed, shown, outcome, kind, action, edit_ratio) VALUES
+                ('e', 1700000000, 'card', 'offload.cards', 'E', 1, 'edited', 'reply', 'What I sent', 0.6);
+            INSERT INTO episodes(id, created_at, origin, app, proposed, shown, outcome, links) VALUES
+                ('f', 1700000000, 'notification', 'com.test.chat', 'digest', 0, 'handledManually', 'abc def'),
+                ('g', 1700000000, 'notification', 'com.test.chat', 'digest', 0, 'superseded', 'abc'),
+                ('h', 1700000000, 'notification', 'com.test.chat', 'digest', 0, 'nothing', 'abc');
+            """)
+        let store = try KnowledgeStore(db: db)
+        let columns = try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) })
+        for gone in ["shown", "kind", "edit_ratio", "links"] { XCTAssertFalse(columns.contains(gone), gone) }
+        // What watching for replies had concluded: an answer stays an answer, and a guess goes back to waiting.
+        XCTAssertEqual(try ["f", "g", "h"].map { try store.episode(id: $0)?.outcome }, [.accepted, .accepted, .pending])
+        XCTAssertEqual(try db.scalarText("SELECT outcome FROM episodes WHERE id = 'h'"), "pending")
+        XCTAssertNil(try store.episode(id: "h")?.outcomeAt)
+        XCTAssertEqual(try ["a", "b", "c", "d", "e"].map { try store.episode(id: $0)?.outcome }, [.expired, .expired, .accepted, .pending, .accepted])
+        XCTAssertEqual(try store.episode(id: "e")?.action, "What I sent", "an edited draft keeps its final text and is now accepted")
+        XCTAssertEqual(try db.scalarText("SELECT outcome FROM episodes WHERE id = 'e'"), "accepted")
+        XCTAssertEqual(try store.episode(id: "a")?.proposed, "A", "nothing else was lost")
+        XCTAssertEqual(try db.query("SELECT outcome FROM episodes WHERE id IN ('a', 'b') ORDER BY id", [], { $0.text(0) }), ["expired", "expired"], "rewritten in the table, not just read that way")
+        _ = try KnowledgeStore(db: db)                       // opening it again changes nothing
+        XCTAssertEqual(try store.episode(id: "a")?.outcome, .expired)
+        // A stray row written in the old words, before the upgrade reached it, is still read as what they became.
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('x', 1700000000, 'card', 'offload.cards', 'expiredSeen')")
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('y', 1700000000, 'card', 'offload.cards', 'edited')")
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('z', 1700000000, 'notification', 'com.test.chat', 'handledManually')")
+        XCTAssertEqual(try store.episode(id: "x")?.outcome, .expired)
+        XCTAssertEqual(try store.episode(id: "y")?.outcome, .accepted)
+        XCTAssertEqual(try store.episode(id: "z")?.outcome, .accepted)
     }
 
     func testARegeneratedCardKeepsItsPendingEpisode() throws {
         let a = card("A")
         try store.replaceReadyCards([a], now: now)
-        try store.markCardsShown(ids: [a.id])
         try store.replaceReadyCards([a], now: now.addingTimeInterval(3_600))
         let e = try XCTUnwrap(store.episode(id: "card:" + a.id))
         XCTAssertEqual(e.outcome, .pending)
-        XCTAssertTrue(e.shown)
     }
 
     func testCardsAnsweredBeforeTheLogExistedAreBackfilledOnce() throws {
@@ -176,62 +212,68 @@ final class EpisodeTests: XCTestCase {
         XCTAssertEqual(try store.episodes(origin: "card").count, 2, "opening again does not repeat it")
     }
 
-    // MARK: Preference model
+    // MARK: Instructions
 
-    func testWithNoHistoryTheEstimateIsThePrior() {
-        let est = PreferenceModel(episodes: [], now: now).estimate(app: "com.test.chat", sender: "s")
-        XCTAssertEqual(est.probability, 0.35, accuracy: 1e-9)
-        XCTAssertEqual(est.level, .prior)
+    func testAnInstructionIsRecordedAsAcceptedInTheUsersOwnWords() throws {
+        let id = try XCTUnwrap(try store.recordInstruction("Book a table for four on Friday. Card 4111 1111 1111 1111", surface: "offload.do", at: now))
+        let e = try XCTUnwrap(store.episode(id: id))
+        XCTAssertEqual(e.origin, "instruction")
+        XCTAssertEqual(e.app, "offload.do")
+        XCTAssertEqual(e.outcome, .accepted, "nobody proposed it: the user asked")
+        XCTAssertEqual(e.outcomeAt, now)
+        XCTAssertEqual(e.createdAt, now)
+        let action = try XCTUnwrap(e.action)
+        XCTAssertTrue(action.hasPrefix("Book a table for four on Friday."))
+        XCTAssertFalse(action.contains("4111"), "redacted like everything else kept here")
     }
 
-    func testASparseSenderBorrowsFromItsAppAndADenseOneSpeaksForItself() {
-        var episodes: [Episode] = []
-        for i in 0..<20 { episodes.append(episode("app\(i)", sender: "other\(i)", outcome: .dismissed)) }      // the app: never acted on
-        episodes.append(episode("once", sender: "vip", outcome: .selfTask))                                     // one yes
-        let appLevel = PreferenceModel(episodes: episodes, now: now).estimate(app: "com.test.chat", sender: "stranger")
-        let sparse = PreferenceModel(episodes: episodes, now: now).estimate(app: "com.test.chat", sender: "vip")
-        XCTAssertEqual(appLevel.level, .app)
-        XCTAssertLessThan(appLevel.probability, 0.1)
-        XCTAssertEqual(sparse.level, .sender)
-        XCTAssertGreaterThan(sparse.probability, appLevel.probability, "the one unprompted request counts")
-        XCTAssertLessThan(sparse.probability, 0.5, "but one case is pulled toward what the app is like, not trusted outright")
-
-        for i in 0..<12 { episodes.append(episode("vip\(i)", sender: "vip", outcome: .accepted)) }
-        let dense = PreferenceModel(episodes: episodes, now: now).estimate(app: "com.test.chat", sender: "vip")
-        XCTAssertGreaterThan(dense.probability, 0.7)
+    func testEveryInstructionIsItsOwnEpisodeAndEmptyOnesAreNotRecorded() throws {
+        let a = try store.recordInstruction("Summarise my week", surface: "offload.ask", at: now)
+        let b = try store.recordInstruction("Summarise my week", surface: "offload.ask", at: now)
+        XCTAssertNotEqual(a, b, "asking twice is two cases")
+        XCTAssertNil(try store.recordInstruction("   \n ", surface: "offload.draft"))
+        XCTAssertNil(try store.recordInstruction("", surface: "offload.draft"))
+        XCTAssertEqual(try store.episodes(origin: "instruction").count, 2)
+        XCTAssertEqual(Set(try store.episodes(origin: "instruction").map(\.app)), ["offload.ask"])
     }
 
-    func testTopicLevelOutranksSenderLevelWhenItHasHistory() {
-        var episodes: [Episode] = []
-        for i in 0..<8 { episodes.append(episode("r\(i)", sender: "boss", kind: "reply", outcome: .accepted)) }
-        for i in 0..<8 { episodes.append(episode("u\(i)", sender: "boss", kind: "research", outcome: .dismissed)) }
-        let m = PreferenceModel(episodes: episodes, now: now)
-        let reply = m.estimate(app: "com.test.chat", sender: "boss", kind: "reply")
-        let research = m.estimate(app: "com.test.chat", sender: "boss", kind: "research")
-        XCTAssertEqual(reply.level, .kind)
-        XCTAssertGreaterThan(reply.probability, 0.6)
-        XCTAssertLessThan(research.probability, 0.3)
+    func testWhatTheUserSentIsKeptWholeUpToTheLimit() throws {
+        let reply = String(repeating: "word ", count: 300)          // 1,500 characters: a long reply
+        try store.recordEpisode(episode("long", outcome: .pending))
+        try store.resolveEpisode(id: "long", outcome: .accepted, at: now, action: reply)
+        XCTAssertEqual(try store.episode(id: "long")?.action?.count, 1_500)
+        let huge = try XCTUnwrap(try store.recordInstruction(String(repeating: "x", count: 5_000), surface: "offload.do", at: now))
+        XCTAssertEqual(try store.episode(id: huge)?.action?.count, KnowledgeStore.actionLimit)
     }
 
-    func testOldAnswersFadeSoAChangedHabitTakesOver() {
-        var episodes: [Episode] = []
-        for i in 0..<10 { episodes.append(episode("old\(i)", sender: "s", outcome: .dismissed, daysAgo: 300)) }
-        for i in 0..<4 { episodes.append(episode("new\(i)", sender: "s", outcome: .accepted, daysAgo: 1)) }
-        XCTAssertGreaterThan(PreferenceModel(episodes: episodes, now: now).estimate(app: "com.test.chat", sender: "s").probability, 0.5)
+    func testInstructionsSayNothingAboutNotifications() throws {
+        for i in 0..<10 { _ = try store.recordInstruction("Task \(i) for the assistant", surface: "offload.do", at: now) }
+        XCTAssertEqual(try store.precedents(app: "com.test.chat", sender: "").count, 0, "and they are not precedents for one")
+        // A task about something that just arrived still marks that notification, not the instruction.
+        try notify("Priya Shah", "Orion term sheet needs your confirmation", minutesAgo: 2, id: "n")
+        XCTAssertEqual(try store.linkSelfTask("Confirm the Orion term sheet with Priya", at: now), "n")
+        XCTAssertEqual(try store.episode(id: "n")?.outcome, .selfTask)
     }
 
-    func testUnlabelledOutcomesAreIgnoredAndSelfTasksOutweighAcceptance() {
-        let none = PreferenceModel(episodes: [episode("a", sender: "s", outcome: .pending), episode("b", sender: "s", outcome: .expiredUnseen)], now: now)
-        XCTAssertEqual(none.estimate(app: "com.test.chat", sender: "s").level, .prior)
-        let task = PreferenceModel(episodes: [episode("a", sender: "s", outcome: .selfTask)], now: now).estimate(app: "com.test.chat", sender: "s")
-        let accepted = PreferenceModel(episodes: [episode("a", sender: "s", outcome: .accepted)], now: now).estimate(app: "com.test.chat", sender: "s")
-        XCTAssertGreaterThan(task.probability, accepted.probability)
+    func testScoresFromTheOldPreferenceModelAreClearedOnceAndNewOnesStay() throws {
+        let db = try Database.inMemory()
+        _ = try KnowledgeStore(db: db)
+        try db.exec("DELETE FROM meta WHERE key = 'episodes.personal-scores'")                       // a log from before the change
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome, score) VALUES('old', 1700000000, 'notification', 'com.test.chat', 'accepted', 0.77)")
+        let store = try KnowledgeStore(db: db)
+        XCTAssertNil(try store.episode(id: "old")?.score, "what the old model estimated is not the new model's estimate")
+        try store.setScore(id: "old", 0.42)
+        _ = try KnowledgeStore(db: db)                                                              // opened again later
+        XCTAssertEqual(try store.episode(id: "old")?.score ?? 0, 0.42, accuracy: 0.0001, "scores written since are kept")
     }
 
-    func testSourcesAreKeptApart() {
-        let episodes = (0..<10).map { episode("c\($0)", app: "offload.cards", kind: "reply", outcome: .accepted, origin: "card") }
-        let m = PreferenceModel(episodes: episodes, now: now)
-        XCTAssertGreaterThan(m.estimate(origin: "card", app: "offload.cards", kind: "reply").probability, 0.6)
-        XCTAssertEqual(m.estimate(origin: "notification", app: "com.test.chat").level, .prior, "cards say nothing about notifications")
+    func testDecisionsLoggedUnderTheOldNameAreRenamed() throws {
+        let db = try Database.inMemory()
+        _ = try KnowledgeStore(db: db)
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, proposed) VALUES('a', 1700000000, 'notification', 'com.test.chat', 'notify_now')")
+        try db.run("INSERT INTO episodes(id, created_at, origin, app, proposed) VALUES('b', 1700000000, 'notification', 'com.test.chat', 'ignore')")
+        let store = try KnowledgeStore(db: db)
+        XCTAssertEqual(try store.episode(id: "a")?.proposed, "intervene")
+        XCTAssertEqual(try store.episode(id: "b")?.proposed, "ignore", "the other verdict is untouched")
     }
 }

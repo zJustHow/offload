@@ -240,13 +240,16 @@ public final class Runtime: @unchecked Sendable {
             }
             do {
                 let builder = VaultBuilder(store: store, model: knowledgeModel, embedder: embedder, workspace: workspace)
-                report.vault = try await builder.update(shouldSkip: shouldSkipVault, progress: { message in emit(.knowledge, message) })
+                report.vault = try await builder.update(shouldSkip: shouldSkipVault, progress: { p in
+                    tracker.update { $0.stage = .knowledge; $0.message = p.message; $0.done = p.done; $0.total = p.total }
+                })
                 if let why = report.vault.abortedReason { report.warnings.append("knowledge base not updated: \(why)") }
                 if report.vault.failedBatches > 0 { report.warnings.append("\(report.vault.failedBatches) knowledge batch(es) failed; they will be retried") }
             } catch is CancellationError { return finish(&report, started: started, cancelled: true)
             } catch { report.warnings.append("knowledge update failed: \(error)") }
         }
 
+        tracker.update { $0.done = 0; $0.total = 0 }
         if !skipProactive, !Task.isCancelled {
             emit(.suggestions, "Preparing suggestions")
             do {

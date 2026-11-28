@@ -31,13 +31,17 @@ struct SuggestionsView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .onAppear { appeared = true; model.cardsShown() }
+        .onAppear { appeared = true }
     }
 }
 
 struct SuggestionCard: View {
     let card: Card
     @ObservedObject var model: AppModel
+    /// The draft as the user changed it; nil until they do. Only this is kept when they finish, never the version before.
+    @State private var draft: String?
+    @State private var editing = false
+    private var shown: String { draft ?? card.preparedContent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -50,13 +54,21 @@ struct SuggestionCard: View {
                     .accessibilityLabel("Confidence: \(card.confidence.rawValue)")
             }
             Text(card.why).font(.callout).foregroundStyle(Theme.secondary)
-            Text(card.preparedContent).textSelection(.enabled).foregroundStyle(Theme.text).padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Group {
+                if editing {
+                    TextEditor(text: Binding(get: { shown }, set: { draft = $0 }))
+                        .scrollContentBackground(.hidden).foregroundStyle(Theme.text).frame(minHeight: 110)
+                } else {
+                    Text(shown).textSelection(.enabled).foregroundStyle(Theme.text)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if !card.sources.isEmpty { Text("Based on: " + card.sources.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.tertiary) }
             HStack {
-                Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(card.preparedContent, forType: .string) }.buttonStyle(QuietButtonStyle())
-                Button("Done") { withAnimation(IntelligenceStyle.settle) { model.setCard(card, status: "done") } }.buttonStyle(QuietButtonStyle())
+                Button(editing ? "Stop editing" : "Edit") { editing.toggle() }.buttonStyle(QuietButtonStyle())
+                Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(shown, forType: .string) }.buttonStyle(QuietButtonStyle())
+                Button("Done") { withAnimation(IntelligenceStyle.settle) { model.setCard(card, status: "done", finalText: draft) } }.buttonStyle(QuietButtonStyle())
                 Button("Dismiss") { withAnimation(IntelligenceStyle.settle) { model.setCard(card, status: "dismissed") } }.buttonStyle(QuietButtonStyle())
                 Spacer()
                 Text("Nothing is sent or changed until you do it yourself.").font(.caption2).foregroundStyle(Theme.tertiary)

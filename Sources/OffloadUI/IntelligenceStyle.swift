@@ -17,7 +17,14 @@ public enum IntelligenceStyle {
     public static let entrance = Animation.timingCurve(0.165, 0.84, 0.44, 1, duration: 0.5)
     /// Gentle ease for fades.
     public static let settle = Animation.timingCurve(0.28, 0.11, 0.32, 1, duration: 0.4)
-    public static let notchSpring = Animation.spring(duration: 0.55, bounce: 0.18)
+    /// The notch opening and morphing between states: an underdamped spring, so it swells out of the
+    /// hardware cutout with a small overshoot. (Sentient OS's notch uses the same response and damping.)
+    public static let notchSpring = Animation.spring(response: 0.52, dampingFraction: 0.72)
+    /// The notch closing: a bounded, monotonic curve with no bounce. Reusing the opening spring leaves a
+    /// bouncing tail that gets cut off when the panel orders out; this one ends cleanly, inside the cutout.
+    public static let notchRetract = Animation.timingCurve(0.33, 0, 0.20, 1, duration: 0.50)
+    /// How long `notchRetract` runs: the panel waits this long before it orders out.
+    public static let notchRetractDuration: Double = 0.50
 
     /// Gradient stops for one glow layer at a moment in time. Colors keep their order; only their
     /// positions drift, by less than half the gap between neighbours, so the stops never cross

@@ -41,20 +41,17 @@ final class NotificationCenterTests: XCTestCase {
     /// A notification from the default chat app.
     @discardableResult
     private func add(
-        title: String = "Priya Shah", body: String = "Can you confirm the term sheet by Friday?", subtitle: String = "", thread: String = "", minutesAgo: Double = 1,
-        people: [String] = []
+        title: String = "Priya Shah", body: String = "Can you confirm the term sheet by Friday?", subtitle: String = "", thread: String = "", minutesAgo: Double = 1
     ) throws -> Int64 {
-        try add(chat, title, body, subtitle: subtitle, thread: thread, minutesAgo: minutesAgo, people: people)
+        try add(chat, title, body, subtitle: subtitle, thread: thread, minutesAgo: minutesAgo)
     }
 
     @discardableResult
     private func add(
         _ app: String, _ title: String, _ body: String,
-        subtitle: String = "", thread: String = "", minutesAgo: Double = 1, appInPayload: Bool = true, dateInPayload: Bool = true,
-        people: [String] = []
+        subtitle: String = "", thread: String = "", minutesAgo: Double = 1, appInPayload: Bool = true, dateInPayload: Bool = true
     ) throws -> Int64 {
         var req: [String: Any] = ["titl": title, "body": body]
-        if !people.isEmpty { req["peop"] = people }
         if !subtitle.isEmpty { req["subt"] = subtitle }
         if !thread.isEmpty { req["thre"] = thread }
         let date = now.addingTimeInterval(-minutesAgo * 60)
@@ -146,7 +143,6 @@ final class NotificationCenterTests: XCTestCase {
         ] as [String: Any])))
         XCTAssertEqual([message.app, message.title, message.body, message.thread, message.subtitle], ["com.apple.MobileSMS", "Priya", "Are you free?", "chat-1", ""])
         XCTAssertEqual(message.date, Date(timeIntervalSinceReferenceDate: stamp))
-        XCTAssertEqual(message.people, ["p1"], "who the notification says it is about")
 
         // A title and subtitle with no body.
         let subtitleOnly = try XCTUnwrap(NotificationCenterReader.decode(try plist([
@@ -225,44 +221,44 @@ final class NotificationCenterTests: XCTestCase {
 
     // MARK: Watcher
 
-    private func ok(_ action: String = "digest") -> String {
-        ##"{"action":"\##(action)","kind":"none","urgency":"low","why":"w","confidence":"high"}"##
-    }
-
     private struct Refused: Error {}
 
-    private func watcher(
-        _ store: KnowledgeStore, calls: Box<[String]> = Box([]), refuse: Box<String?> = Box(nil), reply: String? = nil, replies: SentMessageSource? = nil
-    ) -> NotificationWatcher {
-        let answer = reply ?? ok()
-        let model = MockModel(contextChars: 40_000) { req in
-            let text = req.messages.last!.text
-            calls.mutate { $0.append(text) }
-            if let word = refuse.value, text.contains(word) { throw Refused() }
-            return answer
+    /// A decider that fails for notifications whose text contains `failing`, to see what the watcher does about it.
+    private final class FlakyDecider: NotificationDeciding, @unchecked Sendable {
+        let inner: NotificationDecider
+        var failing: String?
+        init(_ store: KnowledgeStore) { inner = NotificationDecider(store: store) }
+        func decide(_ event: NotificationEvent, now: Date) throws -> NotificationDecision {
+            if let word = failing, event.body.contains(word) { throw Refused() }
+            return try inner.decide(event, now: now)
         }
-        return NotificationWatcher(reader: reader, store: store, decider: NotificationDecider(store: store, memory: nil, model: model), replies: replies)
+        func shadow(_ event: NotificationEvent, now: Date) throws -> NotificationDecision? {
+            if let word = failing, event.body.contains(word) { throw Refused() }
+            return try inner.shadow(event, now: now)
+        }
+    }
+
+    private func watcher(_ store: KnowledgeStore, decider: NotificationDeciding? = nil) -> NotificationWatcher {
+        NotificationWatcher(reader: reader, store: store, decider: decider ?? NotificationDecider(store: store))
     }
 
     func testTheFirstPollOnlyMarksWhatIsThereAndLaterOnesAreHandled() async throws {
         let store = try T.store()
-        let calls = Box<[String]>([])
         try add(body: "old news"); try add(body: "older news")
-        let w = watcher(store, calls: calls)
+        let w = watcher(store)
 
         let first = try await w.poll(now: now)
         XCTAssertTrue(first.started)
         XCTAssertTrue(first.handled.isEmpty)
-        XCTAssertTrue(calls.value.isEmpty, "history from before is not run through a model")
+        XCTAssertTrue(try store.episodes(origin: "notification").isEmpty, "history from before is not decided")
         XCTAssertEqual(try store.notificationsSeen()?.count, 2)
 
         try add(body: "Can you send the deck?")
         let second = try await w.poll(now: now)
         XCTAssertFalse(second.started)
         XCTAssertEqual(second.handled.count, 1)
-        XCTAssertEqual(second.handled[0].decision.action, .digest)
+        XCTAssertEqual(second.handled[0].decision.action, .intervene, "no rule says to skip it")
         XCTAssertEqual(try store.episodes(origin: "notification").count, 1)
-        XCTAssertEqual(calls.value.count, 1)
     }
 
     func testANotificationIsHandledOnceEvenAcrossRestarts() async throws {
@@ -291,8 +287,7 @@ final class NotificationCenterTests: XCTestCase {
 
     func testOwnSystemAndIgnoredAppsAreSkippedWithoutBeingLogged() async throws {
         let store = try T.store()
-        let calls = Box<[String]>([])
-        let w = watcher(store, calls: calls)
+        let w = watcher(store)
         _ = try await w.poll(now: now)
         try store.setNotificationIgnored(["com.test.noise"])
         try add("dev.offload", "Offload", "3 suggestions are ready")
@@ -302,7 +297,6 @@ final class NotificationCenterTests: XCTestCase {
         let report = try await w.poll(now: now)
         XCTAssertEqual(report.handled.count, 1)
         XCTAssertEqual(report.skippedIgnored, 3)
-        XCTAssertEqual(calls.value.count, 1)
         XCTAssertEqual(try store.episodes(origin: "notification").map(\.app), [chat])
     }
 
@@ -353,22 +347,22 @@ final class NotificationCenterTests: XCTestCase {
         XCTAssertEqual(try store.notificationsSeen(), [])
     }
 
-    func testOneTimeCodesAreHandledByRuleAndNeverReachTheModel() async throws {
+    func testOneTimeCodesAreSkippedByRuleAndTheirTextIsNotKept() async throws {
         let store = try T.store()
-        let calls = Box<[String]>([])
-        let w = watcher(store, calls: calls)
+        let w = watcher(store)
         _ = try await w.poll(now: now)
         try add("com.test.bank", "Bank", "Your verification code is 482913")
         let report = try await w.poll(now: now)
         XCTAssertEqual(report.handled.first?.decision.decidedBy, "rule")
-        XCTAssertTrue(calls.value.isEmpty)
+        XCTAssertEqual(report.handled.first?.decision.action, .ignore)
         XCTAssertFalse(String(describing: try store.episodes(origin: "notification")).contains("482913"))
     }
 
     func testAFailureAtTheEndIsRetriedButOneInTheMiddleDoesNotBlockTheRest() async throws {
         let store = try T.store()
-        let refuse = Box<String?>("BAD")
-        let w = watcher(store, refuse: refuse)
+        let flaky = FlakyDecider(store)
+        flaky.failing = "BAD"
+        let w = watcher(store, decider: flaky)
         _ = try await w.poll(now: now)
 
         // A refusal in the middle is skipped once a later one works.
@@ -380,13 +374,13 @@ final class NotificationCenterTests: XCTestCase {
         let badKey = try key(of: bad), goodKey = try key(of: good)
         XCTAssertTrue(seen.contains(badKey) && seen.contains(goodKey))
 
-        // A failure with nothing after it stays, and is picked up when the model works again.
+        // A failure with nothing after it stays, and is picked up when the deciding works again.
         let tail = try add(body: "BAD last")
         let stuck = try await w.poll(now: now)
         XCTAssertTrue(stuck.handled.isEmpty)
         XCTAssertEqual(stuck.failures.count, 1)
         XCTAssertFalse(try XCTUnwrap(try store.notificationsSeen()).contains(try key(of: tail)), "not marked as dealt with")
-        refuse.mutate { $0 = nil }
+        flaky.failing = nil
         let retried = try await w.poll(now: now)
         XCTAssertEqual(retried.handled.map(\.notification.rowID), [tail])
         XCTAssertTrue(try XCTUnwrap(try store.notificationsSeen()).contains(try key(of: tail)))
@@ -429,131 +423,18 @@ final class NotificationCenterTests: XCTestCase {
         XCTAssertEqual(try store.notificationIgnoredApps(), [])
     }
 
-    // MARK: Replies
-
-    private final class FakeReplies: SentMessageSource, @unchecked Sendable {
-        var apps: Set<String> { ["com.apple.MobileSMS"] }
-        var messages: [SentMessage] = []
-        var signatureValue: String?
-        var failure: Error?
-        private(set) var calls = 0
-        func sent(since date: Date) throws -> [SentMessage] { calls += 1; if let failure { throw failure }; return messages.filter { $0.date > date } }
-        func signature() -> String? { signatureValue }
-    }
-
-    private let sms = "com.apple.MobileSMS"
-    private let priyaThread = "iMessage;-;+8613800138000"
-    private func youWrote(_ date: Date) -> SentMessage { SentMessage(date: date, identities: [priyaThread, "+8613800138000"]) }
-
-    func testAReplyTheUserTypesClosesTheNotificationOnALaterPoll() async throws {
+    func testSilenceIsNotReadAsAnAnswer() async throws {
         let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies); w.replyInterval = 0
+        let w = watcher(store)
         _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "Are you free at 4?", thread: priyaThread)
-        let first = try await w.poll(now: now)
-        XCTAssertEqual(first.handled.count, 1)
-        let episode = try XCTUnwrap(try store.episodes(origin: "notification").first)
-        XCTAssertEqual(episode.outcome, .pending)
-        let links = try XCTUnwrap(try store.db.scalarText("SELECT links FROM episodes WHERE id = ?", [.text(episode.id)]))
-        XCTAssertFalse(links.isEmpty)
-        XCTAssertFalse(links.contains("8613800138000") || links.contains("Priya"), "only hashes are kept")
-
-        replies.messages = [youWrote(now.addingTimeInterval(120))]
-        let later = try await w.poll(now: now.addingTimeInterval(300))
-        XCTAssertEqual(later.repliesFound, 1)
-        let closed = try XCTUnwrap(try store.episode(id: episode.id))
-        XCTAssertEqual(closed.outcome, .handledManually)
-        XCTAssertEqual(closed.outcomeAt, now.addingTimeInterval(120))
-    }
-
-    func testThePeopleAFieldNamesAlsoTieTheNotificationToAConversation() async throws {
-        let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies); w.replyInterval = 0
+        try add(body: "first"); try add(body: "second")
         _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "hi", people: ["+86 138 0013 8000"])       // no thread id at all
-        _ = try await w.poll(now: now)
-        replies.messages = [youWrote(now.addingTimeInterval(60))]
-        let report = try await w.poll(now: now.addingTimeInterval(120))
-        XCTAssertEqual(report.repliesFound, 1)
-    }
-
-    func testARepliesSourceIsAskedAtMostOnceAnIntervalAndNotWhenNothingIsWaiting() async throws {
-        let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies)                              // the default interval: 90 s
-        _ = try await w.poll(now: now)
-        _ = try await w.poll(now: now.addingTimeInterval(200))
-        XCTAssertEqual(replies.calls, 0, "no open notification, nothing to look for")
-
-        try add(sms, "Priya Shah", "hi", thread: priyaThread)
-        _ = try await w.poll(now: now)                                        // arrives; the check ran before it was known
-        _ = try await w.poll(now: now.addingTimeInterval(400))
-        XCTAssertEqual(replies.calls, 1)
-        _ = try await w.poll(now: now.addingTimeInterval(430))
-        XCTAssertEqual(replies.calls, 1, "30 s later: too soon")
-        _ = try await w.poll(now: now.addingTimeInterval(520))
-        XCTAssertEqual(replies.calls, 2)
-    }
-
-    func testAnUnchangedMessagesDatabaseIsNotReadAgain() async throws {
-        let store = try T.store()
-        let replies = FakeReplies(); replies.signatureValue = "v1"
-        let w = watcher(store, replies: replies); w.replyInterval = 0
-        _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "hi", thread: priyaThread)
-        _ = try await w.poll(now: now)
-        _ = try await w.poll(now: now.addingTimeInterval(10))
-        XCTAssertEqual(replies.calls, 1)
-        _ = try await w.poll(now: now.addingTimeInterval(20))
-        XCTAssertEqual(replies.calls, 1, "same signature: nothing was written, so nothing new can have been typed")
-        replies.signatureValue = "v2"
-        _ = try await w.poll(now: now.addingTimeInterval(30))
-        XCTAssertEqual(replies.calls, 2)
-    }
-
-    func testAProblemReadingMessagesIsReportedAndTheNotificationsStillGetHandled() async throws {
-        struct Denied: Error {}
-        let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies); w.replyInterval = 0
-        _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "first", thread: priyaThread)
-        _ = try await w.poll(now: now)
-        replies.failure = Denied()
-        try add(sms, "Sam", "second", thread: "iMessage;-;+15550000000")
-        let report = try await w.poll(now: now)
-        XCTAssertNotNil(report.replyProblem)
+        // A day later, with nothing done about either, and a new one arrives.
+        let later = now.addingTimeInterval(24 * 3_600)
+        try add(body: "third", minutesAgo: -24 * 60)
+        let report = try await w.poll(now: later)
         XCTAssertEqual(report.handled.count, 1)
-        XCTAssertEqual(report.repliesFound, 0)
-    }
-
-    func testADryRunDoesNotLookForReplies() async throws {
-        let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies); w.replyInterval = 0
-        _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "hi", thread: priyaThread)
-        _ = try await w.poll(now: now)
-        _ = try await w.poll(now: now.addingTimeInterval(60), dry: true)
-        XCTAssertEqual(replies.calls, 0)
-    }
-
-    func testAReplyIsFoundEvenWhenTheWatcherWasNotRunningUntilLongAfterwardsAndBeatsTheSweep() async throws {
-        let store = try T.store()
-        let replies = FakeReplies()
-        let w = watcher(store, replies: replies); w.replyInterval = 0
-        _ = try await w.poll(now: now)
-        try add(sms, "Priya Shah", "hi", thread: priyaThread)
-        _ = try await w.poll(now: now)
-        let id = try XCTUnwrap(try store.episodes(origin: "notification").first).id
-        // The Mac slept; she was answered an hour later; a new notification wakes things up seven hours on.
-        replies.messages = [youWrote(now.addingTimeInterval(3_600))]
-        let wake = now.addingTimeInterval(7 * 3_600)
-        try add(sms, "Sam", "later", thread: "iMessage;-;+15550000000", minutesAgo: -7 * 60)
-        let report = try await w.poll(now: wake)
-        XCTAssertEqual(report.handled.count, 1)
-        XCTAssertEqual(try store.episode(id: id)?.outcome, .handledManually, "found before the sweep could close it as nothing")
+        let outcomes = try store.episodes(origin: "notification").map(\.outcome)
+        XCTAssertEqual(outcomes, [.pending, .pending, .pending], "no reply is looked for and no outcome is guessed")
     }
 }

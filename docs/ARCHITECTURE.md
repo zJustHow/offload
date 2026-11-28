@@ -129,16 +129,21 @@ How to read this honestly:
 * **Reply drafter**: the visible conversation, plus the user's instruction if they gave one ("say yes and
   include the deposit reference" names a fact the screen may not show), is the search query, so the prompt
   contains only the few relevant notes/excerpts (the request does not grow with the vault) and can include
-  specifics a summary dropped. Output is text only; sending is the user's act. It has three entry points: the
-  double-⌘ hotkey (no instruction; pastes at once), `offload draft --instruction`, and the notch's **Reply**
-  mode, which takes an optional instruction, shows the draft, and pastes it only when the user presses
-  **Insert** (or puts it on the clipboard with **Copy**). Reply mode photographs the screen without Offload's
-  own windows in it, so the notch's status text is not read as part of the message; it needs Screen Recording
-  to read the screen and Accessibility only to insert (without it, Insert copies the draft instead and asks for
-  the permission). It does not look an e-mail up by sender or subject: it replies to what is on screen.
+  specifics a summary dropped. Output is text only; sending is the user's act. It has two entry points: the
+  double-⌘ hotkey (no instruction; pastes at once) and `offload draft --instruction`. It photographs the screen
+  without Offload's own windows in it, so the notch's status text is not read as part of the message. It does not
+  look an e-mail up by sender or subject: it replies to what is on screen. The notch assistant does not use it: a
+  reply asked for there is written by the agent itself (below).
 * **Agent**: one JSON action per turn for every model that has no native tool calling (small local ones
   included), native tool calls for those that do (§14). Irreversible actions need confirmation; the model's own
-  risk flag is only ever *added to* by a keyword backstop (English and Chinese). `open_source` only opens
+  risk flag is only ever *added to* by a keyword backstop (English and Chinese). A reply is **drafted first**: the
+  agent looks up what it needs, writes the reply into the app's field (`set_value`/`type`, not asked about, since
+  writing into a field sends nothing; only a typed line break counts as a send), and the press of Send or Return is
+  asked about with the draft shown (`Message: “…”`, from what the run last wrote into the field). A second backstop,
+  `RiskClassifier.isSensitiveInput`, asks before a field is filled with something sensitive: an identifier `PIIScan`
+  recognises (card, ID, passport, account number, secret key, password), or anything typed into a field whose name
+  or the model's reason is about one (password field, card number, verification code, 验证码, 身份证…). Both
+  backstops apply even under an explicit `allow` rule. `open_source` only opens
   files Offload indexed; `open_url` allows http(s)/mailto only. What runs, asks or is refused is decided by
   the tool layer, not by the loop (§14).
 * **Proactive planner**: a cheap judge over summaries picks candidates; each is grounded with a hybrid
@@ -226,9 +231,12 @@ tested against a stand-in executable, nothing more.
 * **Where the notch is** is read from `NSScreen` (`safeAreaInsets` + the menu-bar areas either side). On the
   development Mac (14-inch MacBook Pro) that gave 185 × 32 pt on a 1512-pt screen; a Mac without a notch gets
   a pill-sized stand-in.
-* **A state machine** (`NotchModel`: hidden, compact, input, thinking, working, confirm, answer, error; modes Ask,
-  Do and Reply, where a Reply may be submitted with an empty field and its answer is a draft with Copy/Insert)
-  with no knowledge of models; the app feeds it. A question the user never answered, or a surface that was closed or
+* **A state machine** (`NotchModel`: hidden, compact, input, thinking, working, confirm, answer, error; an answer
+  may be a draft with Copy/Insert) with no knowledge of models; the app feeds it. There are no modes: everything
+  typed goes to one agent run, which decides from the words whether to answer from memory or operate the Mac
+  (including drafting a reply into the app's field, then asking before sending it). Its tools follow the
+  permissions granted (computer control only with Screen Recording and Accessibility; without them, memory only and
+  a reply comes back as text), and the screen edge glows only once it actually clicks or types. A question the user never answered, or a surface that was closed or
   superseded, resolves as **No**, never as approval.
 * **The panel** is borderless, transparent, non-activating (it takes typing without stealing focus), sits above the
   menu bar, and lets clicks through everywhere except the visible surface. A click on the notch, or ⌘⇧Space (a
@@ -240,18 +248,28 @@ tested against a stand-in executable, nothing more.
   (`PrimaryButtonStyle`, `QuietButtonStyle`), a round white send arrow (`SendButton`), sentence-case section labels, and
   no gradients, mesh backgrounds or glow. Home is a sidebar (ask, knowledge, suggestions, then the sources, as ChatGPT
   lists chats) beside a centered column (greeting, a composer-shaped button that opens the assistant, then the facts).
-  The Knowledge and Settings windows follow the same layout (a dark sidebar, with a round search field or the list of settings sections, beside a canvas with the content), as do Suggestions and the chat picker; inside Settings the native form controls are re-skinned (pill switches, outlined buttons, white accent) rather than replaced. The menu-bar menu itself stays a native menu, which cannot be styled. The only animated ornaments are a small breathing white dot (`ThinkingDot`) and the shimmering status text; the one
-  glow left is the white whole-display glow while the agent operates the Mac, because that is a safety signal, not
-  decoration. In the notch the surface stays black so it joins the hardware notch; inside it the input is a round
-  composer with the mode as quiet pills, and a long answer's card is solid black at the top and dissolves into dark glass
-  along the bottom edge (`GlassFade`), as Apple's new Siri response card does. OpenAI publishes no tokens, so the grays
-  are read by eye (third-party write-ups put the main area near #212121 and the sidebar near #171717); the glass fade's
+  The Knowledge and Settings windows follow the same layout (a dark sidebar, with a round search field or the list of settings sections, beside a canvas with the content), as do Suggestions and the chat picker; inside Settings the native form controls are re-skinned (pill switches, outlined buttons, white accent) rather than replaced. The menu-bar menu itself stays a native menu, which cannot be styled. The only animated ornaments are a small breathing white dot (`ThinkingDot`) and the shimmering status text; the
+  glows left are the white whole-display glow while the agent operates the Mac, because that is a safety signal, not
+  decoration, and the notch caret's faint one (below). In the notch the surface stays black so it joins the hardware notch; inside it the input is laid out
+  as Spotlight's field: no box of its own (an opaque field would cut across the fade), the text straight on the surface,
+  and the send arrow a bare light-gray glyph like Spotlight's microphone (`NotchGlyphButton`). Every open surface is solid black at the top and dissolves into translucent
+  frosted glass along the bottom edge (`GlassFade`), as macOS's Spotlight field does: what is behind the panel shows
+  through, blurred. The glass is Liquid Glass (`glassEffect`, the material Spotlight uses) under a black layer that eases
+  down to 22% opacity, so the footer stays readable. An earlier version used `.ultraThinMaterial`, which in this
+  borderless panel blurs so hard that the desktop reads as a flat, opaque gray. The drop shadow is drawn outside the
+  shape only, so it does not show through the glass. The text caret is also Spotlight's: a bright white bar with a
+  soft glow, warm gold along its lower half and faintly cool at the top (`GlowCaret`). It is the one hue in the notch, asked for by the user and kept
+  faint. AppKit's caret cannot be restyled and SwiftUI's text fields insist on their own field editor, so the system
+  caret is made clear and an overlay is kept at the insertion point. The overlay sits in the panel's container view,
+  above the SwiftUI hosting view: an AppKit view added inside the hosting view is never drawn. OpenAI publishes no tokens, so the grays
+  are read by eye (third-party write-ups put the main area near #212121 and the sidebar near #171717); the fade's
   numbers are likewise read off screenshots. All of it is an approximation to tune in `Theme`.
 * **How it was checked.** Because the animations cannot be watched here, every state is rendered to PNG with
   `ImageRenderer` (`offload-previews <dir>`) and was inspected, and a pixel test renders every notch state and asserts
   that no pixel anywhere carries a hue, and a second one does the same for every first-run screen, Home (with every
-  status icon), the knowledge graph and the whole-display glow (both fail if a colored button or glow comes back). Not checked: the live
-  behind-window blur of the glass layer, which `ImageRenderer` cannot draw.
+  status icon) and the whole-display glow (both fail if a colored button or glow comes back). The pixel tests cannot see
+  the live glass or the caret (both are drawn by the system, not by `ImageRenderer`); for those,
+  `OFFLOAD_LIVE_NOTCH=<dir> swift test --filter NotchLiveTests` opens the real panel over a backdrop and saves screenshots.
 
 ## 10. Findings from running this round
 
@@ -280,8 +298,7 @@ tested against a stand-in executable, nothing more.
   (`Dashboard.sourceStatus` names the exact missing permission instead of "error"), the last run in a sentence
   (`Dashboard.activityText`), and one primary action that becomes *Stop* while a run is in progress.
 * **Knowledge** (`KnowledgeView`): a note browser and Markdown editor with the evidence behind each note, search over the
-  hybrid index, and a **constellation** of the vault (`KnowledgeGraph` + `GraphLayout`: wiki-links become edges, folders
-  become colors, a seeded force layout makes the picture identical every time; pan, zoom, hover, click to open). An edit
+  hybrid index, and `[[wiki-links]]` that open the linked note. An edit
   made by hand wins over the builder: the nightly run skips the knowledge step while a note has unsaved changes.
 * **Settings** has six tabs (General, Sources, Models, Privacy, Nightly, Advanced). *Advanced* shows live health checks, the
   two reset actions behind confirmation dialogs, and a log folder (`AppLog`: events, counts and error text, never contents;
@@ -289,7 +306,7 @@ tested against a stand-in executable, nothing more.
 * **Plain-language errors** (`ErrorText.friendly`): usage limits, a missing `claude`/`codex` tool, being offline and an
   ineligible Apple Intelligence setup each get a sentence that says what to do; anything else is shortened, not hidden.
 * **Accessibility.** Icon-only controls carry labels, the mode switch exposes its selection, decorative orbs are hidden from
-  VoiceOver. With **Reduce Motion** on, every continuous animation (glow, orb, shimmer, graph twinkle) stops at a fixed
+  VoiceOver. With **Reduce Motion** on, every continuous animation (glow, orb, shimmer) stops at a fixed
   pleasant frame, onboarding slides become fades and the notch changes size with a short fade instead of a spring.
 * **Packaging.** `Scripts/make_app.sh` builds the bundle (version/build via `VERSION`/`BUILD`, an icon drawn by the same
   SwiftUI code as the app, usage strings, ad-hoc signature, or `SIGN_IDENTITY` for a Developer ID); `Scripts/make_dmg.sh`
@@ -428,6 +445,20 @@ policy; so the tools stay in the app (or the `offload` command that started the 
   list (native tool calling, or running their own loop) are offered them too. And an optional call (`onEvent?(…)`) does not evaluate its arguments when nobody listens, which had made
   the step limit silently not count; it is counted on its own line now.
 
+**Accessibility tree first, screenshot as the fallback** (`Agents/UITree.swift`, `Agents/MacComputerController+Accessibility.swift`). `ui_tree` reads the front window's
+accessibility tree (the structure VoiceOver reads) and lists its controls, numbered, with their text: `[3] button "Send" @412,630`. `press` acts on a number (`AXPress` for a button,
+focus for a field, so `type` goes there) and `set_value` replaces a field's text, so most steps need neither the mouse nor a picture. A picture costs over a thousand tokens and a click can miss;
+the list is text, a few hundred tokens, and the action is exact. What is shown: controls and text, not containers; a link or row is named by its words, which are not listed again;
+what is scrolled out of view, has no size, or is a scroll bar is left out; password fields never show their value; at most 150 entries, with a note of how many more. The `@x,y` is in
+screenshot pixels, so a `click` there works even before any screenshot was taken. Reading is bounded (4,000 elements, depth 60, 3 seconds) and took 0.02–0.06 s on the windows tried.
+**The fallback**: when the front app lists nothing pressable (it draws its own interface: a game, a canvas, the target's drawn buttons), `ui_tree` returns a screenshot (or, for a model
+that cannot see, its OCR text) in the same call. `press` and `set_value` answer with the window's new tree; `click`, `type`, `key` and `scroll`, which the model uses once it is working from a
+picture, still answer with a picture. **Safety**: `press` takes only a number, so the approval and the irreversibility backstop use the control's name from the last tree (`press [3] button "Send"`),
+and a press on Send or 发送 asks even when the model's reasoning does not say what it is pressing. A control with no press action is clicked at its centre only after a hit test shows that the
+point belongs to that control in that app; otherwise the model is told to take a screenshot. Pressing a field brings its app to the front first, because keystrokes go to the front app.
+Chrome and Electron apps are asked for their tree (`AXManualAccessibility`). Not covered: the menu bar, windows other than the focused one, and apps whose tree has no labels (icon-only
+buttons show as `button` with a position).
+
 **Testing computer control safely** (`Sources/OffloadComputerTarget`, `offload-target`). The tools move the real cursor and press real keys, so they are aimed at a
 target: one opaque window above everything, covering the display, that logs each click, key and scroll it receives as a JSON line. It exits by itself after its timeout, has a
 QUIT button, and Control-Option-Command-Q. The live tests do nothing until two checks pass (the topmost window is the target and covers the display; a screenshot, read by OCR,
@@ -437,4 +468,6 @@ strings. **Scaling.** The screenshot is taken in points, not in the display's Re
 **Scrolling.** Measured in a real `NSScrollView`: `scroll(dy: -300)` moves the view 300 points down the content (rows R08 and R09 are what is then on screen), `dy: +300` back up, `dx: -300` 300 points to the right, `dx: +300` back; the events are not flagged as inverted-from-device, and macOS's natural-scrolling setting was at its default (on). The tool's description now says both ("negative scrolls down", "negative scrolls right"). With the setting off the direction was not tested; because the events are synthetic and unflagged it should not change, but that is an inference. **A scroll right after a scroll on the other axis could be dropped:** with the view at the top, a horizontal scroll half a second after a vertical one did nothing (the scroll view took the two for one gesture and kept to the vertical axis), 0.8 s later it worked. The controller now keeps scrolls at least a second apart. What this cannot show: other apps' scroll views, which may react differently (a web page, a table); and, without the screenshots option, `claude` has no coordinates to click at on a normal desktop (nothing prints where the buttons are).
 With `--hide-positions` the target prints no coordinates, so the only way to click "the green button" is to look: with screenshots on, Claude took one, clicked within a point
 of the button's centre, and read off the colour of a button that no text on the screen mentions. The same mapping and the same pictures would carry whatever is really on the screen, which is why this
-is off by default.
+is off by default. **The accessibility path on the target**: its big buttons are only drawn, so they are not in the tree (the fallback case); a real `DELTA` button and `NAME` field below them are.
+The live test finds both in the tree at the positions the target reports, sets the field to `offload 你好` and reads it back, presses DELTA (its action runs and sees the new text, with no
+mouse event logged), and presses the field to focus it. Found by running it: the scroll view's overlay scroll bars showed up as two unnamed buttons, so scroll bars are now left out.

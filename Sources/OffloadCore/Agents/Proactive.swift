@@ -19,15 +19,15 @@ extension KnowledgeStore {
     /// Replaces the previous deck of ready cards with `cards`; dismissed and done cards are kept.
     ///
     /// Every card is also a case in the decision log (`episodes`), and a card that leaves the deck
-    /// unanswered is closed there: as `expiredSeen` if it was ever on screen, `expiredUnseen` (no
-    /// label) if not. Without this, an ignored suggestion would simply vanish and leave no trace.
+    /// unanswered is closed there as `expired`. Without this, an ignored suggestion would simply vanish
+    /// and leave no trace.
     public func replaceReadyCards(_ cards: [Card], now: Date = Date()) throws {
         try db.transaction {
             let staying = Set(cards.map { "card:" + $0.id })
             let leaving = try db.query("SELECT id FROM cards WHERE status = 'ready'") { "card:" + $0.text(0) }.filter { !staying.contains($0) }
             for id in leaving {
                 try db.run(
-                    "UPDATE episodes SET outcome = CASE WHEN shown = 1 THEN 'expiredSeen' ELSE 'expiredUnseen' END, outcome_at = ? WHERE id = ? AND outcome = 'pending'",
+                    "UPDATE episodes SET outcome = 'expired', outcome_at = ? WHERE id = ? AND outcome = 'pending'",
                     [.double(Clock.epoch(now)), .text(id)])
             }
             try db.run("DELETE FROM cards WHERE status = 'ready'")
@@ -35,15 +35,9 @@ extension KnowledgeStore {
                 let payload = String(decoding: try JSONEncoder().encode(c), as: UTF8.self)
                 try db.run("INSERT OR REPLACE INTO cards(id,created_at,kind,title,payload,status) VALUES(?,?,?,?,?,?)",
                     [.text(c.id), .double(Clock.epoch(c.createdAt)), .text(c.kind.rawValue), .text(c.title), .text(payload), .text(c.status)])
-                try recordEpisode(Episode(id: "card:" + c.id, createdAt: c.createdAt, origin: "card", app: "offload.cards", kind: c.kind.rawValue, proposed: c.title))
+                try recordEpisode(Episode(id: "card:" + c.id, createdAt: c.createdAt, origin: "card", app: "offload.cards", proposed: c.title))
             }
         }
-    }
-
-    /// The user is looking at these cards now. Only cards that were shown count against a suggestion
-    /// when it later expires.
-    public func markCardsShown(ids: [String]) throws {
-        try markEpisodesShown(ids: ids.map { "card:" + $0 })
     }
 
     public func cards(status: String = "ready") throws -> [Card] {
@@ -52,19 +46,21 @@ extension KnowledgeStore {
         }.compactMap { $0 }
     }
 
-    /// `finalText` is what the user actually sent when they took a draft: if it differs from the
-    /// prepared content the card counts as `edited`, and the pair is kept as a before/after example.
+    /// `finalText` is what the user actually sent when they took a draft after editing it. The episode keeps that
+    /// and nothing of the draft before the edit; it is `accepted` either way. Text identical to the prepared content
+    /// is no edit, and is not stored a second time (the card has it).
     public func setCardStatus(id: String, status: String, finalText: String? = nil, now: Date = Date()) throws {
         try db.transaction {
             try db.run("UPDATE cards SET status = ? WHERE id = ?", [.text(status), .text(id)])
             switch status {
             case "dismissed": try resolveEpisode(id: "card:" + id, outcome: .dismissed, at: now, onlyIfPending: true)
             case "done":
-                if let finalText, let card = try cards(status: "done").first(where: { $0.id == id }) {
-                    try resolveEpisode(id: "card:" + id, proposedText: card.preparedContent, finalText: finalText, at: now)
-                } else {
-                    try resolveEpisode(id: "card:" + id, outcome: .accepted, at: now, onlyIfPending: true)
+                let edited = finalText.flatMap { text -> String? in
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let prepared = (try? cards(status: "done").first(where: { $0.id == id }))??.preparedContent
+                    return trimmed.isEmpty || trimmed == prepared?.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : trimmed
                 }
+                try resolveEpisode(id: "card:" + id, outcome: .accepted, at: now, action: edited, onlyIfPending: true)
             default: break
             }
         }

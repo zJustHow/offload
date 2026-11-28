@@ -75,36 +75,36 @@ struct Previews {
         save(scene(thinking), "notch-thinking")
         save(scene(thinking, glowPhase: 5.1), "notch-thinking-b")
 
-        let working = NotchModel(); working.present(mode: .act); working.input = "reply"; working.submit()
+        let working = NotchModel(); working.present(); working.input = "reply"; working.submit()
         for s in ["Searching your notes for the landlord", "Opening Mail", "Clicking the reply field", "Typing the draft"] { working.addStep(s) }
         save(scene(working), "notch-working")
 
-        let confirm = NotchModel(); confirm.present(mode: .act); confirm.input = "x"; confirm.submit(); confirm.addStep("Sending")
+        let confirm = NotchModel(); confirm.present(); confirm.input = "x"; confirm.submit(); confirm.addStep("Sending")
         Task { @MainActor in _ = await confirm.requestConfirmation("click(x=812, y=640): press Send to email the lease question to Mr. Alvarez") }
         await Task.yield()
         save(scene(confirm), "notch-confirm")
 
-        let checklist = NotchModel(); checklist.present(mode: .act); checklist.input = "reply"; checklist.submit()
+        let checklist = NotchModel(); checklist.present(); checklist.input = "reply"; checklist.submit()
         for s in ["Searching your notes for the landlord", "Opening Mail"] { checklist.addStep(s) }
         checklist.setChecklist([.init("Find the lease", .done), .init("Open the email from Mr. Alvarez", .done), .init("Write the reply", .active), .init("Check the deposit reference", .pending), .init("Show you the draft", .pending)])
         save(scene(checklist), "notch-working-checklist")
 
-        let plan = NotchModel(); plan.present(mode: .act); plan.input = "x"; plan.submit(); plan.addStep("Looking around")
+        let plan = NotchModel(); plan.present(); plan.input = "x"; plan.submit(); plan.addStep("Looking around")
         Task { @MainActor in _ = await plan.requestApproval(.init(kind: .plan, detail: "Plan: 1. Open Mail and find the thread with Mr. Alvarez 2. Read the question about the deposit 3. Write a reply using the lease and the deposit reference 4. Leave it as a draft for you to send")) }
         await Task.yield()
         save(scene(plan), "notch-plan")
 
-        let external = NotchModel(); external.present(mode: .act); external.input = "x"; external.submit(); external.addStep("Adding a task")
+        let external = NotchModel(); external.present(); external.input = "x"; external.submit(); external.addStep("Adding a task")
         Task { @MainActor in _ = await external.requestApproval(.init(kind: .needsApproval, detail: "mcp__tasks__create_task(title=Call Mr. Alvarez about the deposit)", reason: "'mcp__tasks__create_task' comes from an external server and needs your approval")) }
         await Task.yield()
         save(scene(external), "notch-approval-external")
 
-        let choice = NotchModel(); choice.present(mode: .act); choice.input = "x"; choice.submit(); choice.addStep("Writing the reply")
+        let choice = NotchModel(); choice.present(); choice.input = "x"; choice.submit(); choice.addStep("Writing the reply")
         Task { @MainActor in _ = await choice.requestAnswer(question: "Which email address should I reply from?", options: ["work@acme.com", "me@home.org", "Both threads"]) }
         await Task.yield()
         save(scene(choice), "notch-question-options")
 
-        let typed = NotchModel(); typed.present(mode: .act); typed.input = "x"; typed.submit(); typed.addStep("Booking")
+        let typed = NotchModel(); typed.present(); typed.input = "x"; typed.submit(); typed.addStep("Booking")
         Task { @MainActor in _ = await typed.requestAnswer(question: "What time on Friday works for the call?") }
         await Task.yield()
         save(scene(typed), "notch-question-text")
@@ -118,10 +118,7 @@ struct Previews {
         longAnswer.finish(answer: String(repeating: "Your flight is UA 837 from San Francisco to Shanghai Pudong on March 3 at 11:40, seat 24A. The confirmation code is K7P2QX. ", count: 6), sources: ["Flight Booking", "Home/Travel.md"])
         save(scene(longAnswer, height: 480), "notch-answer-long")
 
-        let replyInput = NotchModel(); replyInput.present(mode: .reply)
-        save(scene(replyInput), "notch-reply-input")
-
-        let draft = NotchModel(); draft.present(mode: .reply); draft.input = "say Friday 3pm works and give the deposit reference"; draft.submit()
+        let draft = NotchModel(); draft.present(); draft.input = "say Friday 3pm works and give the deposit reference"; draft.submit()
         draft.finishDraft("Hi Mr. Alvarez, Friday at 3pm works for me. The deposit reference is LD-55821, wired on 3 March.", sources: ["Home/Apartment.md", "Lease from Mr. Alvarez about the security deposit"])
         save(scene(draft), "notch-reply-draft")
 
@@ -174,25 +171,6 @@ struct Previews {
 
         save(HomeView(model: Fixtures.home(), fixedPhase: 2.6).environment(\.stillMotion, true), "home")
         save(HomeView(model: Fixtures.home(running: true), fixedPhase: 2.6).environment(\.stillMotion, true), "home-running")
-
-        // The knowledge constellation, from a small invented vault.
-        var vault: [(path: String, title: String, body: String)] = [("README.md", "Overview", "[[Apartment]] [[Acme Corp]] [[Japan trip]] [[Health]]")]
-        let folders: [(String, [String])] = [
-            ("Home", ["Apartment", "Lease", "Taxes", "Utilities", "Insurance", "Landlord"]),
-            ("Work", ["Acme Corp", "Q3 roadmap", "Priya", "Term sheet", "Hiring", "Board deck", "Orion"]),
-            ("Travel", ["Japan trip", "Flights", "Hotels", "Visa", "Packing"]),
-            ("Health", ["Health", "Dentist", "Prescriptions", "Gym"]),
-            ("People", ["Mr. Alvarez", "Sam", "Mom", "Priya"]),
-        ]
-        for (folder, titles) in folders {
-            for (i, t) in titles.enumerated() {
-                let next = titles[(i + 1) % titles.count], hub = titles[0]
-                vault.append(("\(folder)/\(t).md", t, i == 0 ? titles.dropFirst().map { "[[\($0)]]" }.joined(separator: " ") : "Part of [[\(hub)]]; see also [[\(next)]]."))
-            }
-        }
-        vault.append(("Work/Cross.md", "Cross", "[[Apartment]] [[Japan trip]] [[Acme Corp]] [[Mr. Alvarez]]"))
-        let graph = KnowledgeGraph.build(notes: vault)
-        save(ZStack { Color(hex: 0x0E0E0E); GraphView(graph: graph, points: GraphLayout.positions(for: graph), selection: "Home/Lease.md", onSelect: { _ in }) }.frame(width: 760, height: 520), "knowledge-graph")
 
         let edge = ZStack { Color(hex: 0x101010); ScreenEdgeGlowView(visible: true, phase: 2.0).padding(2) }.frame(width: 640, height: 400)
         save(edge, "edge-glow")

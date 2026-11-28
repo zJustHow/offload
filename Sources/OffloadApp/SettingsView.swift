@@ -128,8 +128,11 @@ private struct SourcesTab: View {
             }
             Section("Notifications") {
                 Toggle("Learn from the notifications I get", isOn: $model.notificationWatchEnabled)
-                note("Offload looks at each new notification, and at whether you answer it in Messages, and records what it would have done. Nothing is shown to you yet: this is how it learns which ones you act on. What a notification says is never kept.")
-                if model.notificationWatchEnabled { NotificationStatusRows(model: model) }
+                note("Offload checks each new notification against a few rules (one-time codes, apps you ignore, senders whose offers you almost always turn down). For the apps you switch on below, a model then reads the notification to see whether there is anything to help with, and the notch offers help only if there is; for the other apps nothing reads it and Offload only records what it would have done. What a notification says is never kept.")
+                if model.notificationWatchEnabled {
+                    NotificationStatusRows(model: model)
+                    NotificationAppRows(model: model)
+                }
             }
             Section("Google (Gmail and Calendar)") {
                 Text(googleStatus).font(.callout)
@@ -178,6 +181,31 @@ private struct SourcesTab: View {
 
 // MARK: Models
 
+/// Which apps the assistant offers help with. Off for all of them until the user chooses.
+private struct NotificationAppRows: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Offer help with notifications from").font(.callout)
+            if model.notificationApps.isEmpty {
+                note("Apps show up here once they have sent you a notification.")
+            }
+            ForEach(model.notificationApps) { app in
+                Toggle(app.name, isOn: Binding(get: { model.notificationLiveApps.contains(app.id) }, set: { model.setNotificationLive(app.id, $0) }))
+            }
+            note("The notch asks whether you want a hand: \"Help me\" opens the assistant with the notification as the task, for you to change before you send it; \"Not now\" closes it. What you choose teaches Offload which senders are worth asking about.")
+            Toggle("Decide for me when it is sure (experimental)", isOn: Binding(get: { model.notificationLearned }, set: { model.setNotificationLearned($0) }))
+            note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure and leaves the rest to the model; a few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
+            if !model.assistantIsLocal && !model.notificationLiveApps.isEmpty {
+                Text("Your assistant uses a model that is not on this Mac, so the text of notifications from the apps you switched on (with card numbers, passwords and the like removed) is sent to that provider to be read. Switch the assistant to the built-in model in Models to keep it here.")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { model.refreshNotificationApps() }
+    }
+}
+
 /// How reading notifications is going, in words, with the one thing the user can do about it when it is not.
 private struct NotificationStatusRows: View {
     @ObservedObject var model: AppModel
@@ -190,7 +218,7 @@ private struct NotificationStatusRows: View {
             Text("Starting…").font(.callout).foregroundStyle(.secondary)
         case .running:
             LabeledContent("Status") {
-                Text("Watching. \(status.handled) looked at, \(status.answered) answered by you since Offload started.").foregroundStyle(.secondary)
+                Text("Watching. \(status.handled) looked at since Offload started.").foregroundStyle(.secondary)
             }
         case .needsAccess:
             VStack(alignment: .leading, spacing: 6) {
@@ -202,13 +230,6 @@ private struct NotificationStatusRows: View {
             Text("Can't read notifications right now: \(message)").font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         case .heldElsewhere(let who):
             Text("Another Offload process (\(who)) is already reading notifications. This one waits until it stops.").font(.callout).foregroundStyle(.secondary)
-        }
-        if let problem = status.replyProblem {
-            Text("Can't see your replies in Messages, so answered notifications count as ignored: \(problem)").font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        }
-        if !model.assistantIsLocal {
-            Text("Your assistant uses a model that is not on this Mac, so the text of each notification (with card numbers, passwords and the like removed) is sent to that provider to be judged. Switch the assistant to the built-in model in Models to keep it here.")
-                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -324,10 +345,11 @@ private struct PrivacyTab: View {
                 row("Search index and settings", model.paths.support)
                 row("Knowledge base (plain Markdown)", model.runtime?.workspace.root)
                 note("The index is excluded from Time Machine and Spotlight. API keys and the Google sign-in are in your Keychain.")
+                note("What you ask the assistant, and a draft you edit before sending it, are also kept there, with card numbers, passwords and the like removed, so Offload can learn how you work. If you hand a notification to the assistant, what you send it is kept like any other request.")
             }
             Section("What is never kept") {
                 note("Medical, financial and other very private items are skipped entirely. Card numbers, ID numbers, passports and passwords are removed from text before it is stored.")
-                note("Notifications: the text is read to decide what to do and then dropped. Only who it came from (as a code only this Mac can read) and what happened next are kept. Your replies in Messages are seen as when and where, never what.")
+                note("Notifications: a few fixed rules read the text on this Mac. For the apps you switch on, a model then reads it to see whether to offer help (Models says where that model runs). The text is dropped afterwards; only who it came from, as a code only this Mac can read, and what you then did about it are kept. A small model on this Mac learns from those answers (codes for words, senders and apps); it never sees what was said.")
             }
         }
         .formStyle(.grouped)
