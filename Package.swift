@@ -13,6 +13,9 @@ let package = Package(
         .executable(name: "offload-previews", targets: ["OffloadPreviews"]),
         .executable(name: "offload", targets: ["offload"]),
         .executable(name: "OffloadApp", targets: ["OffloadApp"]),
+        // A full-screen window that records every real mouse and keyboard event it receives: the safe thing to
+        // point the computer-control tools at (never part of the app bundle).
+        .executable(name: "offload-target", targets: ["OffloadComputerTarget"]),
     ],
     targets: [
         .target(
@@ -34,6 +37,10 @@ let package = Package(
         .executableTarget(
             name: "OffloadPreviews",
             dependencies: ["OffloadUI"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "OffloadComputerTarget",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

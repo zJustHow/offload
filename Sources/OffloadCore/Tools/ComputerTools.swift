@@ -61,8 +61,8 @@ public enum ComputerTools {
                 return try await acted("pressed \(c)")
             },
             FunctionTool(ToolSpec(
-                name: "scroll", description: "scroll the window under the pointer",
-                inputSchema: JSONSchema.object(["dx": JSONSchema.integer(), "dy": JSONSchema.integer("negative scrolls down")]), tier: .act,
+                name: "scroll", description: "scroll the window under the pointer (move the pointer over it first, for example by clicking it)",
+                inputSchema: JSONSchema.object(["dx": JSONSchema.integer("negative scrolls right"), "dy": JSONSchema.integer("negative scrolls down, by that many pixels")]), tier: .act,
                 promptExample: #"{"dx": 0, "dy": -300}"#
             )) { args in
                 try await computer.scroll(dx: args.int("dx") ?? 0, dy: args.int("dy") ?? 0)

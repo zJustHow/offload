@@ -34,20 +34,35 @@ public enum ComputerError: Error, CustomStringConvertible {
 /// drives it is tested against a scripted fake.
 public final class MacComputerController: ComputerController, @unchecked Sendable {
     private let lock = NSLock()
-    private var pointsPerPixel: CGFloat = 1
+    /// Screen points per screenshot pixel, measured from the picture that was actually taken (the two axes can differ by a
+    /// rounding pixel when the picture is scaled down), and where the display sits in the global coordinate space.
+    private var pointsPerPixelX: CGFloat = 1
+    private var pointsPerPixelY: CGFloat = 1
     private var origin: CGPoint = .zero
-    private let longEdge: CGFloat = 1568
+    private var lastScroll = Date.distantPast
+    /// A scroll view treats wheel events that follow each other closely as one gesture and can ignore the second axis:
+    /// measured on a real scroll view, a horizontal scroll 0.5 s after a vertical one did nothing, 0.8 s did. Keeping scrolls this far
+    /// apart makes each one its own gesture.
+    static let minimumScrollGap: TimeInterval = 1.0
+    /// Screenshots are scaled down to at most this many pixels on the long edge, which is what image-reading models take.
+    private let longEdge: CGFloat
 
     private let excludesOwnWindows: Bool
 
     /// `excludingOwnWindows`: leave this app's windows (the notch, its glow) out of screenshots, so
     /// that what is read is the user's content and not the assistant's own status text.
-    public init(excludingOwnWindows: Bool = false) { self.excludesOwnWindows = excludingOwnWindows }
+    /// `maxLongEdge`: the largest screenshot, in pixels along its long edge. A display measured in points that is no
+    /// bigger than this is captured 1:1; a smaller value forces the scaled-down path, which tests use.
+    public init(excludingOwnWindows: Bool = false, maxLongEdge: CGFloat = 1568) {
+        self.excludesOwnWindows = excludingOwnWindows; self.longEdge = maxLongEdge
+    }
 
     public func screenshot() async throws -> Data {
         guard ComputerPermissions.screenRecording else { throw ComputerError.permission("Screen Recording") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first else { throw ComputerError.noDisplay }
+        // The display with the menu bar, not whichever happens to be listed first: with two displays the list order is not
+        // something to rely on, and the user is looking at the main one.
+        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw ComputerError.noDisplay }
         let own = excludesOwnWindows ? content.windows.filter { $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier } : []
         let k = min(1, longEdge / CGFloat(max(display.width, display.height)))
         let config = SCStreamConfiguration()
@@ -55,7 +70,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         config.height = Int(CGFloat(display.height) * k)
         config.showsCursor = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: own), configuration: config)
-        setGeometry(scale: 1 / k, origin: display.frame.origin)
+        setGeometry(scaleX: CGFloat(display.width) / CGFloat(image.width), scaleY: CGFloat(display.height) / CGFloat(image.height), origin: display.frame.origin)
 
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw ComputerError.encoding }
@@ -64,13 +79,16 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         return data as Data
     }
 
-    private func setGeometry(scale: CGFloat, origin: CGPoint) {
-        lock.lock(); pointsPerPixel = scale; self.origin = origin; lock.unlock()
+    private func scrollWait() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return max(0, Self.minimumScrollGap - Date().timeIntervalSince(lastScroll)) }
+    private func markScroll() { lock.lock(); lastScroll = Date(); lock.unlock() }
+
+    private func setGeometry(scaleX: CGFloat, scaleY: CGFloat, origin: CGPoint) {
+        lock.lock(); pointsPerPixelX = scaleX; pointsPerPixelY = scaleY; self.origin = origin; lock.unlock()
     }
 
     private func point(_ x: Int, _ y: Int) -> CGPoint {
         lock.lock(); defer { lock.unlock() }
-        return CGPoint(x: origin.x + CGFloat(x) * pointsPerPixel, y: origin.y + CGFloat(y) * pointsPerPixel)
+        return CGPoint(x: origin.x + CGFloat(x) * pointsPerPixelX, y: origin.y + CGFloat(y) * pointsPerPixelY)
     }
 
     public func click(x: Int, y: Int, double: Bool) async throws {
@@ -129,7 +147,12 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
 
     public func scroll(dx: Int, dy: Int) async throws {
         guard ComputerPermissions.accessibility else { throw ComputerError.permission("Accessibility") }
+        let wait = scrollWait()
+        if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+        // wheel1 is the vertical axis and wheel2 the horizontal one. Negative dy scrolls down the content and negative dx scrolls
+        // to the right (measured), which is the direction a trackpad swipe up or left makes with "natural" scrolling on.
         CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
+        markScroll()
     }
 
     public func openApp(_ name: String) async throws {

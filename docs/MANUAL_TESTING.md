@@ -90,4 +90,4 @@ sqlite3 .sandbox/home/offload.sqlite "select verdict, title, reason from items o
   it; a manual test needs a hosted provider, or a fake server on a non-loopback address.
 * Mail, Messages, Apple Notes, Calendar and Google need real data or a real account; their readers are
   only covered by unit tests with fixtures.
-* The global hotkeys, computer control and the notch's live animation still need a person at the Mac.
+* The global hotkeys and the notch's live animation still need a person at the Mac. Computer control can be tried safely against a window that covers the screen and records what it gets: `swift build && OFFLOAD_LIVE_SCREEN=1 swift test --filter ComputerControlLiveTests` (needs Screen Recording and Accessibility, called "Device Control and Data Access" on newer macOS, for the app running the command; keep your hands off the mouse for about twenty seconds).
