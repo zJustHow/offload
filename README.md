@@ -80,7 +80,7 @@ APIs and create an OAuth client of type **Desktop app**. The token is kept in yo
 | `search <q>` | `--mode hybrid\|lexical\|exact\|vector`, `--notes-only` |
 | `ask <q>` | answer from memory, citing only the sources used. With a Claude subscription and `config model assistant --provider claude-cli --memory-tools`, Claude can also search and read your notes itself while answering (read-only) |
 | `draft` | draft a reply to text on stdin, or `--screen` to read the screen |
-| `agent <task>` | tool-using assistant; `--computer` lets it operate the Mac. With a Claude subscription and `config model assistant --provider claude-cli --agent-tools`, Claude runs the task itself and calls the assistant's tools back in Offload (which still asks you first). `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (look first, act only after you approve a plan), `--no-mcp` |
+| `agent <task>` | tool-using assistant; `--computer` lets it operate the Mac. With a Claude subscription and `config model assistant --provider claude-cli --agent-tools`, Claude runs the task itself and calls the assistant's tools back in Offload (which still asks you first). Add `--vision` to let it see screenshots (they are sent to Anthropic and cannot be cleaned first), which it needs to find things to click on an ordinary screen. `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (look first, act only after you approve a plan), `--no-mcp` |
 | `tools` | what the assistant can do, and which tools run, ask or are refused under the current mode |
 | `apps …` | connect other apps (MCP servers) the assistant can use: `apps add notes -- npx some-mcp-server`, `apps test`, `apps list` |
 | `suggestions` | review what was prepared overnight |
@@ -163,10 +163,11 @@ docs/ARCHITECTURE.md     design, decisions, measured results, known gaps
 ## Tests
 
 ```bash
-swift test      # 363 tests (321 core, 42 UI); 4 use the real on-device model (skipped where unavailable);
+swift test      # 399 tests (357 core, 42 UI); 4 use the real on-device model (skipped where unavailable);
                 # 3 more call the real `claude` CLI (a ping, Claude looking up notes, Claude carrying out a task through the app's tools) and run only with OFFLOAD_LIVE_CLI=1,
                 # 3 more read the real web (OFFLOAD_LIVE_WEB=1), 1 calls Claude Code's MCP server (OFFLOAD_LIVE_MCP=1),
-                # 3 call the real Anthropic / OpenAI APIs with your own key (OFFLOAD_LIVE_ANTHROPIC=1, OFFLOAD_LIVE_OPENAI=1; see LiveProviderTests)
+                # 3 call the real Anthropic / OpenAI APIs with your own key (OFFLOAD_LIVE_ANTHROPIC=1, OFFLOAD_LIVE_OPENAI=1; see LiveProviderTests),
+                # 5 drive the real screen against a recording full-screen window (OFFLOAD_LIVE_SCREEN=1; needs Screen Recording + Accessibility)
 ```
 
 See `docs/ARCHITECTURE.md` for what is verified automatically, what was only smoke-tested, and what
