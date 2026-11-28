@@ -44,10 +44,11 @@ extension Commands {
             return "\(error)"
         }
         let messages: IMessageSentReader = a.flags["messages-db"].map { IMessageSentReader(databaseURL: URL(fileURLWithPath: $0)) } ?? IMessageSentReader()
-        func watcher() -> NotificationWatcher {
+        /// `lease`: a long-running watcher holds the watch, so a second one (the app's) stands aside instead of deciding everything twice.
+        func watcher(lease: Bool = false) -> NotificationWatcher {
             NotificationWatcher(
                 reader: reader, store: rt.store, decider: NotificationDecider(store: rt.store, memory: rt.memory, model: rt.assistantModel),
-                replies: a.has("no-replies") ? nil : messages)
+                replies: a.has("no-replies") ? nil : messages, owner: lease ? "terminal:\(ProcessInfo.processInfo.processIdentifier)" : nil)
         }
         func show(_ report: NotificationWatcher.Report, dry: Bool) {
             if report.started {
@@ -86,6 +87,7 @@ extension Commands {
                 _ = try messages.sent(since: Date().addingTimeInterval(-60))
                 out("replies  : your own replies in Messages can be seen (text is never read)")
             } catch { out("replies  : cannot see your replies in Messages: \(error)") }
+            if let who = try rt.store.notificationWatcher() { out("watching : \(who) is reading notifications now") }
             let ignored = try rt.store.notificationIgnoredApps()
             out("ignored  : \(ignored.isEmpty ? "none" : ignored.sorted().joined(separator: ", ")) (Offload's own notifications are always skipped)")
             let logged = try rt.store.episodes(origin: "notification")
@@ -154,13 +156,29 @@ extension Commands {
         case "watch":
             let interval = max(2, a.flags["interval"].flatMap(Double.init) ?? 10)
             let backfill = a.flags["backfill"].flatMap(Double.init).map { $0 * 3_600 }
-            let w = watcher()
+            let w = watcher(lease: true)
             out("Watching the notification centre every \(Int(interval))s. Nothing is shown; decisions are logged. Ctrl-C to stop.")
-            var started = false
+            // Give the watch back on Ctrl-C, so the app can take it at once instead of after the lease runs out.
+            signal(SIGINT, SIG_IGN)
+            let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+            interrupt.setEventHandler { w.release(); exit(0) }
+            interrupt.resume()
+            var started = false, toldHeld = false
             while true {
                 do {
                     let report = try await w.poll(backfill: backfill, skipIfUnchanged: true)
-                    show(report, dry: false)
+                    if let other = report.heldBy {
+                        if !started {
+                            fail("""
+                                Offload is already reading notifications (\(other)). Only one at a time: turn off "Learn from the notifications I get" in Offload's settings, \
+                                or stop the other `offload notifications watch`, then try again.
+                                """)
+                        }
+                        if !toldHeld { err("\(other) has taken over reading notifications; waiting for it to stop."); toldHeld = true }
+                    } else {
+                        toldHeld = false
+                        show(report, dry: false)
+                    }
                     started = true
                 } catch {
                     if !started { fail(explain(error)) }

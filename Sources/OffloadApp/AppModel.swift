@@ -24,6 +24,12 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(doubleTapEnabled, forKey: "doubleTapEnabled"); updateDoubleTap() }
     }
 
+    /// Off until the user turns it on: reading every notification is the user's call.
+    @Published var notificationWatchEnabled = UserDefaults.standard.bool(forKey: "notificationWatchEnabled") {
+        didSet { UserDefaults.standard.set(notificationWatchEnabled, forKey: "notificationWatchEnabled"); restartNotificationWatch() }
+    }
+    @Published private(set) var notificationStatus = NotificationMonitor.Status()
+
     let notch = NotchModel()
     let home = HomeModel()
     let windows = WindowManager()
@@ -34,6 +40,7 @@ final class AppModel: ObservableObject {
     var analysis = AnalysisState()
     private var cycleTask: Task<Void, Never>?
     private var liveSync: LiveSync?
+    private var notificationMonitor: NotificationMonitor?
     private var runtimeIsStale = false
     private let editing = AtomicFlag()
     private let doubleTap = DoubleTapMonitor()
@@ -79,6 +86,7 @@ final class AppModel: ObservableObject {
             startupError = nil
             refreshCounts()
             restartLiveSync()
+            restartNotificationWatch()
         } catch { startupError = "\(error)"; AppLog.shared.error("could not start: \(error)") }
     }
 
@@ -101,6 +109,25 @@ final class AppModel: ObservableObject {
         if sync.start() { liveSync = sync } else { AppLog.shared.info("live sync is on, but there is no folder to watch yet") }
     }
 
+    /// Whether the assistant model runs on this Mac. Notifications are decided by it, so with a hosted one their
+    /// text (cleaned of card numbers, passwords and the like first) would go to that provider.
+    var assistantIsLocal: Bool { runtime?.assistantModel.capabilities.isLocal ?? true }
+
+    /// (Re)starts reading notifications in the background, if the user turned that on. Always stops the old
+    /// monitor first: it holds the previous runtime, which is being replaced.
+    private func restartNotificationWatch() {
+        notificationMonitor?.stop()
+        notificationMonitor = nil
+        notificationStatus = NotificationMonitor.Status()
+        guard notificationWatchEnabled, let rt = runtime else { return }
+        if !rt.assistantModel.capabilities.isLocal {
+            AppLog.shared.warning("notifications: the assistant uses a hosted model (\(rt.assistantModel.name)), so notification text is sent to that provider.")
+        }
+        let monitor = NotificationMonitor(runtime: rt) { [weak self] status in Task { @MainActor in self?.notificationStatus = status } }
+        monitor.start()
+        notificationMonitor = monitor
+    }
+
     /// Changes the configuration, saves it, and rebuilds what depends on it (after a running cycle
     /// finishes, never underneath it).
     func update(_ change: (inout OffloadConfig) -> Void) {
@@ -117,6 +144,7 @@ final class AppModel: ObservableObject {
         do { runtime = try Runtime(paths: paths, config: config); startupError = nil } catch { startupError = "\(error)" }
         refreshCounts()
         restartLiveSync()
+        restartNotificationWatch()
     }
 
     func refreshCounts() {

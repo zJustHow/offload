@@ -13,6 +13,35 @@ extension KnowledgeStore {
     }
     func setNotificationsSeen(_ keys: Set<String>) throws { try setMetaString("notifications.seen", keys.sorted().joined(separator: "\n")) }
 
+    /// Which process is watching the notification centre, and until when. Two watchers (the app and a
+    /// terminal) would decide every notification twice, so a long-running one holds this lease and
+    /// refreshes it every poll; another that finds it held stands aside. A watcher that dies leaves a
+    /// lease that simply runs out.
+    /// Returns nil when `owner` now holds the lease, or the current holder's name when somebody else does.
+    func claimNotificationWatch(owner: String, ttl: TimeInterval, now: Date = Date()) throws -> String? {
+        try db.transaction {
+            if let held = try notificationWatchLease(now: now), held.owner != owner { return held.owner }
+            try setMetaString("notifications.lease", "\(owner)|\(Clock.epoch(now) + ttl)")
+            return nil
+        }
+    }
+
+    /// The holder of the lease and when it runs out, nil when there is none or it has run out.
+    func notificationWatchLease(now: Date = Date()) throws -> (owner: String, until: Date)? {
+        guard let raw = try metaString("notifications.lease"), let bar = raw.lastIndex(of: "|"),
+              let until = Double(raw[raw.index(after: bar)...]), until > Clock.epoch(now) else { return nil }
+        return (String(raw[..<bar]), Clock.date(until))
+    }
+
+    func releaseNotificationWatch(owner: String) throws {
+        try db.transaction {
+            if try notificationWatchLease()?.owner == owner { try db.run("DELETE FROM meta WHERE key = 'notifications.lease'") }
+        }
+    }
+
+    /// Who is watching the notification centre right now, if anyone.
+    public func notificationWatcher(now: Date = Date()) throws -> String? { try notificationWatchLease(now: now)?.owner }
+
     /// Apps whose notifications are not looked at and not logged at all.
     public func notificationIgnoredApps() throws -> Set<String> {
         Set((try metaString("notifications.ignored") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
@@ -59,6 +88,10 @@ public final class NotificationWatcher: @unchecked Sendable {
         public var repliesFound = 0
         /// Why replies could not be checked, when they could not (the poll itself went on).
         public var replyProblem: String?
+        /// A check of the replies ran and worked (nothing to look for counts).
+        public var repliesChecked = false
+        /// Another process holds the watch (see `claimNotificationWatch`): nothing was done.
+        public var heldBy: String?
         public var failures: [String] = []
         /// More rows were waiting beyond the limit.
         public var more = false
@@ -68,6 +101,9 @@ public final class NotificationWatcher: @unchecked Sendable {
     private let store: KnowledgeStore
     private let decider: NotificationDecider
     private let replies: SentMessageSource?
+    /// Names this watcher when it holds the lease; nil for one-off use (a single `poll`), which does not.
+    public let owner: String?
+    public var leaseTTL: TimeInterval = 60
     /// How old an open notification may be and still be matched to a reply.
     static let replyHorizon: TimeInterval = 48 * 3_600
     /// Replies are looked for at most this often: reading the messages database is the costly part.
@@ -80,9 +116,15 @@ public final class NotificationWatcher: @unchecked Sendable {
     /// `replies`: where to see what the user sends themself, so a notification they answered is closed as
     /// handled manually instead of as "nothing happened" (without it, every answered notification counts
     /// as a no).
-    public init(reader: NotificationCenterReader = NotificationCenterReader(), store: KnowledgeStore, decider: NotificationDecider, replies: SentMessageSource? = nil) {
-        self.reader = reader; self.store = store; self.decider = decider; self.replies = replies
+    public init(
+        reader: NotificationCenterReader = NotificationCenterReader(), store: KnowledgeStore, decider: NotificationDecider,
+        replies: SentMessageSource? = nil, owner: String? = nil
+    ) {
+        self.reader = reader; self.store = store; self.decider = decider; self.replies = replies; self.owner = owner
     }
+
+    /// Gives up the lease (a long-running watcher calls this when it stops).
+    public func release() { if let owner { try? store.releaseNotificationWatch(owner: owner) } }
 
     /// Closes notifications the user has replied to since they arrived. Runs before anything else in a poll:
     /// handling a new notification sweeps old unanswered ones into "nothing", and a reply must win that race.
@@ -90,7 +132,10 @@ public final class NotificationWatcher: @unchecked Sendable {
         guard let replies else { return }
         lock.lock(); let last = lastReplyCheck, previous = lastReplySignature; lock.unlock()
         if let last, now.timeIntervalSince(last) < replyInterval { return }
-        func done(signature: String?) { lock.lock(); lastReplyCheck = now; lastReplySignature = signature; lock.unlock() }
+        func done(signature: String?, ok: Bool = true) {
+            lock.lock(); lastReplyCheck = now; lastReplySignature = signature; lock.unlock()
+            if ok { report.repliesChecked = true }
+        }
         do {
             guard let oldest = try store.oldestPendingNotification(apps: replies.apps, since: now.addingTimeInterval(-Self.replyHorizon)) else { return done(signature: previous) }
             let signature = replies.signature()
@@ -100,7 +145,7 @@ public final class NotificationWatcher: @unchecked Sendable {
             done(signature: signature)
         } catch {
             report.replyProblem = "\(error)"
-            done(signature: nil)
+            done(signature: nil, ok: false)
         }
     }
 
@@ -111,6 +156,10 @@ public final class NotificationWatcher: @unchecked Sendable {
         now: Date = Date(), limit: Int = 50, backfill: TimeInterval? = nil, dry: Bool = false, skipIfUnchanged: Bool = false
     ) async throws -> Report {
         var report = Report()
+        if let owner, !dry, let other = try store.claimNotificationWatch(owner: owner, ttl: leaseTTL, now: now) {
+            report.heldBy = other
+            return report
+        }
         if !dry { detectReplies(now: now, into: &report) }
         let signature = reader.signature()
         var seen = try store.notificationsSeen()

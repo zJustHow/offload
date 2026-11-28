@@ -126,6 +126,11 @@ private struct SourcesTab: View {
                 }
                 note("Notes, Mail and Messages need Full Disk Access. Only the chats you tick are ever read.")
             }
+            Section("Notifications") {
+                Toggle("Learn from the notifications I get", isOn: $model.notificationWatchEnabled)
+                note("Offload looks at each new notification, and at whether you answer it in Messages, and records what it would have done. Nothing is shown to you yet: this is how it learns which ones you act on. What a notification says is never kept.")
+                if model.notificationWatchEnabled { NotificationStatusRows(model: model) }
+            }
             Section("Google (Gmail and Calendar)") {
                 Text(googleStatus).font(.callout)
                 TextField("OAuth client ID", text: $googleClientID)
@@ -172,6 +177,41 @@ private struct SourcesTab: View {
 }
 
 // MARK: Models
+
+/// How reading notifications is going, in words, with the one thing the user can do about it when it is not.
+private struct NotificationStatusRows: View {
+    @ObservedObject var model: AppModel
+    private static let fullDiskAccess = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+
+    var body: some View {
+        let status = model.notificationStatus
+        switch status.state {
+        case .stopped:
+            Text("Starting…").font(.callout).foregroundStyle(.secondary)
+        case .running:
+            LabeledContent("Status") {
+                Text("Watching. \(status.handled) looked at, \(status.answered) answered by you since Offload started.").foregroundStyle(.secondary)
+            }
+        case .needsAccess:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Offload needs Full Disk Access to read notifications.").font(.callout).foregroundStyle(.orange)
+                Button("Open Full Disk Access settings") { NSWorkspace.shared.open(Self.fullDiskAccess) }
+                note("Add Offload to the list and switch it on. If this stays here, quit and reopen Offload. (A rebuilt copy of the app counts as a new app and must be added again.)")
+            }
+        case .failing(let message):
+            Text("Can't read notifications right now: \(message)").font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        case .heldElsewhere(let who):
+            Text("Another Offload process (\(who)) is already reading notifications. This one waits until it stops.").font(.callout).foregroundStyle(.secondary)
+        }
+        if let problem = status.replyProblem {
+            Text("Can't see your replies in Messages, so answered notifications count as ignored: \(problem)").font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if !model.assistantIsLocal {
+            Text("Your assistant uses a model that is not on this Mac, so the text of each notification (with card numbers, passwords and the like removed) is sent to that provider to be judged. Switch the assistant to the built-in model in Models to keep it here.")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
 
 private struct ModelsTab: View {
     @ObservedObject var model: AppModel
@@ -287,6 +327,7 @@ private struct PrivacyTab: View {
         .formStyle(.grouped)
     }
 
+                note("Notifications: the text is read to decide what to do and then dropped. Only who it came from (as a code only this Mac can read) and what happened next are kept. Your replies in Messages are seen as when and where, never what.")
     private func row(_ title: String, _ url: URL?) -> some View {
         LabeledContent(title) {
             HStack {
