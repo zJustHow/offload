@@ -1,10 +1,5 @@
 import SwiftUI
 
-private struct SurfaceRectKey: PreferenceKey {
-    static let defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-}
-
 /// The assistant that lives in the notch. It grows out of the notch's own silhouette and shrinks back
 /// when it is done. It is black, white and gray only: no colored glow, no accent colors.
 public struct NotchView: View {
@@ -22,11 +17,26 @@ public struct NotchView: View {
     }
 
     private var phase: NotchModel.Phase { model.phase }
-    private var planLines: [String] { model.approval?.kind == .plan ? NotchModel.planLines(from: model.approval?.detail ?? "") : [] }
-    private var size: CGSize {
+    private var planLines: [String] { Self.planLines(model) }
+    private var size: CGSize { Self.surfaceSize(model: model, geometry: geometry) }
+
+    private static func planLines(_ model: NotchModel) -> [String] {
+        model.approval?.kind == .plan ? NotchModel.planLines(from: model.approval?.detail ?? "") : []
+    }
+
+    static func surfaceSize(model: NotchModel, geometry: NotchGeometry) -> CGSize {
         NotchLayout.size(
-            phase: phase, notch: geometry.rect.size, steps: model.steps.count, answerLength: model.answer.count,
-            checklist: model.visibleChecklist.count, planLines: planLines.count, options: model.options.count)
+            phase: model.phase, notch: geometry.rect.size, steps: model.steps.count, answerLength: model.answer.count,
+            checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count)
+    }
+
+    /// Where the surface sits in the panel (top-left origin): centered, against the top edge, plus a
+    /// little slack around it. Computed from the layout rather than measured, so it is right from the
+    /// first frame and never depends on SwiftUI reporting a preference back.
+    static func interactiveRect(model: NotchModel, geometry: NotchGeometry) -> CGRect {
+        guard model.phase != .hidden else { return .zero }
+        let s = surfaceSize(model: model, geometry: geometry)
+        return CGRect(x: (canvas.width - s.width) / 2, y: 0, width: s.width, height: s.height).insetBy(dx: -24, dy: -8)
     }
     /// A long answer's card dissolves from black into glass along its bottom edge.
     private var fadesToGlass: Bool { NotchLayout.fadesToGlass(phase: phase, answerLength: model.answer.count) }
@@ -37,24 +47,16 @@ public struct NotchView: View {
             if phase != .hidden {
                 ZStack(alignment: .top) {
                     NotchSurface(shape: shape, fade: fadesToGlass ? 1 : 0)
-                    // A thin white rim light on the edge, the only ornament the surface has.
-                    shape.strokeBorder(IntelligenceStyle.rimLight(opacity: 0.55), lineWidth: 0.7)
                     content
                         .padding(.top, phase == .compact ? 0 : geometry.height + 8).padding(.horizontal, phase == .compact ? 10 : 22).padding(.bottom, phase == .compact ? 0 : 14)
                         .frame(width: size.width, height: size.height, alignment: .top)
                         .clipShape(shape)
                 }
                 .frame(width: size.width, height: size.height)
-                .background(GeometryReader { g in Color.clear.preference(key: SurfaceRectKey.self, value: g.frame(in: .named("panel"))) })
                 .transition(still(.opacity.combined(with: .scale(scale: 0.9, anchor: .top))))
             }
         }
         .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
-        .coordinateSpace(name: "panel")
-        .onPreferenceChange(SurfaceRectKey.self) { rect in
-            // Publishing from inside a layout pass can re-enter SwiftUI; hop to the next turn.
-            DispatchQueue.main.async { model.interactiveRect = rect.insetBy(dx: -24, dy: -8) }
-        }
         // Reduce Motion: surfaces still change size and content, but with a quick fade, not a spring.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : IntelligenceStyle.notchSpring, value: phase)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.steps.count)

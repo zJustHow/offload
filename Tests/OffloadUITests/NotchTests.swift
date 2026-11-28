@@ -28,6 +28,19 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertGreaterThan(g.width, 100)
     }
 
+    /// The clickable area must cover the visible surface as soon as it opens; when it did not, every click
+    /// and the Escape key fell through to the app underneath.
+    @MainActor func testClickableAreaCoversTheOpenSurface() {
+        let g = NotchGeometry.compute(screenFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080), safeAreaTop: 0, topLeft: nil, topRight: nil)
+        let model = NotchModel()
+        XCTAssertEqual(NotchView.interactiveRect(model: model, geometry: g), .zero, "hidden: nothing to click")
+        model.present()
+        let r = NotchView.interactiveRect(model: model, geometry: g)
+        let s = NotchLayout.size(phase: .input, notch: g.rect.size)
+        XCTAssertEqual(r.midX, NotchView.canvas.width / 2, accuracy: 0.01, "centered in the panel")
+        XCTAssertTrue(r.contains(CGRect(x: (NotchView.canvas.width - s.width) / 2, y: 0, width: s.width, height: s.height)))
+    }
+
     func testLayoutNeverShrinksBelowTheNotchAndAnswersGrowThenCap() {
         let notch = CGSize(width: 185, height: 32)
         for phase in [NotchModel.Phase.hidden, .compact, .input, .thinking, .working, .confirm, .question, .answer, .error] {

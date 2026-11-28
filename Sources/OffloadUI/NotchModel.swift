@@ -53,9 +53,6 @@ public final class NotchModel: ObservableObject {
     /// The text the user is typing as an answer to `question`.
     @Published public var answerInput = ""
     @Published public private(set) var errorText = ""
-    /// Where the interactive part of the surface is, in the panel's coordinates; everything else
-    /// lets clicks fall through to the windows underneath.
-    @Published public var interactiveRect: CGRect = .zero
 
     public var onSubmit: ((String, Mode) -> Void)?
     /// Called with the draft's text when the user copies it or asks for it to be inserted.

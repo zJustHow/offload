@@ -5,10 +5,19 @@ import SwiftUI
 /// A borderless, transparent panel that can take keyboard focus (so you can type to the assistant)
 /// without activating the app or stealing focus from what you were doing.
 final class NotchPanel: NSPanel {
+    /// Escape closes the surface whatever has focus inside it. Handled here, before the text field's
+    /// editor sees the key, because SwiftUI's `onKeyPress` does not reliably get it from a focused field.
+    var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     /// By default AppKit pushes a window out of the menu-bar band; this panel exists to sit in it.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override func sendEvent(_ event: NSEvent) {
+        // While an input method is composing (pinyin and the like), Escape cancels the composition instead.
+        let composing = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
+        if event.type == .keyDown, event.keyCode == 53, !composing, let onEscape { onEscape(); return }
+        super.sendEvent(event)
+    }
 }
 
 /// Lets clicks fall through everywhere except the visible surface, so the large transparent panel
@@ -34,6 +43,7 @@ public final class NotchWindowController {
     private var moveMonitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var phaseSub: AnyCancellable?
+    private var changeSub: AnyCancellable?
     private var hideTask: Task<Void, Never>?
     private(set) public var geometry: NotchGeometry
 
@@ -53,7 +63,7 @@ public final class NotchWindowController {
     public func install() {
         guard panel == nil else { return }
         let hosting = PassthroughHostingView(rootView: NotchView(model: model, geometry: geometry))
-        hosting.interactiveRect = { [weak self] in self?.model.interactiveRect ?? .zero }
+        hosting.interactiveRect = { [weak self] in self?.interactiveRect ?? .zero }
         // The window's size is ours alone: SwiftUI content (including a transition caught mid-scale)
         // must not resize it.
         hosting.sizingOptions = []
@@ -71,10 +81,18 @@ public final class NotchWindowController {
         p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.ignoresMouseEvents = true
+        // So the local monitor below sees the pointer leave the surface while the panel holds the mouse.
+        p.acceptsMouseMovedEvents = true
+        p.onEscape = { [weak self] in self?.model.dismiss() }
         panel = p
         reposition()
 
         phaseSub = model.$phase.sink { [weak self] phase in self?.phaseChanged(phase) }
+        // The surface changes size with its content; `objectWillChange` fires before the change lands,
+        // so the clickable area is recomputed on the next turn, once it has.
+        changeSub = model.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateMousePassthrough() } }
+        }
 
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reposition() }
@@ -98,7 +116,7 @@ public final class NotchWindowController {
         if let m = clickMonitor { NSEvent.removeMonitor(m) }
         moveMonitors.forEach(NSEvent.removeMonitor); moveMonitors = []
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
-        phaseSub = nil; hideTask?.cancel()
+        phaseSub = nil; changeSub = nil; hideTask?.cancel()
         panel?.orderOut(nil); panel = nil
     }
 
@@ -141,9 +159,12 @@ public final class NotchWindowController {
         updateMousePassthrough()
     }
 
+    /// The surface's clickable area in the panel's top-left-origin coordinates; clicks elsewhere fall through.
+    private var interactiveRect: CGRect { NotchView.interactiveRect(model: model, geometry: geometry) }
+
     private func updateMousePassthrough() {
         guard let panel, panel.isVisible else { return }
-        let r = model.interactiveRect
+        let r = interactiveRect
         let screenRect = NSRect(x: panel.frame.minX + r.minX, y: panel.frame.maxY - r.maxY, width: r.width, height: r.height)
         panel.ignoresMouseEvents = !screenRect.contains(NSEvent.mouseLocation)
     }

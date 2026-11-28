@@ -5,8 +5,7 @@ import SwiftUI
 ///
 /// Provenance, stated plainly. The *easing curves* below are read from the CSS of
 /// apple.com/apple-intelligence (`cubic-bezier(0.66,0,0.1,1)`, `(0.165,0.84,0.44,1)`,
-/// `(0.28,0.11,0.32,1)`), as is the white "rim light" conic gradient used on glass edges. The
-/// grays are our own choice (the app is monochrome, in the manner of Apple's new Siri), seven
+/// `(0.28,0.11,0.32,1)`). The grays are our own choice (the app is monochrome, in the manner of Apple's new Siri), seven
 /// values of different brightness so the glow and orb still have light and shade to drift through.
 public enum IntelligenceStyle {
     public static let hexes: [UInt32] = [0xFFFFFF, 0xCFCFCF, 0xEDEDED, 0xA6A6A6, 0xF6F6F6, 0xBDBDBD, 0xDDDDDD]
@@ -19,16 +18,6 @@ public enum IntelligenceStyle {
     /// Gentle ease for fades.
     public static let settle = Animation.timingCurve(0.28, 0.11, 0.32, 1, duration: 0.4)
     public static let notchSpring = Animation.spring(duration: 0.55, bounce: 0.18)
-
-    /// Conic highlight Apple puts on glass edges: bright on two opposite arcs, clear between them.
-    public static func rimLight(opacity: Double = 1) -> AngularGradient {
-        func w(_ a: Double) -> Color { .white.opacity(a * opacity) }
-        return AngularGradient(stops: [
-            .init(color: w(0.08), location: 0), .init(color: w(0.48), location: 64.8 / 360), .init(color: w(0.48), location: 115.2 / 360),
-            .init(color: w(0.08), location: 0.5), .init(color: w(0), location: 208.8 / 360), .init(color: w(0), location: 331.2 / 360),
-            .init(color: w(0.08), location: 1),
-        ], center: .center, angle: .degrees(90))
-    }
 
     /// Gradient stops for one glow layer at a moment in time. Colors keep their order; only their
     /// positions drift, by less than half the gap between neighbours, so the stops never cross
