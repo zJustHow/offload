@@ -1,22 +1,30 @@
 import Foundation
 
-/// An earlier case shown to the intent recognizer beside a new notification. Holds no notification text (the log
-/// never stores it): only the help offered, the outcome, and the user's own redacted request.
+/// An earlier case shown to the intent recognizer beside a new notification or screen: the help offered, the outcome,
+/// the user's own redacted request, and, while it is kept, the redacted context the case was decided on.
 public struct IntentPrecedent: Sendable, Equatable {
     public enum Relation: String, Sendable {
         case samePerson
         case sameApp
         /// A request to the assistant sharing words with the notification.
         case similarRequest
+        /// An earlier double tap on the same app's screen.
+        case sameScreen
+        /// A case whose context resembles this one, whoever sent it (`IntentRetriever`).
+        case similarContext
     }
     public var relation: Relation
     public var outcome: EpisodeOutcome
     public var offered: NotificationIntent.Kind?
     public var request: String?
+    /// What the notification or screen said (`Episode.context`), or nil.
+    public var context: String?
     public var date: Date
 
-    public init(relation: Relation, outcome: EpisodeOutcome, offered: NotificationIntent.Kind? = nil, request: String? = nil, date: Date) {
-        self.relation = relation; self.outcome = outcome; self.offered = offered; self.request = request; self.date = date
+    public init(relation: Relation, outcome: EpisodeOutcome, offered: NotificationIntent.Kind? = nil, request: String? = nil,
+                context: String? = nil, date: Date) {
+        self.relation = relation; self.outcome = outcome; self.offered = offered; self.request = request
+        self.context = context; self.date = date
     }
 }
 
@@ -31,19 +39,25 @@ extension KnowledgeStore {
         let ownID = "notification:" + event.id
 
         var samePerson: [IntentPrecedent] = [], sameApp: [IntentPrecedent] = []
+        var samePersonIDs: [String] = [], sameAppIDs: [String] = []
         for e in try precedents(app: event.app, sender: sender, limit: 12) where e.origin == "notification" && e.id != ownID {
             let p = IntentPrecedent(relation: !sender.isEmpty && e.sender == sender ? .samePerson : .sameApp,
-                                    outcome: e.outcome, offered: e.intent.flatMap { NotificationIntent.Kind(rawValue: $0) } ?? Self.offeredKind(e.proposed), request: e.action, date: e.createdAt)
-            if p.relation == .samePerson { samePerson.append(p) } else { sameApp.append(p) }
+                                    outcome: e.outcome, offered: e.intent.flatMap { NotificationIntent.Kind(rawValue: $0) } ?? Self.offeredKind(e.proposed), request: e.action,
+                                    context: e.context, date: e.createdAt)
+            if p.relation == .samePerson { samePerson.append(p); samePersonIDs.append(e.id) } else { sameApp.append(p); sameAppIDs.append(e.id) }
         }
+        // Cases that may be shown as the same sender or app are not offered again as similar requests.
+        let shown = Set([ownID] + samePersonIDs.prefix(3) + sameAppIDs)
 
         // Only the last 180 days: habits change, and the scan stays cheap.
         let salt = try episodeSalt()
         let terms = EpisodeTerms.encode(title: event.title, body: event.body, salt: salt)
         let since = now.addingTimeInterval(-180 * 86_400)
-        let similar = try episodes(since: since, origin: "instruction", limit: 400)
+        // Every request the user sent, whatever opened the input: typed, an accepted offer, a double tap. A case already
+        // shown above is not shown twice.
+        let similar = try requestEpisodes(since: since, limit: 400)
             .compactMap { e -> (IntentPrecedent, Int)? in
-                guard let request = e.action, !request.isEmpty else { return nil }
+                guard !shown.contains(e.id), let request = e.action, !request.isEmpty else { return nil }
                 let points = EpisodeTerms.score(task: request, stored: terms, salt: salt)
                 guard points >= minPoints else { return nil }
                 return (IntentPrecedent(relation: .similarRequest, outcome: e.outcome, request: request, date: e.createdAt), points)
@@ -53,6 +67,16 @@ extension KnowledgeStore {
 
         let picked = Array(samePerson.prefix(3)) + Array(similar.prefix(2))
         return Array((picked + sameApp).prefix(limit))
+    }
+
+    /// Up to `limit` earlier double taps on `app`'s screen that the user answered (sent a task, or closed the
+    /// suggestion), newest first, within `contextRetention`.
+    public func screenHistory(app: String, limit: Int = 3, now: Date = Date()) throws -> [IntentPrecedent] {
+        guard limit > 0, !app.isEmpty else { return [] }
+        return try precedents(app: app, sender: "", origin: "screen", limit: limit)
+            .filter { $0.createdAt >= now.addingTimeInterval(-Self.contextRetention) }
+            .map { IntentPrecedent(relation: .sameScreen, outcome: $0.outcome, offered: $0.intent.flatMap { NotificationIntent.Kind(rawValue: $0) },
+                                   request: $0.action, context: $0.context, date: $0.createdAt) }
     }
 
     /// The help kind in a verdict like `offer: reply` (written by `NotificationWatcher.recordIntent`).

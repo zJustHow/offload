@@ -28,6 +28,8 @@ public final class KnowledgeStore: @unchecked Sendable {
         }
         try ensureEpisodeTables()
         try ensureIntentColumns()
+        try ensureRetrievalTables()
+        try pruneEpisodeContext()
         try ensureRunTables()
     }
 

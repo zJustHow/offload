@@ -1,7 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// History shown to the intent recognizer: selected and ordered by relevance, never containing notification text.
+/// History shown to the intent recognizer: selected and ordered by relevance, with the context each case was decided on
+/// while it is kept.
 final class IntentHistoryTests: XCTestCase {
     var store: KnowledgeStore!
     let now = Date(timeIntervalSince1970: 1_790_000_000)
@@ -60,6 +61,61 @@ final class IntentHistoryTests: XCTestCase {
         XCTAssertTrue(store.notificationHistoryEnabled(modelIsLocal: false))
         try store.setNotificationHistory(false)
         XCTAssertFalse(store.notificationHistoryEnabled(modelIsLocal: true))
+    }
+
+    func testSimilarRequestsComeFromEveryWayTheUserAsked() throws {
+        // An accepted offer from someone else in another app, and a double tap: both hold a request the user sent.
+        try logged("Ops Bot", "deploy done", app: "com.test.work", minutesAgo: 300, outcome: .accepted, asked: "tell Priya the Orion deck is ready")
+        try store.recordEpisode(Episode(id: "screen:1", createdAt: now.addingTimeInterval(-200 * 60), origin: "screen", app: "com.apple.mail",
+                                        outcome: .selfTask, action: "draft the Orion reply to Priya"))
+        let new = NotificationEvent(date: now, app: "com.test.chat", title: "Priya Shah", body: "Is the Orion deck ready?")
+        let requests = try store.intentHistory(for: new, now: now).filter { $0.relation == .similarRequest }.compactMap(\.request)
+        XCTAssertEqual(Set(requests), ["tell Priya the Orion deck is ready", "draft the Orion reply to Priya"])
+    }
+
+    func testASameSenderCaseIsNotRepeatedAsASimilarRequest() throws {
+        try logged("Priya Shah", "Orion deck?", minutesAgo: 60, outcome: .accepted, asked: "tell Priya the Orion deck is ready")
+        let new = NotificationEvent(date: now, app: "com.test.chat", title: "Priya Shah", body: "Is the Orion deck ready?")
+        XCTAssertEqual(try store.intentHistory(for: new, now: now).map(\.relation), [.samePerson])
+    }
+
+    func testACaseCarriesWhatTheNotificationSaid() throws {
+        let e = NotificationEvent(date: now.addingTimeInterval(-3_600), app: "com.test.chat", title: "Priya Shah", body: "Can we move the Orion call?")
+        try store.recordEpisode(Episode(id: "notification:" + e.id, createdAt: e.date, origin: "notification", app: e.app,
+                                        sender: try store.senderKey(e.title), proposed: "offer: reply",
+                                        context: KnowledgeStore.notificationContext(e)), titleAndBody: (e.title, e.body))
+        try store.resolveEpisode(id: "notification:" + e.id, outcome: .accepted, at: e.date, action: "say Thursday works")
+        let new = NotificationEvent(date: now, app: "com.test.chat", title: "Priya Shah", body: "Any news?")
+        let history = try store.intentHistory(for: new, now: now)
+        XCTAssertEqual(history.first?.context, "from: Priya Shah\ntext: Can we move the Orion call?")
+        XCTAssertEqual(history.first?.request, "say Thursday works")
+    }
+
+    func testContextIsClearedAfterTheRetentionButTheCaseStays() throws {
+        let old = now.addingTimeInterval(-KnowledgeStore.contextRetention - 86_400)
+        try store.recordEpisode(Episode(id: "screen:old", createdAt: old, origin: "screen", app: "com.test.mail", outcome: .accepted, context: "an old screen"))
+        try store.recordEpisode(Episode(id: "screen:new", createdAt: now, origin: "screen", app: "com.test.mail", outcome: .accepted, context: "a new screen"))
+        XCTAssertEqual(try store.pruneEpisodeContext(now: now), 1)
+        XCTAssertNil(try store.episode(id: "screen:old")?.context)
+        XCTAssertEqual(try store.episode(id: "screen:old")?.outcome, .accepted, "only the context goes")
+        XCTAssertEqual(try store.episode(id: "screen:new")?.context, "a new screen")
+    }
+
+    func testScreenHistoryIsTheSameAppsAnsweredDoubleTaps() throws {
+        func screen(_ id: String, app: String = "com.test.mail", minutesAgo: Double, outcome: EpisodeOutcome, origin: String = "screen") throws {
+            try store.recordEpisode(Episode(id: id, createdAt: now.addingTimeInterval(-minutesAgo * 60), origin: origin, app: app,
+                                            outcome: outcome, action: "reply in Chinese", intent: "reply", context: "screen \(id)"))
+        }
+        try screen("a", minutesAgo: 30, outcome: .accepted)
+        try screen("b", minutesAgo: 20, outcome: .dismissed)
+        try screen("c", minutesAgo: 10, outcome: .pending)
+        try screen("d", app: "com.test.other", minutesAgo: 5, outcome: .accepted)
+        try screen("e", minutesAgo: 1, outcome: .accepted, origin: "notification")
+        let history = try store.screenHistory(app: "com.test.mail", now: now)
+        XCTAssertEqual(history.map(\.context), ["screen b", "screen a"], "answered, this app, double taps only, newest first")
+        XCTAssertEqual(history.map(\.relation), [.sameScreen, .sameScreen])
+        XCTAssertEqual(history.last?.offered, .reply)
+        XCTAssertEqual(try store.screenHistory(app: "", now: now), [])
     }
 
     func testTheVerdictNamesWhatWasOffered() {

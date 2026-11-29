@@ -12,14 +12,17 @@ public struct OpenAICompatibleModel: LanguageModel {
     /// OpenAI and Azure endpoints take `max_completion_tokens` and reject `temperature` on newer models; compatible
     /// servers (Ollama, LM Studio, llama.cpp, vLLM, OpenRouter) expect `max_tokens` and accept `temperature`.
     let modernParameters: Bool
+    /// false sends `reasoning_effort: none`, which Ollama's OpenAI endpoint honours where it ignores `think: false`.
+    let thinking: Bool?
 
     /// `isLocal` defaults to whether `baseURL` is loopback; non-local models get redacted input. `nativeTools` is
     /// opt-in because many local models lack tool support. `modernParameters` defaults to true for OpenAI and Azure.
     public init(
         baseURL: URL, model: String, apiKey: String? = nil, vision: Bool = false,
-        contextChars: Int = 60_000, isLocal: Bool? = nil, nativeTools: Bool = false, modernParameters: Bool? = nil, session: URLSession = .shared
+        contextChars: Int = 60_000, isLocal: Bool? = nil, nativeTools: Bool = false, modernParameters: Bool? = nil, thinking: Bool? = nil,
+        session: URLSession = .shared
     ) {
-        self.baseURL = baseURL; self.model = model; self.apiKey = apiKey; self.session = session
+        self.baseURL = baseURL; self.model = model; self.apiKey = apiKey; self.session = session; self.thinking = thinking
         let host = baseURL.host?.lowercased() ?? ""
         self.modernParameters = modernParameters ?? (host == "api.openai.com" || host.hasSuffix(".openai.azure.com"))
         let local = isLocal ?? baseURL.isLoopbackHost
@@ -44,13 +47,22 @@ public struct OpenAICompatibleModel: LanguageModel {
         var body: [String: Any] = ["model": model, "messages": messages]
         applySampling(request, to: &body)
         if request.jsonMode { body["response_format"] = ["type": "json_object"] }
+        if thinking == false { body["reasoning_effort"] = "none" }
 
         let obj = try await post(body)
         guard let choice = (obj["choices"] as? [[String: Any]])?.first,
             let message = choice["message"] as? [String: Any],
             let content = message["content"] as? String
         else { throw LLMError.badResponse("no message content in chat completion") }
-        return content
+        return Self.withoutThinking(content)
+    }
+
+    /// The answer without a leading `<think>…</think>` block, which some servers put in the content (Ollama with some
+    /// Qwen models), where its braces would be read as the answer's JSON.
+    static func withoutThinking(_ content: String) -> String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<think>"), let end = trimmed.range(of: "</think>") else { return content }
+        return String(trimmed[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func applySampling(_ request: CompletionRequest, to body: inout [String: Any]) {

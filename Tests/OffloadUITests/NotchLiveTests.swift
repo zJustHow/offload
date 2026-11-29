@@ -78,15 +78,22 @@ final class NotchLiveTests: XCTestCase {
     }
 }
 
-/// Screenshots Home's frosted main area over a backdrop, in a window set up like `WindowManager`'s. Opt-in via
-/// `OFFLOAD_LIVE_NOTCH`.
+/// Screenshots the frosted glass of Home and the first-run guide over a backdrop, in windows set up like
+/// `WindowManager`'s. Opt-in via `OFFLOAD_LIVE_NOTCH`.
 @MainActor
 final class HomeLiveTests: XCTestCase {
     func testTheFrostedMainAreaOnScreen() throws {
+        try shoot(HomeView(model: HomeModel()), size: HomeView.size, name: "home-live")
+    }
+
+    func testTheFrostedGuideOnScreen() throws {
+        try shoot(OnboardingView(model: OnboardingModel(startAt: .welcome)), size: OnboardingView.size, name: "onboarding-live")
+    }
+
+    private func shoot<V: View>(_ view: V, size: CGSize, name: String) throws {
         guard let out = ProcessInfo.processInfo.environment["OFFLOAD_LIVE_NOTCH"] else { throw XCTSkip("set OFFLOAD_LIVE_NOTCH=<dir> to run") }
         try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
         NSApplication.shared.setActivationPolicy(.accessory)
-        let size = HomeView.size
         let screen = NSScreen.screens[0].frame
         let origin = NSPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2)
         let shot = NSRect(x: origin.x - 60, y: origin.y - 60, width: size.width + 120, height: size.height + 120)
@@ -94,22 +101,21 @@ final class HomeLiveTests: XCTestCase {
         back.contentView = NSHostingView(rootView: ZStack(alignment: .topLeading) {
             Color(white: 0.9)
             HStack(spacing: 0) { ForEach(0..<60) { i in (i % 2 == 0 ? Color(white: 0.95) : Color(white: 0.55)).frame(width: 20) } }.padding(.top, 420)
-            Text("A window behind Home").font(.system(size: 64, weight: .heavy)).foregroundStyle(.blue).padding(.top, 220).padding(.leading, 380)
+            Text("A window behind").font(.system(size: 64, weight: .heavy)).foregroundStyle(.blue).padding(.top, 220).padding(.leading, 380)
         })
         back.level = .floating; back.orderFrontRegardless()
         let w = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.appearance = NSAppearance(named: .darkAqua)
         w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden
         w.backgroundColor = NSColor(calibratedWhite: 0.129, alpha: 1)
-        let model = HomeModel()
-        w.contentView = NSHostingView(rootView: HomeView(model: model))
+        w.contentView = NSHostingView(rootView: view)
         w.setFrameOrigin(origin)
         w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         w.orderFrontRegardless()
         defer { w.orderOut(nil); back.orderOut(nil) }
         RunLoop.main.run(until: Date().addingTimeInterval(2))
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        p.arguments = ["-x", "-R", "\(Int(shot.minX)),\(Int(screen.maxY - shot.maxY)),\(Int(shot.width)),\(Int(shot.height))", "\(out)/home-live.png"]
+        p.arguments = ["-x", "-R", "\(Int(shot.minX)),\(Int(screen.maxY - shot.maxY)),\(Int(shot.width)),\(Int(shot.height))", "\(out)/\(name).png"]
         try p.run(); p.waitUntilExit()
         XCTAssertEqual(p.terminationStatus, 0)
     }

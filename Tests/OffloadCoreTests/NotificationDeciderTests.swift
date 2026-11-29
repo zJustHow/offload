@@ -129,10 +129,19 @@ final class NotificationDeciderTests: XCTestCase {
         XCTAssertNil(logged.score, "nothing is estimated: the rules say yes or no")
     }
 
-    func testNotificationTextIsNeverKept() throws {
+    func testASkippedNotificationsTextIsNeverKept() throws {
         try decider().shadow(event("Bank", "Your verification code is 482913. Wire 12345678 to Priya"), now: now)
-        let dump = try store.db.query("SELECT group_concat(id||COALESCE(proposed,'')||sender||thread||COALESCE(action,'')||terms, ' ') FROM episodes") { $0.text(0) }.joined()
+        let dump = try store.db.query("SELECT group_concat(id||COALESCE(proposed,'')||sender||thread||COALESCE(action,'')||terms||COALESCE(context,''), ' ') FROM episodes") { $0.text(0) }.joined()
         for secret in ["482913", "12345678", "Priya", "Wire", "Bank"] { XCTAssertFalse(dump.localizedCaseInsensitiveContains(secret), secret) }
+    }
+
+    func testANotificationThatPassedTheRulesKeepsItsTextRedacted() throws {
+        let e = event("Priya Shah", "Can you confirm the Orion term sheet? Card 4111 1111 1111 1111")
+        XCTAssertEqual(try decider().shadow(e, now: now)?.action, .intervene)
+        let context = try XCTUnwrap(try store.episode(id: "notification:" + e.id)?.context)
+        XCTAssertTrue(context.contains("from: Priya Shah"), context)
+        XCTAssertTrue(context.contains("Orion term sheet"), context)
+        XCTAssertFalse(context.contains("4111"), "redacted like everything else kept here")
     }
 
     func testASkippedSenderCanComeBackBecauseSkippedNotificationsAreStillLogged() throws {

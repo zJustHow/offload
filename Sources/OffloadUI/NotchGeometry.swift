@@ -50,6 +50,9 @@ public enum NotchLayout {
     /// Whether the phase shows a text field, and so a caret: `input` and `question`.
     public static func hasTextField(phase: NotchModel.Phase) -> Bool { phase == .input || phase == .question }
 
+    /// Height the suggestion chips add under the input.
+    public static let suggestionRow: CGFloat = 34
+
     /// Maximum open-surface width, leaving room around it in the panel.
     public static let maxWidth: CGFloat = 600
 
@@ -60,13 +63,16 @@ public enum NotchLayout {
     }
 
     /// Returns the surface size for `phase`; hidden is the notch itself, open heights extend below the notch's depth.
-    /// `steps` is the trail row count, `planLines` 0 for non-plan approvals, `answer` the text to measure.
-    public static func size(phase: NotchModel.Phase, notch: CGSize, steps: Int = 0, answer: String = "", checklist: Int = 0, planLines: Int = 0, options: Int = 0) -> CGSize {
+    /// `steps` is the trail row count, `planLines` 0 for non-plan approvals, `answer` the text to measure, `suggestions`
+    /// the chips under the input.
+    public static func size(phase: NotchModel.Phase, notch: CGSize, steps: Int = 0, answer: String = "", checklist: Int = 0, planLines: Int = 0,
+                            options: Int = 0, suggestions: Int = 0) -> CGSize {
         let top = notch.height
         switch phase {
         case .hidden: return CGSize(width: notch.width, height: notch.height)
-        // The field (8 pt under the notch, 46 tall, 14 pt bottom padding) plus 2 pt of glass.
-        case .input: return CGSize(width: width(500, margin: 315, notch: notch), height: top + 70)
+        // The field (8 pt under the notch, 46 tall, 14 pt bottom padding) plus 2 pt of glass; chips add a 26-pt row
+        // and 8 pt above it.
+        case .input: return CGSize(width: width(500, margin: 315, notch: notch), height: top + 70 + (suggestions > 0 ? suggestionRow : 0))
         case .thinking: return CGSize(width: width(420, margin: 235, notch: notch), height: top + 52)
         case .working:
             let list = checklist > 0 ? 8 + 20 * CGFloat(min(checklist, NotchModel.maxChecklistRows)) : 0

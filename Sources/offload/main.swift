@@ -38,7 +38,10 @@ SETUP
   status                                   what has been read, indexed and prepared
   config show
   config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--base-url U] [--key-stdin] [--vision] [--memory-tools] [--agent-tools]
-  config embedding --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
+  config model intent --provider <apple|ollama|lmstudio|openai|...> [--model M] [--base-url U] [--no-thinking] | --clear
+                                           a model of its own for reading notifications and the screen (e.g. a small local one)
+  config embedding [--for episodes] --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
+                                           --for episodes: only for finding earlier cases like a new one (the index is kept)
   sources add-folder <path> | remove-folder <path> | list
   sources chats <imessage|whatsapp>        list chats you could opt into
   sources select <imessage|whatsapp> <chat-id>...
@@ -63,6 +66,11 @@ USE
                                            read the Mac's notification centre (needs Full Disk Access) and log what would be done; nothing is shown
   episodes [stats | list [--limit N]]      the decision log the assistant learns your preferences from
   episodes runs [--limit N] | run <id>     what the assistant did on each task, step by step
+  episodes eval [--origin notification|screen] [--ranker hand|learned] [--show N]
+                                           replay the log: would earlier cases have suggested what you then asked for?
+  episodes learn                           learn from your answers how to weigh earlier cases (also nightly)
+  episodes compare --kind K [--model M] [--base-url U] [--synthetic]
+                                           replay with the embedder in use and another; --synthetic uses a bundled bilingual log
   mcp                                     MCP server on stdio for Claude Desktop / Claude Code
   eval                                     compare retrieval strategies on the bundled corpus
   schedule <install|uninstall|status>      run the cycle nightly through launchd
@@ -72,7 +80,7 @@ USE
 let argv = Array(CommandLine.arguments.dropFirst())
 guard let command = argv.first else { out(usage); exit(0) }
 let rest = Array(argv.dropFirst())
-let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db"]
+let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "for", "origin", "ranker", "show"]
 let args = Args(rest, valueFlags: valueFlags)
 
 do {
@@ -93,7 +101,7 @@ do {
     case "suggestions": try Commands.suggestions(args)
     case "notify": try await Commands.notify(args)
     case "notifications": try await Commands.notifications(args)
-    case "episodes": try Commands.episodes(args)
+    case "episodes": try await Commands.episodes(args)
     case "mcp": try await Commands.mcp(args)
     case "eval": try await Commands.eval()
     case "schedule": try Commands.schedule(args)

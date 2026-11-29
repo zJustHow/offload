@@ -30,6 +30,8 @@ public final class NotificationMonitor: @unchecked Sendable {
     private let accessRetry: TimeInterval
     private let onChange: (@Sendable (Status) -> Void)?
     private let recognizer: IntentRecognizer?
+    /// Earlier cases' prediction for a notification (`IntentRetriever`), or nil; asked before the recognizer.
+    private let predict: (@Sendable (NotificationEvent) async -> IntentRetriever.Prediction?)?
     private let onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)?
     private var stopped = false
     /// Maximum notification age, in seconds, for an offer; older ones (e.g. from before wake) are not offered.
@@ -43,13 +45,15 @@ public final class NotificationMonitor: @unchecked Sendable {
     public init(
         watcher: NotificationWatcher, interval: TimeInterval = 10, maxBackoff: TimeInterval = 300, accessRetry: TimeInterval = 30,
         recognizer: IntentRecognizer? = nil, onChange: (@Sendable (Status) -> Void)? = nil,
-        onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil
+        onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil,
+        predict: (@Sendable (NotificationEvent) async -> IntentRetriever.Prediction?)? = nil
     ) {
         self.watcher = watcher; self.interval = interval; self.maxBackoff = maxBackoff; self.accessRetry = accessRetry
-        self.recognizer = recognizer; self.onChange = onChange; self.onIntervene = onIntervene
+        self.recognizer = recognizer; self.predict = predict; self.onChange = onChange; self.onIntervene = onIntervene
     }
 
-    /// Creates the app's monitor: rules-based decider, watch owner "app:<pid>", and the history-aware recognizer.
+    /// Creates the app's monitor: rules-based decider, watch owner "app:<pid>", the history-aware recognizer, and the
+    /// prediction from earlier cases.
     public convenience init(
         runtime: Runtime, interval: TimeInterval = 10, onChange: (@Sendable (Status) -> Void)? = nil,
         onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil
@@ -58,17 +62,53 @@ public final class NotificationMonitor: @unchecked Sendable {
             watcher: NotificationWatcher(
                 store: runtime.store,
                 decider: NotificationDecider(store: runtime.store), owner: "app:\(ProcessInfo.processInfo.processIdentifier)"),
-            interval: interval, recognizer: Self.recognizer(runtime), onChange: onChange, onIntervene: onIntervene)
+            interval: interval, recognizer: Self.recognizer(runtime), onChange: onChange, onIntervene: onIntervene,
+            predict: Self.predictor(runtime))
     }
 
-    /// Returns a recognizer on the assistant model that includes history when the setting allows. The setting is read
-    /// per notification, so changes apply immediately.
-    static func recognizer(_ runtime: Runtime) -> IntentRecognizer {
-        let r = IntentRecognizer(model: runtime.assistantModel)
-        let store = runtime.store, local = runtime.assistantModel.capabilities.isLocal
+    /// Returns earlier cases' prediction for a notification, or nil if it fails. It is worked out on this Mac from the
+    /// log alone, like the personal model, so it does not wait for the history setting, which governs what the model
+    /// is shown.
+    public static func predictor(_ runtime: Runtime) -> @Sendable (NotificationEvent) async -> IntentRetriever.Prediction? {
+        let store = runtime.store
+        let retriever = IntentRetriever(store: store, embedder: runtime.episodeEmbedder)
+        return { event in
+            guard let query = try? IntentRetriever.Query.notification(event, store: store) else { return nil }
+            return try? await retriever.predict(query)
+        }
+    }
+
+    /// Earlier cases' prediction for the screen a double tap read (`appKey`: the front app's bundle identifier), or nil
+    /// if it fails. On this Mac, like `predictor`.
+    public static func screenPrediction(_ runtime: Runtime, text: String, appKey: String) async -> IntentRetriever.Prediction? {
+        guard !appKey.isEmpty else { return nil }
+        return try? await IntentRetriever(store: runtime.store, embedder: runtime.episodeEmbedder).predict(.screen(text, appKey: appKey))
+    }
+
+    /// Returns a recognizer on the model that reads notifications and the screen (`Runtime.recognizerModel`: the intent
+    /// model if one is set, else the assistant's) that includes history, for notifications and for the screen, when the
+    /// setting allows. The setting is read per request, so changes apply immediately.
+    public static func recognizer(_ runtime: Runtime) -> IntentRecognizer {
+        let r = IntentRecognizer(model: runtime.recognizerModel)
+        let store = runtime.store, local = runtime.recognizerModel.capabilities.isLocal
         r.history = { event in
             guard store.notificationHistoryEnabled(modelIsLocal: local) else { return [] }
             return (try? store.intentHistory(for: event)) ?? []
+        }
+        r.screenHistory = { app in
+            guard store.notificationHistoryEnabled(modelIsLocal: local) else { return [] }
+            return (try? store.screenHistory(app: app)) ?? []
+        }
+        let retriever = IntentRetriever(store: store, embedder: runtime.episodeEmbedder)
+        r.similarCases = { subject in
+            guard store.notificationHistoryEnabled(modelIsLocal: local) else { return [] }
+            switch subject {
+            case .notification(let event):
+                guard let query = try? IntentRetriever.Query.notification(event, store: store) else { return [] }
+                return await retriever.precedents(for: query)
+            case .screen(let text, let appKey):
+                return await retriever.precedents(for: .screen(text, appKey: appKey))
+            }
         }
         return r
     }
@@ -134,10 +174,13 @@ public final class NotificationMonitor: @unchecked Sendable {
 
     private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
-    /// Decides whether to offer help. If the recognizer says nothing is needed, nothing is shown and the intent is
-    /// logged. If it fails (no model, unreadable reply, timeout), help is offered anyway, so a broken model neither
-    /// disables the feature nor makes it noisier than the rules alone.
+    /// Decides whether to offer help, and with what task. Earlier cases are asked first (milliseconds): a confident
+    /// prediction is the answer and the recognizer is not asked. Otherwise, if the recognizer says nothing is needed,
+    /// nothing is shown and the intent is logged. If it fails (no model, unreadable reply, timeout), help is offered
+    /// anyway, so a broken model neither disables the feature nor makes it noisier than the rules alone; a close earlier
+    /// request, if any, is then the task.
     private func consider(_ handled: NotificationWatcher.Handled) async {
+        let prediction = await predict?(handled.notification.event)
         // Personal model first (free). Its score is always recorded once it is ready; it decides only if the user
         // enabled learned decisions and the score is past a threshold. Uncertain cases go to the recognizer.
         if let assessment = watcher.assess(handled.notification.event), assessment.ready {
@@ -146,7 +189,12 @@ public final class NotificationMonitor: @unchecked Sendable {
                 if assessment.probability >= policy.offerAbove {
                     guard !isStopped else { return }
                     watcher.note("offer: learned", for: handled)
-                    onIntervene?(handled, nil)
+                    // The personal model says whether; an earlier request like this one, if any, says what.
+                    var task = prediction.flatMap { $0.confident ? $0.best : $0.fallback }?.intent
+                    if let t = task { watcher.recordTask(t, predictor: .retrieval, for: handled) }
+                    let others = Self.alternatives(prediction, besides: task?.task ?? "")
+                    task?.alternatives = others
+                    onIntervene?(handled, task)
                     return
                 }
                 if assessment.probability <= policy.skipBelow {
@@ -161,14 +209,21 @@ public final class NotificationMonitor: @unchecked Sendable {
                 }
             }
         }
-        var intent: NotificationIntent?
-        if let recognizer { intent = try? await recognizer.recognize(handled.notification.event) }
+        let event = handled.notification.event
+        let choice = await IntentRetriever.choose(prediction, recognize: recognizer.map { r in { try await r.recognize(event) } })
         guard !isStopped else { return }
-        if let intent {
-            watcher.recordIntent(intent, for: handled)
-            if !intent.worthHelping { return }
+        var intent = choice.intent
+        if let i = intent {
+            watcher.recordIntent(i, for: handled, predictor: choice.predictor)
+            if !i.worthHelping { return }
+            intent?.alternatives = Self.alternatives(prediction, besides: i.task)
         }
         onIntervene?(handled, intent)
+    }
+
+    /// Requests made in earlier cases like this one that can be offered as they are, other than `task`, at most three.
+    static func alternatives(_ prediction: IntentRetriever.Prediction?, besides task: String) -> [String] {
+        Array((prediction?.candidates ?? []).filter { $0.isGeneric && $0.task != task }.map(\.task).prefix(3))
     }
 
     /// Applies `change` and notifies `onChange` only if the status changed.

@@ -1,7 +1,11 @@
 import SwiftUI
 
-/// Shared colors and metrics, modeled on ChatGPT's dark theme: one canvas, one raised surface, hairline borders,
-/// a white pill for the primary action and outlines for the rest. No gradients, glow or hue.
+/// Shared colors and metrics, modeled on ChatGPT's dark theme: one canvas, hairline borders, a white pill for the
+/// primary action and outlines for the rest. No gradients, glow or hue.
+///
+/// Window main areas are frosted glass (`WindowBackground`) with no cards on it: groups are rows separated by hairlines
+/// (`DividedStack`, `GlassFormStyle`), and only fields and chips keep a shape, in a translucent `fill` so the glass
+/// shows through. Opaque cards on the glass read as holes in it.
 ///
 /// OpenAI publishes no design tokens; the values are read by eye (third-party write-ups put the canvas near #212121
 /// and the sidebar near #171717). Treat them as approximations to tune.
@@ -10,10 +14,14 @@ public enum Theme {
     public static let canvas = Color(hex: 0x212121)
     /// Sidebar background, one step darker than `canvas`.
     public static let sidebar = Color(hex: 0x171717)
-    /// Raised elements on the canvas: cards, the composer, chips.
+    /// Raised elements on an opaque background: the notch's boxes and the sidebar's hover state.
     public static let surface = Color(hex: 0x2F2F2F)
     /// Hover, pressed and selected states, one step above `surface`.
     public static let surfaceRaised = Color(hex: 0x3C3C3C)
+    /// Fields and chips on the glass (the composer, search and text fields, tags): translucent white.
+    public static let fill = Color.white.opacity(0.09)
+    /// Selected or "off" states on the glass, one step above `fill`: a switch's track, a picked segment, a badge.
+    public static let fillStrong = Color.white.opacity(0.16)
     public static let border = Color.white.opacity(0.10)
     public static let borderStrong = Color.white.opacity(0.22)
     public static let text = Color(hex: 0xECECEC)
@@ -48,10 +56,68 @@ public struct FrostedGlass: NSViewRepresentable {
     public func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
-public extension View {
-    /// Places the view on a raised, borderless card.
-    func surfaceCard(cornerRadius: CGFloat = Theme.radius) -> some View {
-        background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+/// A window's main-area background: `FrostedGlass` in the live app, the flat `AppBackground` under `stillMotion`
+/// (previews and tests), since `ImageRenderer` cannot draw the glass. Every window uses it, so they all match Home.
+public struct WindowBackground: View {
+    @Environment(\.stillMotion) private var still
+    public init() {}
+    public var body: some View {
+        if still { AppBackground() } else { FrostedGlass().ignoresSafeArea() }
+    }
+}
+
+/// Rows separated by hairlines, with nothing behind them: how a group is drawn on the glass. Each direct child (each
+/// element of a `ForEach` included) is a row.
+public struct DividedStack<Content: View>: View {
+    var content: Content
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+    public var body: some View {
+        Group(subviews: content) { rows in
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    if row.id != rows.first?.id { Divider().overlay(Theme.border) }
+                    row
+                }
+            }
+        }
+    }
+}
+
+/// Draws a `Form` as headed groups of rows separated by hairlines, with no panels behind them, so Settings matches the
+/// other windows on the glass. A custom style no longer lays out labeled fields: put a text field, secure field or
+/// stepper in a `LabeledContent` (drawn by `GlassLabeledContentStyle`) to keep its label.
+public struct GlassFormStyle: FormStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        AdaptiveScroll {
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(sections: configuration.content) { section in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !section.header.isEmpty {
+                            section.header.font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.secondary)
+                        }
+                        DividedStack {
+                            ForEach(section.content) { row in row.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9) }
+                        }
+                        if !section.footer.isEmpty { section.footer.font(.system(size: 12)).foregroundStyle(Theme.tertiary) }
+                    }
+                }
+            }
+            .padding(.horizontal, 28).padding(.top, 14).padding(.bottom, 24)
+        }
+    }
+}
+
+/// A labeled row as a grouped form draws it: the label on the left, the value or control right-aligned in the
+/// secondary color (a control that sets its own color keeps it).
+public struct GlassLabeledContentStyle: LabeledContentStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            configuration.label.foregroundStyle(Theme.text)
+            Spacer(minLength: 0)
+            configuration.content.foregroundStyle(Theme.secondary).multilineTextAlignment(.trailing)
+        }
     }
 }
 
@@ -106,7 +172,7 @@ public struct SendGlyph: View {
         Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
             .foregroundStyle(enabled ? Color.black : Theme.tertiary)
             .frame(width: size, height: size)
-            .background(Circle().fill(enabled ? Color.white : Theme.surfaceRaised))
+            .background(Circle().fill(enabled ? Color.white : Theme.fillStrong))
             .accessibilityHidden(true)
     }
 }
@@ -134,7 +200,7 @@ public struct PillSwitch: View {
 
     public var body: some View {
         Capsule()
-            .fill(isOn ? Color.white.opacity(0.95) : Theme.surfaceRaised)
+            .fill(isOn ? Color.white.opacity(0.95) : Theme.fillStrong)
             .frame(width: 40, height: 24)
             .overlay(alignment: isOn ? .trailing : .leading) {
                 Circle().fill(isOn ? Theme.canvas : Color.white).frame(width: 18, height: 18).padding(3)
@@ -179,14 +245,14 @@ public struct PillPicker<Value: Hashable>: View {
                     Text(title(option)).font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 14).padding(.vertical, 5)
                         .foregroundStyle(selection == option ? Theme.text : Theme.secondary)
-                        .background(Capsule().fill(selection == option ? Theme.surfaceRaised : .clear))
+                        .background(Capsule().fill(selection == option ? Theme.fillStrong : .clear))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selection == option ? .isSelected : [])
             }
         }
-        .padding(3).background(Capsule().fill(Theme.surface))
+        .padding(3).background(Capsule().fill(Theme.fill))
     }
 }
 
@@ -207,7 +273,7 @@ public struct SearchField: View {
             }
         }
         .padding(.horizontal, 12).frame(height: 34)
-        .background(Capsule().fill(Theme.surface))
+        .background(Capsule().fill(Theme.fill))
     }
 }
 
@@ -217,7 +283,7 @@ public struct PillTextFieldStyle: TextFieldStyle {
     public func _body(configuration: TextField<Self._Label>) -> some View {
         configuration.textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(Theme.text)
             .padding(.horizontal, 14).frame(height: 36)
-            .background(Capsule().fill(Theme.surface))
+            .background(Capsule().fill(Theme.fill))
     }
 }
 
@@ -315,7 +381,7 @@ public struct ProgressBar: View {
     public var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.surfaceRaised)
+                Capsule().fill(Theme.fillStrong)
                 Capsule().fill(Color.white.opacity(0.95)).frame(width: max(6, g.size.width * min(1, max(0, fraction))))
                     .animation(.easeOut(duration: 0.25), value: fraction)
             }
@@ -325,7 +391,7 @@ public struct ProgressBar: View {
     }
 }
 
-/// A card showing a large value above a label.
+/// A large value above a label, marked by a hairline bar on its leading edge rather than a card.
 public struct StatTile: View {
     var value: String, label: String
     public init(_ value: String, _ label: String) { self.value = value; self.label = label }
@@ -335,7 +401,8 @@ public struct StatTile: View {
             Text(label).font(.system(size: 12)).foregroundStyle(Theme.secondary)
         }
         .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-        .surfaceCard()
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.borderStrong).frame(width: 2).padding(.vertical, 10) }
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }

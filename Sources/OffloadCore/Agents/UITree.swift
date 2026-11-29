@@ -155,10 +155,22 @@ public enum UITreeBuilder {
                 for c in node.children where !(consumed && isTextOnly(c)) { visit(c, clip: clip) }
                 return
             }
-            if textRoles.contains(node.role) {
+            if node.role == "AXHeading" {
+                // A web heading's value is its level (1–6), not its words; those are its title or the text inside it,
+                // which is then not listed again.
+                let isLevel = node.value.map { Int($0.trimmingCharacters(in: .whitespaces)) != nil } ?? false
+                var t = isLevel ? "" : clean(node.value ?? "", limit: maxLabel)
+                if t.isEmpty { t = own(label: node) }
+                var consumed = false
+                if t.isEmpty { t = Self.text(in: node.children, limit: maxLabel); consumed = !t.isEmpty }
+                if !t.isEmpty { add(UIElementInfo(id: nil, role: "heading", label: t, value: nil, enabled: true, focused: false, selected: false, center: nil, ref: node.ref)) }
+                for c in node.children where !(consumed && isTextOnly(c)) { visit(c, clip: clip) }
+                return
+            }
+            if node.role == "AXStaticText" {
                 let t = clean(node.value?.isEmpty == false ? node.value! : (node.title ?? node.description ?? ""), limit: maxLabel)
-                if !t.isEmpty { add(UIElementInfo(id: nil, role: node.role == "AXHeading" ? "heading" : "text", label: t, value: nil, enabled: true, focused: false, selected: false, center: nil, ref: node.ref)) }
-                if node.role == "AXStaticText" { return }
+                if !t.isEmpty { add(UIElementInfo(id: nil, role: "text", label: t, value: nil, enabled: true, focused: false, selected: false, center: nil, ref: node.ref)) }
+                return
             }
             if node.role == "AXImage", let d = node.description ?? node.title, !d.isEmpty {
                 add(UIElementInfo(id: nil, role: "image", label: clean(d, limit: maxLabel), value: nil, enabled: true, focused: false, selected: false, center: nil, ref: node.ref))

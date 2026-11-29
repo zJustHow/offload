@@ -71,6 +71,17 @@ struct Previews {
         let input = NotchModel(); input.present()
         save(scene(input), "notch-input")
 
+        // A double tap opened with an early suggestion from earlier cases, others under it, and the model still refining.
+        let suggested = NotchModel(); suggested.beginWork(status: "Looking at your screen")
+        suggested.finishWork(input: "summarize this article",
+                             suggestions: [.init("summarize this article"), .init("translate it into Chinese"), .init("save it to my reading list")],
+                             refining: true)
+        save(scene(suggested), "notch-input-suggestions")
+        let crowded = NotchModel(); crowded.beginWork(status: "Looking at your screen")
+        crowded.finishWork(input: "回复他说周五可以", suggestions: [.init("回复他说周五可以"), .init("reply that I'll look at the budget report tomorrow morning"),
+                                                       .init("forward it to the finance team with a short note"), .init("翻译成中文")])
+        save(scene(crowded), "notch-input-suggestions-long")
+
         let thinking = NotchModel(); thinking.present(); thinking.input = "when is my flight"; thinking.submit()
         save(scene(thinking), "notch-thinking")
         save(scene(thinking, glowPhase: 5.1), "notch-thinking-b")
@@ -122,14 +133,10 @@ struct Previews {
         longAnswer.finish(answer: String(repeating: "Your flight is UA 837 from San Francisco to Shanghai Pudong on March 3 at 11:40, seat 24A. The confirmation code is K7P2QX. ", count: 6), sources: ["Flight Booking", "Home/Travel.md"])
         save(scene(longAnswer, height: 480), "notch-answer-long")
 
-        let draft = NotchModel(); draft.present(); draft.input = "say Friday 3pm works and give the deposit reference"; draft.submit()
-        draft.finishDraft("Hi Mr. Alvarez, Friday at 3pm works for me. The deposit reference is LD-55821, wired on 3 March.", sources: ["Home/Apartment.md", "Lease from Mr. Alvarez about the security deposit"])
-        save(scene(draft), "notch-reply-draft")
-
-        // A short draft with many lines: the surface must grow to fit every line.
-        let letter = NotchModel(); letter.present(); letter.input = "reply to Professor Kim"; letter.submit()
-        letter.finishDraft("Dear Professor Kim,\n\nThank you for your note about the reading group.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest regards,\nAlex", sources: ["Mail from Professor Kim"])
-        save(scene(letter, height: 480), "notch-reply-draft-letter")
+        // A short answer with many lines: the surface must grow to fit every line.
+        let letter = NotchModel(); letter.present(); letter.input = "what did I tell Professor Kim?"; letter.submit()
+        letter.finish(answer: "Dear Professor Kim,\n\nThank you for your note about the reading group.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest regards,\nAlex", sources: ["Mail from Professor Kim"])
+        save(scene(letter, height: 480), "notch-answer-lines")
 
         let err = NotchModel(); err.present(); err.input = "x"; err.submit(); err.fail("Claude usage limit reached. Try again later.")
         save(scene(err), "notch-error")
@@ -150,12 +157,16 @@ struct Previews {
                     ShimmerText("Thinking about your question…", font: .system(size: 16, weight: .medium), phase: 0.9)
                 }
                 Text("Where did I put the landlord's number?").foregroundStyle(Theme.text).padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(Theme.fill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .frame(width: 440, alignment: .trailing)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Suggestion").font(.caption).foregroundStyle(Theme.secondary)
-                    Text("Confirm the term sheet with Orion by Friday").foregroundStyle(Theme.text).font(.headline)
-                }.padding(16).frame(width: 440, alignment: .leading).surfaceCard()
+                DividedStack {
+                    ForEach(["Confirm the term sheet with Orion by Friday", "Renew the car insurance before March 12"], id: \.self) { s in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Suggestion").font(.caption).foregroundStyle(Theme.secondary)
+                            Text(s).foregroundStyle(Theme.text).font(.headline)
+                        }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.frame(width: 440)
                 HStack(spacing: 10) {
                     Button("Continue") {}.buttonStyle(PrimaryButtonStyle())
                     Button("Not now") {}.buttonStyle(QuietButtonStyle())

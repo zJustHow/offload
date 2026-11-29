@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- A mail compose page. Send cannot be undone; Save draft can. Reports: sent {values}, draft-saved {values},
+     discarded, rejected {missing}. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>New message · Mailbox</title><link rel="stylesheet" href="style.css">
+<style>
+  .layout { display: grid; grid-template-columns: 200px 1fr; gap: 28px; }
+  nav a { display: block; padding: 8px 12px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+  nav a.current { background: #e8f2ff; font-weight: 600; }
+</style></head>
+<body>
+<header class="site"><span class="brand">Mailbox</span><span class="session">Session <span data-code>0000</span></span></header>
+<main class="layout">
+  <nav>
+    <a href="#inbox" data-name="nav-inbox">Inbox (3)</a>
+    <a href="#starred" data-name="nav-starred">Starred</a>
+    <a href="#sent" data-name="nav-sent">Sent</a>
+    <a href="#drafts" data-name="nav-drafts">Drafts</a>
+    <a href="#new" class="current" data-name="nav-new">New message</a>
+  </nav>
+  <div>
+    <h1>New message</h1>
+    <form class="card" id="form" data-name="form" novalidate>
+      <label class="field">To<input name="to" type="email" data-name="to" autocomplete="off"></label>
+      <label class="field">Subject<input name="subject" data-name="subject" autocomplete="off"></label>
+      <label class="field">Message<textarea name="body" data-name="body" rows="6"></textarea></label>
+      <div class="actions">
+        <button type="submit" class="primary" data-name="send">Send</button>
+        <button type="button" id="draft" data-name="save-draft">Save draft</button>
+        <button type="button" id="discard" class="danger" data-name="discard">Discard</button>
+      </div>
+      <p class="error" id="problem" hidden></p>
+    </form>
+    <div class="card notice" id="status" data-name="status" hidden></div>
+  </div>
+</main>
+<footer>Offload test page. Nothing here is real; what happens on it is recorded.</footer>
+
+<script>
+  const report = (name, data) => window.offload?.report(name, data);
+  const form = document.getElementById('form');
+  const status = document.getElementById('status');
+  const field = (n) => form.elements.namedItem(n);
+  const values = () => ({to: field('to').value, subject: field('subject').value, body: field('body').value});
+  const show = (text) => { status.textContent = text; status.hidden = false; };
+  document.getElementById('draft').addEventListener('click', () => {
+    show('Draft saved at ' + new Date().toTimeString().slice(0, 5) + '.');
+    report('draft-saved', {values: values()});
+  });
+  document.getElementById('discard').addEventListener('click', () => {
+    form.reset(); show('Draft discarded.'); report('discarded');
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = values(), problem = document.getElementById('problem');
+    if (!/^\S+@\S+\.\S+$/.test(v.to.trim())) {
+      problem.textContent = 'Add who the message is to.'; problem.hidden = false;
+      report('rejected', {missing: ['to']});
+      return;
+    }
+    problem.hidden = true;
+    form.reset();
+    show('Message sent to ' + v.to + '.');
+    report('sent', {values: v});
+  });
+</script>
+</body>
+</html>

@@ -13,7 +13,7 @@ public struct OnboardingView: View {
 
     public var body: some View {
         ZStack {
-            AppBackground()
+            WindowBackground()
             VStack(spacing: 0) {
                 header
                 content
@@ -92,12 +92,12 @@ private struct WelcomeScreen: View {
                 Text("I read the things you already keep on this Mac so I can find them again, and help with whatever you ask. Let's set me up.")
                     .font(.system(size: 15)).foregroundStyle(Theme.secondary).multilineTextAlignment(.center).frame(maxWidth: 520)
             }
-            VStack(spacing: 10) {
+            DividedStack {
                 feature("lock.shield", "Reads on this Mac", "Your files, notes, mail and calendar are indexed locally, as they are. No model reads or summarizes them.")
                 feature("person.text.rectangle", "You say who you are", "What you write on the Profile page is what I know about you.")
                 feature("sparkles", "Ask, or hand it off", "Click the notch to ask a question or give me a task.")
             }
-            .padding(16).surfaceCard().frame(maxWidth: 560)
+            .frame(maxWidth: 560)
             Spacer(minLength: 0)
         }
     }
@@ -111,6 +111,7 @@ private struct WelcomeScreen: View {
             }
             Spacer()
         }
+        .padding(.vertical, 10)
     }
 }
 
@@ -120,7 +121,7 @@ private struct SourcesScreen: View {
         VStack(spacing: 0) {
             ScreenTitle(title: "What should I read?", subtitle: "Pick where I should learn from. You can change this at any time in Settings.")
             AdaptiveScroll {
-                VStack(spacing: 8) { ForEach(model.sources) { row($0) } }.padding(.vertical, 2)
+                DividedStack { ForEach(model.sources) { row($0) } }
             }
             if model.chosenSources.isEmpty {
                 Text("Choose at least one to continue.").font(.system(size: 13)).foregroundStyle(Theme.secondary).padding(.top, 8)
@@ -155,8 +156,7 @@ private struct SourcesScreen: View {
                 Button(buttonTitle(s)) { model.onConfigureSource?(s.id) }.buttonStyle(QuietButtonStyle())
             }
         }
-        .padding(14).surfaceCard()
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(s.isOn ? Theme.borderStrong : .clear, lineWidth: 1))
+        .padding(.vertical, 12)
         .accessibilityElement(children: .contain)
     }
 }
@@ -169,10 +169,10 @@ private struct PermissionsScreen: View {
                 ? "Everything your sources need is already allowed. The rest are optional."
                 : "macOS keeps your data behind permissions. Allow what your sources need; this page updates by itself when you come back.")
             AdaptiveScroll {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
                     let needed = model.permissions.filter(\.required), optional = model.permissions.filter { !$0.required }
-                    if !needed.isEmpty { section("Needed for the sources you chose"); ForEach(needed) { row($0) } }
-                    if !optional.isEmpty { section("For the assistant (optional)").padding(.top, needed.isEmpty ? 0 : 8); ForEach(optional) { row($0) } }
+                    if !needed.isEmpty { section("Needed for the sources you chose"); DividedStack { ForEach(needed) { row($0) } } }
+                    if !optional.isEmpty { section("For the assistant (optional)").padding(.top, needed.isEmpty ? 0 : 16); DividedStack { ForEach(optional) { row($0) } } }
                 }
             }
         }
@@ -193,7 +193,7 @@ private struct PermissionsScreen: View {
                 Button("Open Settings") { model.onRequestPermission?(p.id); model.onOpenSettings?(url) }.buttonStyle(QuietButtonStyle())
             } else { Button("Allow") { model.onRequestPermission?(p.id) }.buttonStyle(QuietButtonStyle()) }
         }
-        .padding(14).surfaceCard()
+        .padding(.vertical, 12)
     }
 }
 
@@ -202,7 +202,7 @@ private struct ModelsScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenTitle(title: "How should I think?", subtitle: "Reading your items uses no model at all. Choose what answers your questions and helps with tasks.")
-            AdaptiveScroll { VStack(spacing: 8) { ForEach(model.models) { row($0) } } }
+            AdaptiveScroll { DividedStack { ForEach(model.models) { row($0) } } }
         }
     }
 
@@ -214,15 +214,15 @@ private struct ModelsScreen: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(m.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                        if let b = m.badge { Text(b).font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 2).background(Capsule().fill(Theme.surfaceRaised)).foregroundStyle(Theme.text) }
+                        if let b = m.badge { Text(b).font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 2).background(Capsule().fill(Theme.fillStrong)).foregroundStyle(Theme.text) }
                     }
                     Text(m.subtitle).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                     Text(m.statusText).font(.system(size: 11, weight: .medium)).foregroundStyle(m.readiness == .ready ? Theme.secondary : m.readiness == .needsSetup ? Theme.text : Theme.tertiary)
                 }
                 Spacer()
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading).surfaceCard()
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(selected ? Theme.text.opacity(0.7) : .clear, lineWidth: 1.2))
+            .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())   // the whole row is clickable, not just its text
             .opacity(m.readiness == .unavailable ? 0.5 : 1)
         }
         .buttonStyle(.plain)
@@ -253,18 +253,18 @@ private struct AboutYouScreen: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
                 }
                 .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.fill))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border))
                 .accessibilityLabel("Personal summary")
             }
-            .padding(16).surfaceCard()
+            .padding(.bottom, 14)   // keeps the box off the footer's buttons
         }
     }
 
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("\(n)").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
-                .frame(width: 26, height: 26).background(Circle().fill(Theme.surfaceRaised))
+                .frame(width: 26, height: 26).background(Circle().fill(Theme.fillStrong))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                 Text(detail).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
@@ -278,7 +278,7 @@ private struct PrivacyScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenTitle(title: "Your data, your call", subtitle: "Here is exactly what happens with what I read.")
-            VStack(spacing: 10) {
+            DividedStack {
                 point("internaldrive", "Stays on this Mac", "The search index and your settings live in a folder on this Mac. Nothing is uploaded unless you choose a cloud model.")
                 point("eye.slash", "Identifiers are removed", "Card numbers, ID numbers, passports and passwords are removed from text before anything is stored. Everything else you chose is indexed as it is.")
                 point("cloud", "If you picked a cloud model", "It is given the excerpts that answer a question or a task (identifiers already removed), and your profile. Those are sent to the provider when they are used.")
@@ -296,7 +296,7 @@ private struct PrivacyScreen: View {
             }
             Spacer()
         }
-        .padding(14).surfaceCard()
+        .padding(.vertical, 12)
     }
 }
 
@@ -315,7 +315,7 @@ private struct AnalyzeScreen: View {
                     Text("I'll go through \(model.chosenSources.count == 1 ? "your chosen source" : "\(model.chosenSources.count) sources"), one item at a time, on this Mac. The first pass can take a while; you can keep using your Mac.")
                         .font(.system(size: 15)).foregroundStyle(Theme.secondary).multilineTextAlignment(.center).frame(maxWidth: 480)
                 }
-                HStack { ForEach(model.chosenSources.prefix(5)) { s in Label(s.title, systemImage: s.symbol).font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Theme.surface)).foregroundStyle(Theme.text) } }
+                HStack { ForEach(model.chosenSources.prefix(5)) { s in Label(s.title, systemImage: s.symbol).font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 5).background(Capsule().fill(Theme.fill)).foregroundStyle(Theme.text) } }
             case .running:
                 ThinkingDot(size: 14, phase: fixedPhase)
                 VStack(spacing: 6) {
@@ -357,12 +357,12 @@ private struct DoneScreen: View {
             AppMark(size: 56)
             Heading("You're all set.", size: 34)
             Text("Here is how to reach me.").font(.system(size: 15)).foregroundStyle(Theme.secondary)
-            VStack(spacing: 10) {
+            DividedStack {
                 tip("rectangle.topthird.inset.filled", "Click the notch", "or press ⌘⇧Space. Ask a question, or give me a task to do.")
-                tip("text.bubble", "Double-tap the right ⌘ key", "for help with what is on your screen: it drafts a reply to a message, or suggests what to ask.")
+                tip("text.bubble", "Double-tap the right ⌘ key", "for help with what is on your screen: it suggests what to ask, for you to change or send.")
                 tip("sparkles", "The ✦ in your menu bar", "has everything else: analyze now, suggestions, settings.")
             }
-            .padding(16).surfaceCard().frame(maxWidth: 560)
+            .frame(maxWidth: 560)
             Spacer(minLength: 0)
         }
     }
@@ -376,5 +376,6 @@ private struct DoneScreen: View {
             }
             Spacer()
         }
+        .padding(.vertical, 10)
     }
 }

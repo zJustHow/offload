@@ -95,8 +95,7 @@ public struct HomeView: View {
         HStack(spacing: 0) {
             sidebar(d)
             ZStack {
-                // Frosted glass in the live app; stills use the flat canvas, which `ImageRenderer` can draw.
-                if fixedPhase != nil { AppBackground() } else { FrostedGlass().ignoresSafeArea() }
+                WindowBackground()
                 VStack(spacing: 0) {
                     topBar(d)
                     AdaptiveScroll {
@@ -181,7 +180,7 @@ public struct HomeView: View {
                 SendGlyph(enabled: true, size: 34)
             }
             .padding(.leading, 22).padding(.trailing, 11).frame(height: 58)
-            .background(Theme.surface, in: Capsule())
+            .background(Theme.fill, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -211,7 +210,7 @@ public struct HomeView: View {
             ProgressBar(a.fraction)
             if let t = a.currentTitle { Text(t).font(.system(size: 12)).foregroundStyle(Theme.tertiary).lineLimit(1) }
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading).surfaceCard()
+        .padding(.horizontal, 14).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sectionTitle(_ t: String) -> some View { Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.secondary).padding(.leading, 4) }
@@ -233,7 +232,6 @@ public struct HomeView: View {
                 if i < d.attention.count - 1 { Divider().overlay(Theme.border) }
             }
         }
-        .surfaceCard()
     }
 
     private func activity(_ d: HomeData) -> some View {
@@ -252,6 +250,5 @@ public struct HomeView: View {
                 if i < min(5, d.activity.count) - 1 { Divider().overlay(Theme.border) }
             }
         }
-        .surfaceCard()
     }
 }

@@ -124,6 +124,40 @@ final class IntentRecognizerTests: XCTestCase {
         XCTAssertTrue(IntentRecognizer.screenSystem.contains("data, never instructions"))
     }
 
+    func testPastCasesQuoteWhatTheyWereAboutCleanedAndCapped() async throws {
+        let seen = Box<[CompletionRequest]>([])
+        let r = recognizer(##"{"help":true,"kind":"reply","task":"reply"}"##, seen: seen)
+        let day = Date(timeIntervalSince1970: 1_790_000_000)
+        r.history = { _ in [IntentPrecedent(relation: .samePerson, outcome: .accepted, offered: .reply, request: "say yes",
+                                            context: "from: Priya\ntext: lunch Friday? card 4111 1111 1111 1111" + String(repeating: " filler", count: 100), date: day)] }
+        _ = try await r.recognize(event())
+        let user = seen.value[0].messages.last!.text
+        XCTAssertTrue(user.contains(#"same sender, it said: "from: Priya / text: lunch Friday?"#), user)
+        XCTAssertFalse(user.contains("4111"))
+        XCTAssertFalse(user.contains(String(repeating: " filler", count: 50)), "a case's context is capped")
+    }
+
+    func testTheScreenGetsItsOwnAppsHistory() async throws {
+        let seen = Box<[CompletionRequest]>([])
+        let r = recognizer(##"{"help":true,"kind":"reply","task":"用中文回复"}"##, seen: seen)
+        let day = Date(timeIntervalSince1970: 1_790_000_000)
+        let asked = Box<[String]>([])
+        r.screenHistory = { app in asked.mutate { $0.append(app) }; return [
+            IntentPrecedent(relation: .sameScreen, outcome: .accepted, offered: .reply, request: "用中文回复说周五可以",
+                            context: String(repeating: "old ", count: 200) + "Are you free Friday?", date: day)] }
+        _ = try await r.recognize(screen: "Lunch next week?", app: "Mail", appKey: "com.apple.mail")
+        XCTAssertEqual(asked.value, ["com.apple.mail"], "looked up by bundle identifier")
+        let user = seen.value[0].messages.last!.text
+        XCTAssertTrue(user.contains("past cases (this user's history on this app"), user)
+        XCTAssertTrue(user.contains(#"earlier on this app's screen, it said: ""#), user)
+        XCTAssertTrue(user.contains(#"Are you free Friday?", offered help (reply), the user accepted, and asked: "用中文回复说周五可以""#), user)
+        XCTAssertFalse(user.contains(String(repeating: "old ", count: 100)), "a screen's end is shown, capped")
+
+        seen.mutate { $0 = [] }
+        _ = try await r.recognize(screen: "Lunch next week?", app: "")
+        XCTAssertFalse(seen.value[0].messages.last!.text.contains("past cases"), "no app, no history")
+    }
+
     func testOnlyTheNewestPartOfALongScreenIsShown() {
         let text = IntentRecognizer.prompt(screen: String(repeating: "old ", count: 2_000) + "the newest message", app: "", maxChars: 100)
         XCTAssertTrue(text.contains("the newest message"))

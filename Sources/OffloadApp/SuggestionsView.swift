@@ -9,7 +9,7 @@ struct SuggestionsView: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
+            WindowBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Heading("Prepared for you", size: 26).padding(.bottom, 4)
@@ -19,13 +19,15 @@ struct SuggestionsView: View {
                             Text("Each night I look for replies you owe, deadlines and renewals, and prepare something to review. Nothing is ever sent or changed on its own.")
                                 .foregroundStyle(Theme.secondary)
                             Button("Look now") { model.startCycle() }.buttonStyle(QuietButtonStyle()).disabled(model.cycleRunning)
-                        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).surfaceCard()
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-                        SuggestionCard(card: card, model: model)
-                            // Staggered entrance, one card after another.
-                            .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 14)
-                            .animation(IntelligenceStyle.entrance.delay(0.06 * Double(index)), value: appeared)
+                    DividedStack {
+                        ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
+                            SuggestionCard(card: card, model: model)
+                                // Staggered entrance, one card after another.
+                                .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 14)
+                                .animation(IntelligenceStyle.entrance.delay(0.06 * Double(index)), value: appeared)
+                        }
                     }
                 }.padding(.horizontal, 28).padding(.top, 48).padding(.bottom, 24).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
             }
@@ -63,7 +65,7 @@ struct SuggestionCard: View {
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if !card.sources.isEmpty { Text("Based on: " + card.sources.joined(separator: ", ")).font(.caption).foregroundStyle(Theme.tertiary) }
             HStack {
                 Button(editing ? "Stop editing" : "Edit") { editing.toggle() }.buttonStyle(QuietButtonStyle())
@@ -74,11 +76,11 @@ struct SuggestionCard: View {
                 Text("Nothing is sent or changed until you do it yourself.").font(.caption2).foregroundStyle(Theme.tertiary)
             }
         }
-        .padding(16).surfaceCard()
+        .padding(.vertical, 16)
     }
 
     /// Confidence as brightness: white pill for high, gray for medium, outline only for low.
     private var confidenceFill: Color {
-        switch card.confidence { case .high: return Color.white.opacity(0.95); case .medium: return Theme.surfaceRaised; case .low: return .clear }
+        switch card.confidence { case .high: return Color.white.opacity(0.95); case .medium: return Theme.fillStrong; case .low: return .clear }
     }
 }

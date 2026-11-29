@@ -13,7 +13,7 @@ struct ChatPickerView: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
+            WindowBackground()
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     Heading("Choose chats", size: 24)
@@ -58,7 +58,6 @@ struct ChatPickerView: View {
                         if i < shown.count - 1 { Divider().overlay(Theme.border) }
                     }
                 }
-                .surfaceCard()
             }
         }
     }

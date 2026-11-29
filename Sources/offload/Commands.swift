@@ -65,14 +65,25 @@ enum Commands {
             out(String(decoding: try enc.encode(cfg), as: UTF8.self))
             return
         case "model":
-            guard a.positional.count >= 2, let provider = a.flags["provider"] else { fail("usage: config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> ...") }
+            let usage = "usage: config model <assistant|intent> --provider <apple|openai|ollama|lmstudio|anthropic|claude-cli|codex-cli> ... | config model intent --clear"
+            guard a.positional.count >= 2 else { fail(usage) }
             let role = a.positional[1]
-            guard role == "assistant" else { fail("the only model role is assistant: reading sources uses no model") }
+            guard role == "assistant" || role == "intent" else {
+                fail("model roles: assistant (answers and tasks) and intent (reads notifications and the screen); reading sources uses no model")
+            }
+            if role == "intent", a.has("clear") {
+                cfg.intent = nil
+                try paths.save(cfg)
+                out("Notifications and the screen are read by the assistant's model again. Saved.")
+                return
+            }
+            guard let provider = a.flags["provider"] else { fail(usage) }
             var profile: ModelProfile
             switch provider {
             case "apple": profile = .apple
             case "openai", "ollama", "lmstudio":
-                profile = ModelProfile(provider: .openaiCompatible, baseURL: a.flags["base-url"] ?? (provider == "ollama" ? "http://localhost:11434/v1" : provider == "lmstudio" ? "http://localhost:1234/v1" : "https://api.openai.com/v1"), model: a.flags["model"], vision: a.has("vision"))
+                profile = ModelProfile(provider: .openaiCompatible, baseURL: a.flags["base-url"] ?? (provider == "ollama" ? "http://localhost:11434/v1" : provider == "lmstudio" ? "http://localhost:1234/v1" : "https://api.openai.com/v1"), model: a.flags["model"], vision: a.has("vision"),
+                                       thinking: a.has("no-thinking") ? false : nil)
                 if profile.model == nil { fail("--model is required") }
             case "anthropic":
                 profile = ModelProfile(provider: .anthropic, model: a.flags["model"])
@@ -89,25 +100,54 @@ enum Commands {
                 try Keychain.set(key, account: account)
                 profile.keyAccount = account
             }
-            cfg.assistant = profile
+            if role == "intent" {
+                cfg.intent = profile
+                out("Notifications and the screen are now read by \(profile.model ?? provider); answers and tasks keep the assistant's model.")
+            } else { cfg.assistant = profile }
         case "embedding":
-            guard let kind = a.flags["kind"] else { fail("usage: config embedding --kind <apple-contextual|apple-sentence|hashing|openai> ...") }
-            switch kind {
-            case "apple-contextual": cfg.embedding = EmbeddingProfile(kind: .appleContextual)
-            case "apple-sentence": cfg.embedding = EmbeddingProfile(kind: .appleSentence)
-            case "hashing": cfg.embedding = EmbeddingProfile(kind: .hashing)
-            case "openai":
-                guard let model = a.flags["model"] else { fail("--model is required") }
-                var p = EmbeddingProfile(kind: .openaiCompatible, baseURL: a.flags["base-url"] ?? "http://localhost:11434/v1", model: model)
-                if a.has("key-stdin"), let key = readLine(strippingNewline: true), !key.isEmpty { try Keychain.set(key, account: "embedding"); p.keyAccount = "embedding" }
-                cfg.embedding = p
-            default: fail("unknown embedding kind '\(kind)'")
+            let usage = "usage: config embedding [--for episodes] --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin] | config embedding --for episodes --clear"
+            let forEpisodes: Bool
+            switch a.flags["for"] {
+            case nil: forEpisodes = false
+            case "episodes": forEpisodes = true
+            default: fail(usage)
             }
-            out("Embedding changed. Existing vectors belong to the old embedder; run `offload reset --yes` and a new cycle to re-index.")
+            if forEpisodes, a.has("clear") {
+                cfg.episodeEmbedding = nil
+                try paths.save(cfg)
+                out("Earlier cases use the index's embedding again. Saved.")
+                return
+            }
+            guard a.flags["kind"] != nil else { fail(usage) }
+            var p = embeddingProfile(a)
+            if p.kind == .openaiCompatible, a.has("key-stdin"), let key = readLine(strippingNewline: true), !key.isEmpty {
+                let account = forEpisodes ? "episode-embedding" : "embedding"
+                try Keychain.set(key, account: account); p.keyAccount = account
+            }
+            if forEpisodes {
+                cfg.episodeEmbedding = p
+                out("Earlier notification and screen cases will be embedded with it as the next prediction runs; the index is unchanged.")
+            } else {
+                cfg.embedding = p
+                out("Embedding changed. Existing vectors belong to the old embedder; run `offload reset --yes` and a new cycle to re-index.")
+            }
         default: fail("unknown config command")
         }
         try paths.save(cfg)
         out("Saved.")
+    }
+
+    /// The embedding profile `--kind`, `--model` and `--base-url` describe (an OpenAI-compatible one defaults to Ollama).
+    static func embeddingProfile(_ a: Args) -> EmbeddingProfile {
+        switch a.flags["kind"] {
+        case "apple-contextual": return EmbeddingProfile(kind: .appleContextual)
+        case "apple-sentence": return EmbeddingProfile(kind: .appleSentence)
+        case "hashing": return EmbeddingProfile(kind: .hashing)
+        case "openai":
+            guard let model = a.flags["model"] else { fail("--model is required") }
+            return EmbeddingProfile(kind: .openaiCompatible, baseURL: a.flags["base-url"] ?? "http://localhost:11434/v1", model: model)
+        default: fail("unknown embedding kind '\(a.flags["kind"] ?? "")' (apple-contextual, apple-sentence, hashing, openai)")
+        }
     }
 
     static func sources(_ a: Args) async throws {

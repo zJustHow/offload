@@ -27,7 +27,7 @@ struct SettingsView: View {
             .frame(width: 210).frame(maxHeight: .infinity, alignment: .top)
             .background(Theme.sidebar)
             ZStack(alignment: .top) {
-                AppBackground()
+                WindowBackground()
                 VStack(alignment: .leading, spacing: 0) {
                     Heading(Self.tabs.first { $0.tab == model.settingsTab }?.title ?? "", size: 22)
                         .padding(.horizontal, 28).padding(.top, 40).padding(.bottom, 4)
@@ -36,13 +36,15 @@ struct SettingsView: View {
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(Theme.canvas)
-        // Re-skins native form controls: white accent, pill switches, outlined buttons, no gray backdrop.
+        // Forms are rows separated by hairlines on the glass (no panels), and native controls are re-skinned: white
+        // accent, pill switches, outlined buttons, plain fields.
         .environment(\.colorScheme, .dark)
         .tint(Theme.text)
+        .formStyle(GlassFormStyle())
+        .labeledContentStyle(GlassLabeledContentStyle())
+        .textFieldStyle(.plain)
         .toggleStyle(PillToggleStyle())
         .buttonStyle(QuietButtonStyle())
-        .scrollContentBackground(.hidden)
     }
 
     @ViewBuilder private var content: some View {
@@ -62,6 +64,20 @@ struct SettingsView: View {
 @MainActor
 private func config<T>(_ model: AppModel, _ keyPath: WritableKeyPath<OffloadConfig, T>) -> Binding<T> {
     Binding(get: { model.config[keyPath: keyPath] }, set: { v in model.update { $0[keyPath: keyPath] = v } })
+}
+
+/// A labeled text field row: the label on the left and the plain field right-aligned beside it. `GlassFormStyle` does
+/// not lay out a field's label itself, so every labeled field goes through here.
+private func field(_ title: String, _ text: Binding<String>, prompt: String? = nil, lines: ClosedRange<Int>? = nil, secure: Bool = false) -> some View {
+    LabeledContent(title) {
+        Group {
+            // An empty prompt rather than none: without one the field shows its title, repeating the label.
+            if secure { SecureField(title, text: text, prompt: Text(prompt ?? "")) }
+            else if let lines { TextField(title, text: text, prompt: Text(prompt ?? ""), axis: .vertical).lineLimit(lines) }
+            else { TextField(title, text: text, prompt: Text(prompt ?? "")) }
+        }
+        .labelsHidden().multilineTextAlignment(.trailing).foregroundStyle(Theme.text)
+    }
 }
 
 private func note(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true) }
@@ -88,7 +104,6 @@ private struct GeneralTab: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -117,6 +132,7 @@ private struct ProfileTab: View {
                 }
                 TextField("Summary", text: $draft.summary, prompt: Text("Paste what ChatGPT or Claude wrote about you"), axis: .vertical)
                     .labelsHidden().lineLimit(5...12)
+                    .padding(10).background(Theme.fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 if draft.summary.count > UserProfile.summaryLimit {
                     Text("Only the first \(UserProfile.summaryLimit) characters reach the assistant; this is \(draft.summary.count). Shorten it to what matters most.")
                         .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -125,17 +141,17 @@ private struct ProfileTab: View {
                 }
             }
             Section {
-                TextField("Name", text: $draft.name, prompt: Text("Your full name"))
-                TextField("Preferred name", text: $draft.preferredName, prompt: Text("What you like to be called"))
-                TextField("Email", text: $draft.email, prompt: Text("name@example.com"))
-                TextField("Phone", text: $draft.phone, prompt: Text("+1 555 123 4567"))
-                TextField("Address", text: $draft.address, prompt: Text("Street, city, postcode, country"), axis: .vertical).lineLimit(2...4)
+                field("Name", $draft.name, prompt: "Your full name")
+                field("Preferred name", $draft.preferredName, prompt: "What you like to be called")
+                field("Email", $draft.email, prompt: "name@example.com")
+                field("Phone", $draft.phone, prompt: "+1 555 123 4567")
+                field("Address", $draft.address, prompt: "Street, city, postcode, country", lines: 2...4)
             }
             .multilineTextAlignment(.trailing)
             Section {
-                TextField("Occupation", text: $draft.occupation, prompt: Text("e.g. PhD student at …"))
-                TextField("Languages", text: $draft.languages, prompt: Text("e.g. Chinese, English"))
-                TextField("Anything else", text: $draft.notes, prompt: Text("Things the assistant should always know about you"), axis: .vertical).lineLimit(3...6)
+                field("Occupation", $draft.occupation, prompt: "e.g. PhD student at …")
+                field("Languages", $draft.languages, prompt: "e.g. Chinese, English")
+                field("Anything else", $draft.notes, prompt: "Things the assistant should always know about you", lines: 3...6)
             }
             .multilineTextAlignment(.trailing)
             Section {
@@ -149,7 +165,6 @@ private struct ProfileTab: View {
                      : "The assistant is given this with every request, so it can address you by name, sign your replies and fill in forms. Your assistant's model is not on this Mac, so what you fill in here is sent to that provider each time you ask it something. Leave out anything you would not want sent.")
             }
         }
-        .formStyle(.grouped)
         .onAppear { if !loaded { draft = model.config.profile; loaded = true } }
         .onDisappear { save() }
     }
@@ -211,8 +226,8 @@ private struct SourcesTab: View {
             }
             Section("Google (Gmail and Calendar)") {
                 Text(googleStatus).font(.callout)
-                TextField("OAuth client ID", text: $googleClientID).multilineTextAlignment(.trailing)
-                SecureField("OAuth client secret", text: $googleSecret).multilineTextAlignment(.trailing)
+                field("OAuth client ID", $googleClientID)
+                field("OAuth client secret", $googleSecret, secure: true)
                 HStack {
                     Button(googleBusy ? "Waiting for the browser…" : "Sign in with Google") { signIn() }.disabled(googleBusy || googleClientID.isEmpty || googleSecret.isEmpty)
                     Button("Sign out") { signOut() }
@@ -222,7 +237,6 @@ private struct SourcesTab: View {
                 note("Google needs an OAuth client of your own: in Google Cloud Console create a project, enable the Gmail and Calendar APIs, and create a client of type “Desktop app”. Access is read-only, and the token stays in your Keychain.")
             }
         }
-        .formStyle(.grouped)
         .task { await refreshGoogle() }
     }
 
@@ -273,11 +287,12 @@ private struct NotificationAppRows: View {
             Toggle("Decide for me when it is sure (experimental)", isOn: Binding(get: { model.notificationLearned }, set: { model.setNotificationLearned($0) }))
             note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure and leaves the rest to the model; a few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
             Toggle("Use what I asked for before", isOn: Binding(get: { model.notificationHistory }, set: { model.setNotificationHistory($0) }))
-            note(model.assistantIsLocal
+            note((model.readerIsLocal
                  ? "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words. It then words the task the way you would. It all stays on this Mac."
-                 : "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words (with card numbers and the like removed). Your assistant's model is not on this Mac, so this is off unless you switch it on: those words would be sent to the provider with each notification.")
-            if !model.assistantIsLocal && !model.notificationLiveApps.isEmpty {
-                Text("Your assistant uses a model that is not on this Mac, so the text of notifications from the apps you switched on (with card numbers, passwords and the like removed) is sent to that provider to be read. Switch the assistant to the built-in model in Models to keep it here.")
+                 : "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words (with card numbers and the like removed). The model that reads notifications is not on this Mac, so this is off unless you switch it on: those words would be sent to the provider with each notification.")
+                 + " Either way, Offload itself suggests what you might ask from those cases, on this Mac; nothing is sent for that.")
+            if !model.readerIsLocal && !model.notificationLiveApps.isEmpty {
+                Text("The model that reads notifications is not on this Mac, so the text of notifications from the apps you switched on (with card numbers, passwords and the like removed) is sent to that provider to be read. Switch the assistant to the built-in model in Models, or give notifications a local model of their own (offload config model intent), to keep it here.")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -326,13 +341,15 @@ private struct ModelsTab: View {
                 note("Reading your sources uses no model: files, mail and messages are indexed on this Mac as they are.")
                 ForEach(model.runtime?.fallbackNotes ?? [], id: \.self) { Label($0, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary) }
             }
+            Section("Models on this Mac") {
+                LocalModelsSection(local: model.localModels, app: model)
+            }
             Section("API key") {
-                SecureField("Key for an API model (saved in your Keychain)", text: $apiKey).multilineTextAlignment(.trailing)
+                field("Key for an API model (saved in your Keychain)", $apiKey, secure: true)
                 Button("Save key for the API model above") { saveKey() }.disabled(apiKey.isEmpty)
                 note("Only needed for “Anthropic API key” and “OpenAI-compatible” models. Subscriptions use the tool's own login.")
             }
         }
-        .formStyle(.grouped)
     }
 
     private func saveKey() {
@@ -342,6 +359,100 @@ private struct ModelsTab: View {
             model.update { $0.assistant.keyAccount = account }
         }
         apiKey = ""
+    }
+}
+
+/// Small models on this Mac through Ollama: get Ollama, download the suggested models, choose which reads
+/// notifications and which finds earlier cases, and compare an embedder with the one in use before choosing it.
+private struct LocalModelsSection: View {
+    @ObservedObject var local: LocalModelsModel
+    @ObservedObject var app: AppModel
+
+    var body: some View {
+        Group {
+            switch local.server {
+            case .checking:
+                Text("Looking for Ollama…").font(.callout).foregroundStyle(.secondary)
+            case .notRunning:
+                note("Small models can run on this Mac through Ollama, a free app. One of its own for reading notifications and the screen answers faster than a hosted assistant and keeps them here; an embedding model finds earlier cases across Chinese and English.")
+                HStack {
+                    Button("Get Ollama") { NSWorkspace.shared.open(OllamaClient.downloadPage) }
+                    Button("Check again") { Task { await local.refresh() } }
+                }
+            case .running(let version):
+                Text("Ollama \(version) is running.").font(.callout).foregroundStyle(.secondary)
+                ForEach(RecommendedLocalModel.all) { suggestion in row(suggestion) }
+                Picker("Reads notifications and the screen", selection: Binding(get: { app.localIntentModel }, set: { app.setIntentModel($0) })) {
+                    Text("The assistant's model").tag(String?.none)
+                    ForEach(Self.options(local.chatModels, current: app.localIntentModel), id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                note("A model on this Mac here answers in a second or two and keeps notifications on this Mac. Answers and tasks keep the assistant's model.")
+                Picker("Finds earlier cases", selection: Binding(get: { app.localEpisodeEmbedder }, set: { app.setEpisodeEmbedder($0) })) {
+                    Text("The index's (built in)").tag(String?.none)
+                    ForEach(Self.options(local.embeddingModels, current: app.localEpisodeEmbedder), id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                comparison
+            }
+        }
+        .task { await local.refresh() }
+    }
+
+    /// A suggested model: what it is for, and its download state.
+    private func row(_ suggestion: RecommendedLocalModel) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(suggestion.title)
+                Text(suggestion.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if local.isInstalled(suggestion.id) {
+                Label("Downloaded", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+            } else if let d = local.downloads[suggestion.id] {
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let error = d.error {
+                        Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                        Button("Try again") { local.download(suggestion.id) }
+                    } else {
+                        if let f = d.fraction { ProgressView(value: f).frame(width: 150) } else { ProgressView().controlSize(.small) }
+                        HStack(spacing: 6) {
+                            Text(d.status).font(.caption).foregroundStyle(.secondary)
+                            Button("Cancel") { local.cancelDownload(suggestion.id) }.controlSize(.small)
+                        }
+                    }
+                }
+            } else {
+                Button("Download (\(suggestion.download))") { local.download(suggestion.id) }
+            }
+        }
+    }
+
+    /// Comparing a downloaded embedder with the one in use, and its result.
+    @ViewBuilder private var comparison: some View {
+        if let name = local.comparing {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Comparing \(name) with the one in use…").font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            if let c = local.comparison {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(c.candidate) against the one in use").font(.caption.weight(.semibold))
+                    ForEach(c.lines, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    if app.localEpisodeEmbedder != c.candidate { Button("Use \(c.candidate)") { app.setEpisodeEmbedder(c.candidate) } }
+                }
+            }
+            if let candidate = local.embeddingModels.first(where: { $0 != app.localEpisodeEmbedder }) {
+                Button(local.comparison?.candidate == candidate ? "Compare again" : "Compare \(candidate) with the one in use") {
+                    local.compare(candidate, runtime: app.runtime)
+                }
+            }
+        }
+    }
+
+    /// The models to offer, with the one set kept even if Ollama no longer lists it, so the picker shows it.
+    static func options(_ models: [String], current: String?) -> [String] {
+        guard let current, !models.contains(current) else { return models }
+        return models + [current]
     }
 }
 
@@ -371,7 +482,7 @@ private struct ModelPicker: View {
             switch profile.provider {
             case .claudeCLI, .codexCLI:
                 Text(status.isEmpty ? "Checking…" : status).font(.caption).foregroundStyle(status.hasPrefix("Logged in") ? Color.primary : Color.secondary)
-                TextField("Model (optional, e.g. sonnet)", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0.isEmpty ? nil : $0 })).multilineTextAlignment(.trailing)
+                field("Model (optional, e.g. sonnet)", Binding(get: { profile.model ?? "" }, set: { profile.model = $0.isEmpty ? nil : $0 }))
                 if offersLookups, profile.provider == .claudeCLI {
                     Toggle("Let Claude look things up itself", isOn: Binding(get: { profile.memoryTools == true }, set: { profile.memoryTools = $0 ? true : nil }))
                     Text("When you ask a question, Claude may search what Offload indexed and read your profile through Offload's read-only helper, instead of only seeing the excerpts Offload picked. It has no other tools, and what it reads is cleaned of card numbers and passwords first.")
@@ -386,10 +497,10 @@ private struct ModelPicker: View {
                     }
                 }
             case .openaiCompatible:
-                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 })).multilineTextAlignment(.trailing)
-                TextField("Base URL", text: Binding(get: { profile.baseURL ?? "" }, set: { profile.baseURL = $0 })).multilineTextAlignment(.trailing)
+                field("Model name", Binding(get: { profile.model ?? "" }, set: { profile.model = $0 }))
+                field("Base URL", Binding(get: { profile.baseURL ?? "" }, set: { profile.baseURL = $0 }))
             case .anthropic:
-                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 })).multilineTextAlignment(.trailing)
+                field("Model name", Binding(get: { profile.model ?? "" }, set: { profile.model = $0 }))
             case .apple: EmptyView()
             }
         }
@@ -424,7 +535,6 @@ private struct PrivacyTab: View {
                 note("Notifications: a few fixed rules read the text on this Mac. For the apps you switch on, a model then reads it to see whether to offer help (Models says where that model runs). The text is dropped afterwards; only who it came from, as a code only this Mac can read, and what you then did about it are kept. A small model on this Mac learns from those answers (codes for words, senders and apps); it never sees what was said.")
             }
         }
-        .formStyle(.grouped)
     }
 
     private func row(_ title: String, _ url: URL?) -> some View {
@@ -447,7 +557,9 @@ private struct ScheduleTab: View {
     var body: some View {
         Form {
             Section {
-                Stepper("Run every night at \(String(format: "%02d:00", model.config.scheduleHour))", value: config(model, \.scheduleHour), in: 0...23)
+                LabeledContent("Run every night at \(String(format: "%02d:00", model.config.scheduleHour))") {
+                    Stepper("Hour", value: config(model, \.scheduleHour), in: 0...23).labelsHidden()
+                }
                 HStack {
                     Button(installed ? "Update schedule" : "Turn on nightly run") { install() }
                     if installed { Button("Turn off") { remove() } }
@@ -463,7 +575,6 @@ private struct ScheduleTab: View {
                 Text(LaunchAgent.wakeCommand(hour: model.config.scheduleHour)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }
-        .formStyle(.grouped)
     }
 
     private func install() {
@@ -515,7 +626,6 @@ private struct AdvancedTab: View {
                 note("Logs hold events and error messages, never the contents of your files or messages.")
             }
         }
-        .formStyle(.grouped)
         .task { await load() }
         .alert("That didn't work", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }

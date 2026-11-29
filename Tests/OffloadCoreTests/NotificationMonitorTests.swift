@@ -183,10 +183,11 @@ final class NotificationMonitorTests: XCTestCase {
     }
 
     /// A monitor polling every 30 ms. Without a model the rules' verdict stands and all they let through is offered.
-    private func monitor(_ store: KnowledgeStore, offered: Offered, model: LanguageModel? = nil) -> NotificationMonitor {
+    private func monitor(_ store: KnowledgeStore, offered: Offered, model: LanguageModel? = nil,
+                         predict: (@Sendable (NotificationEvent) async -> IntentRetriever.Prediction?)? = nil) -> NotificationMonitor {
         NotificationMonitor(
             watcher: watcher(store, owner: "app:1"), interval: 0.03, recognizer: model.map { IntentRecognizer(model: $0) },
-            onIntervene: { h, intent in offered.add("\(h.notification.event.app)|\(h.notification.event.title)", intent) })
+            onIntervene: { h, intent in offered.add("\(h.notification.event.app)|\(h.notification.event.title)", intent) }, predict: predict)
     }
 
     private func answering(_ json: String, calls: Box<Int> = Box(0)) -> LanguageModel {
@@ -507,5 +508,72 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertEqual(calls.value, 1)
         let recent = try XCTUnwrap(try store.episodes(origin: "notification").first { $0.createdAt.timeIntervalSinceNow > -60 })
         XCTAssertNil(recent.score)
+    }
+
+    // MARK: Earlier cases before the model
+
+    /// A prediction from earlier cases, as `IntentRetriever` gives it: one generic candidate.
+    private static func earlier(_ task: String, confident: Bool) -> IntentRetriever.Prediction {
+        let c = IntentRetriever.Candidate(task: task, kind: .reply, share: 0.8, support: 3, similarity: 0.9, isGeneric: true, episodeIDs: ["notification:old"])
+        return IntentRetriever.Prediction(candidates: [c], neighbors: [], declineShare: 0, confident: confident, fallback: c)
+    }
+
+    func testAConfidentPredictionFromEarlierCasesIsOfferedWithoutAskingTheModel() async throws {
+        let store = try T.store()
+        try store.setNotificationLive([chat])
+        let offered = Offered(), calls = Box(0)
+        let m = monitor(store, offered: offered, model: answering(yes, calls: calls), predict: { _ in Self.earlier("send them the deck", confident: true) })
+        m.start()
+        defer { m.stop() }
+        _ = await eventually { m.status.lastPoll != nil }
+        try add("Priya Shah", "Can you send the deck?")
+        let shown = await eventually { !offered.value.isEmpty }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(offered.intent.first??.task, "send them the deck")
+        XCTAssertEqual(calls.value, 0, "the model is not asked")
+        let e = try XCTUnwrap(store.episodes(origin: "notification").first)
+        XCTAssertEqual(e.proposed, "offer: reply")
+        XCTAssertEqual(e.predictedTask, "send them the deck")
+        XCTAssertEqual(try store.predictor(id: e.id), .retrieval, "so whether it was kept counts for earlier cases, not the model")
+    }
+
+    func testOtherwiseTheModelAnswersAndACloseEarlierRequestStandsInWhenItFails() async throws {
+        struct Down: Error {}
+        let withTask = ##"{"help":true,"kind":"reply","summary":"","task":"tell Priya the deck is coming"}"##
+        for (model, expected, predictor) in [(answering(withTask), "tell Priya the deck is coming", TaskPredictor.model),
+                                             (MockModel(contextChars: 40_000) { _ in throw Down() }, "send them the deck", .retrieval),
+                                             (answering(yes), "send them the deck", .retrieval)] {
+            let store = try T.store()
+            try store.setNotificationLive([chat])
+            let offered = Offered()
+            let m = monitor(store, offered: offered, model: model, predict: { _ in Self.earlier("send them the deck", confident: false) })
+            m.start()
+            _ = await eventually { m.status.lastPoll != nil }
+            try add("Priya Shah", "Can you send the deck? \(UUID().uuidString)")
+            let shown = await eventually { !offered.value.isEmpty }
+            m.stop()
+            XCTAssertTrue(shown)
+            XCTAssertEqual(offered.intent.first??.task, expected)
+            XCTAssertEqual(try store.predictor(id: XCTUnwrap(store.episodes(origin: "notification").first).id), predictor)
+        }
+    }
+
+    func testAnOfferCarriesOtherRequestsFromEarlierCasesThatCanBeReusedAsTheyAre() async throws {
+        let store = try T.store()
+        try store.setNotificationLive([chat])
+        let offered = Offered()
+        let main = IntentRetriever.Candidate(task: "send them the deck", kind: .reply, share: 0.6, support: 3, similarity: 0.9, isGeneric: true, episodeIDs: ["a"])
+        let other = IntentRetriever.Candidate(task: "say thanks", kind: .reply, share: 0.2, support: 1, similarity: 0.7, isGeneric: true, episodeIDs: ["b"])
+        let tied = IntentRetriever.Candidate(task: "reply that Friday works", kind: .reply, share: 0.2, support: 1, similarity: 0.7, isGeneric: false, episodeIDs: ["c"])
+        let prediction = IntentRetriever.Prediction(candidates: [main, other, tied], neighbors: [], declineShare: 0, confident: true, fallback: main)
+        let m = monitor(store, offered: offered, model: answering(yes), predict: { _ in prediction })
+        m.start()
+        defer { m.stop() }
+        _ = await eventually { m.status.lastPoll != nil }
+        try add("Priya Shah", "Can you send the deck?")
+        let shown = await eventually { !offered.value.isEmpty }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(offered.intent.first??.task, "send them the deck")
+        XCTAssertEqual(offered.intent.first??.alternatives, ["say thanks"], "not the task itself, nor one tied to its own case")
     }
 }

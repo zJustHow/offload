@@ -30,12 +30,19 @@ public final class Runtime: @unchecked Sendable {
     public let config: OffloadConfig
     public let store: KnowledgeStore
     public let embedder: Embedder
+    /// Embeds what earlier notification and screen cases said (`IntentRetriever`): `config.episodeEmbedding`, or `embedder`.
+    public let episodeEmbedder: Embedder
+    /// The configured intent model (redacting when hosted), or nil to read notifications with the assistant's.
+    public let intentModel: LanguageModel?
     /// The configured model (redacting when hosted), used by the assistant's own runs.
     public let baseAssistantModel: LanguageModel
     /// The model for all other requests: `baseAssistantModel` with the assistant's tools, read-only (`ToolingModel`).
     public var assistantModel: LanguageModel {
         ToolingModel(inner: baseAssistantModel) { [weak self] in await self?.makeRequestAgent() }
     }
+    /// The model that reads notifications and the screen (`IntentRecognizer`): the intent model, plain, if one is set;
+    /// otherwise `assistantModel`, tools and all.
+    public var recognizerModel: LanguageModel { intentModel ?? assistantModel }
     /// Supplies the computer controller request tools may use to inspect the screen, or nil if not permitted.
     /// Set by the app once permissions are known; nil in the CLI.
     public var requestComputer: (@Sendable () -> ComputerController?)? {
@@ -89,6 +96,20 @@ public final class Runtime: @unchecked Sendable {
             notes.append("Embedding model unavailable; using the built-in one")
             self.embedder = AppleContextualEmbedder()
         }
+        // Unlike the assistant's, an intent model or episode embedder that cannot be built falls back to the
+        // assistant's model and the index's embedder, which are what they replace.
+        if let p = cfg.intent {
+            do { self.intentModel = try Self.makeModel(p) } catch {
+                notes.append("Intent model unavailable (\(error)); the assistant's model reads notifications")
+                self.intentModel = nil
+            }
+        } else { self.intentModel = nil }
+        if let p = cfg.episodeEmbedding {
+            if let e = try? Self.makeEmbedder(p) { self.episodeEmbedder = e } else {
+                notes.append("Embedding model for earlier cases unavailable; using the index's")
+                self.episodeEmbedder = self.embedder
+            }
+        } else { self.episodeEmbedder = self.embedder }
         self.fallbackNotes = notes
         self.indexer = Indexer(store: store, embedder: embedder)
         self.history = CycleHistory(url: paths.support.appendingPathComponent("history.jsonl"))
@@ -109,7 +130,8 @@ public final class Runtime: @unchecked Sendable {
         case .apple: return AppleOnDeviceModel()
         case .openaiCompatible:
             guard let base = p.baseURL.flatMap(URL.init(string:)), let model = p.model else { throw LLMError.unavailable("model profile needs baseURL and model") }
-            return OpenAICompatibleModel(baseURL: base, model: model, apiKey: p.keyAccount.flatMap { Keychain.get(account: $0) }, vision: p.vision ?? false, nativeTools: p.nativeTools ?? false)
+            return OpenAICompatibleModel(baseURL: base, model: model, apiKey: p.keyAccount.flatMap { Keychain.get(account: $0) }, vision: p.vision ?? false,
+                                         nativeTools: p.nativeTools ?? false, thinking: p.thinking)
         case .claudeCLI: return try ClaudeCLIModel(model: p.model, memoryServer: memoryServer, taskServer: taskServer, taskVision: p.vision == true)
         case .codexCLI: return try CodexCLIModel(model: p.model)
         case .anthropic:
@@ -220,6 +242,13 @@ public final class Runtime: @unchecked Sendable {
         tracker.update { $0.source = nil; $0.currentTitle = nil; $0.done = 0; $0.total = 0 }
         emit(.embedding, "Indexing")
         do { report.vectorsStored = try await indexer.embedPending() } catch { report.warnings.append("indexing failed: \(error)") }
+        // Re-learns how earlier cases are weighed when predicting a request, from the user's answers, on this Mac; the
+        // learned weights are used only if they beat the hand-set ones on the newest requests. Vectors left by other
+        // embedders (an earlier setting, `offload episodes compare`) go.
+        if !Task.isCancelled {
+            _ = try? store.pruneEpisodeVectors(keeping: episodeEmbedder.name)
+            do { try await IntentRanker.train(store: store, embedder: episodeEmbedder) } catch { report.warnings.append("learning from your answers failed: \(error)") }
+        }
 
         tracker.update { $0.done = 0; $0.total = 0 }
         if !skipProactive, !Task.isCancelled {

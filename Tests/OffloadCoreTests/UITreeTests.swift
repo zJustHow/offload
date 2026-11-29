@@ -80,6 +80,18 @@ final class UITreeTests: XCTestCase {
         XCTAssertTrue(tree.rendered.hasSuffix("(6 more not listed; take a screenshot to see the rest)"))
     }
 
+    /// WebKit gives a heading its level as its value and its words as child text (seen on the mock pages).
+    func testAWebHeadingIsNamedByItsWordsNotItsLevel() {
+        let tree = UITreeBuilder.build(app: "Safari", window: window([
+            g("AXWebArea", [
+                n("AXHeading", value: "2", [n("AXStaticText", value: "Before you start")]),
+                n("AXHeading", "Travel policy", value: "1"),
+                n("AXStaticText", value: "Requests are processed weekly."),
+            ]),
+        ]))
+        XCTAssertEqual(tree.elements.map(\.name), ["heading \"Before you start\"", "heading \"Travel policy\"", "text \"Requests are processed weekly.\""])
+    }
+
     func testAnAppThatDrawsItsOwnInterfaceAsksForAScreenshot() {
         let tree = UITreeBuilder.build(app: "Game", window: window([g("AXGroup", [n("AXStaticText", value: "Score 10")])]))
         XCTAssertFalse(tree.isUsable)

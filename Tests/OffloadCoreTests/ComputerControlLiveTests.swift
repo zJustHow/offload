@@ -11,69 +11,7 @@ import XCTest
 /// The Claude tests also need OFFLOAD_LIVE_CLI=1. OFFLOAD_LIVE_SCREEN_SHOTS=<dir> keeps the main test's screenshots.
 /// Safety: nothing is clicked or typed until the target is verified as the topmost full-display window (window list
 /// plus this run's code read back by OCR), and keys go only while it has keyboard focus; otherwise the test stops.
-final class ComputerControlLiveTests: XCTestCase {
-    var process: Process?
-    var logURL: URL!
-    var dir: URL!
-
-    override func setUpWithError() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_SCREEN"] == "1", "set OFFLOAD_LIVE_SCREEN=1 to drive the real screen")
-        try XCTSkipUnless(ComputerPermissions.screenRecording && ComputerPermissions.accessibility, "Screen Recording and Accessibility are both needed")
-        dir = FileManager.default.temporaryDirectory.appendingPathComponent("offload-screen-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        logURL = dir.appendingPathComponent("events.jsonl")
-    }
-
-    override func tearDown() {
-        process?.terminate()
-        if let dir { try? FileManager.default.removeItem(at: dir) }
-    }
-
-    // MARK: Target
-
-    func launchTarget(code: String, extra: [String] = []) throws -> [String: Any] {
-        let exe = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/offload-target")
-        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: exe.path), "run `swift build` first so .build/debug/offload-target exists")
-        let p = Process()
-        p.executableURL = exe
-        p.arguments = ["--log", logURL.path, "--code", code, "--timeout", "60"] + extra
-        try p.run()
-        process = p
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            if let ready = events().first(where: { $0["event"] as? String == "ready" }) { return ready }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        throw XCTSkip("the target window did not come up")
-    }
-
-    func events() -> [[String: Any]] {
-        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return [] }
-        return text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-    }
-
-    /// Whether the topmost on-screen window belongs to `pid` and covers the display.
-    func targetIsOnTop(pid: Int32) -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
-        // Listed front to back; skip the Window Server layers (menu bar, cursor) above ordinary windows.
-        guard let top = list.first(where: { ($0[kCGWindowOwnerName as String] as? String) != "Window Server" }) else { return false }
-        guard (top[kCGWindowOwnerPID as String] as? Int32) == pid, let b = top[kCGWindowBounds as String] as? [String: Any] else { return false }
-        let w = (b["Width"] as? Double) ?? 0, h = (b["Height"] as? Double) ?? 0
-        let screen = NSScreen.main!.frame
-        return w >= screen.width - 1 && h >= screen.height - 1
-    }
-
-    var hasKeyboardFocus: Bool { (events().last { $0["event"] as? String == "focus" }?["key"] as? Bool) == true }
-
-    func guardTarget(pid: Int32, keys: Bool = false, _ what: String) throws {
-        guard targetIsOnTop(pid: pid) else { throw StopTest("the target is not the topmost window before \(what); stopping so nothing lands elsewhere") }
-        if keys, !hasKeyboardFocus { throw StopTest("the target does not have keyboard focus before \(what); stopping so no key goes to another app") }
-    }
-    struct StopTest: Error, CustomStringConvertible { var description: String; init(_ d: String) { description = d } }
-
-    func clicks() -> [[String: Any]] { events().filter { $0["event"] as? String == "click" } }
-    func point(_ e: [String: Any]) -> (x: Double, y: Double) { let p = e["point"] as? [Double] ?? [-1, -1]; return (p[0], p[1]) }
-
+final class ComputerControlLiveTests: ScreenTargetTestCase {
     // MARK: Controller end to end
 
     func testTheRealControllerDrivesARealScreen() async throws {

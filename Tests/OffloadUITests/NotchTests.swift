@@ -119,7 +119,7 @@ final class NotchGeometryTests: XCTestCase {
         }
     }
 
-    /// Regression: a short draft with many line breaks ran under the buttons instead of growing the card.
+    /// Regression: a short answer with many line breaks ran under the buttons instead of growing the card.
     func testAnswerCardGrowsForLineBreaksUntilItsMaximum() {
         let notch = CGSize(width: 185, height: 32)
         let oneLine = "Dear Professor Kim, thank you for the note."
@@ -246,12 +246,10 @@ final class NotchModelTests: XCTestCase {
         XCTAssertEqual(m.answer, "")
     }
 
-    func testADraftedReplyIsOfferedForReview() {
+    func testARequestGoesToTheAppAsTyped() {
         let m = NotchModel()
         var submitted: [String] = []
-        var actions: [(NotchModel.DraftAction, String)] = []
         m.onSubmit = { submitted.append($0) }
-        m.onDraftAction = { actions.append(($0, $1)) }
 
         // Whitespace-only input is ignored; any other request goes to the app as typed.
         m.present(); m.input = "   "; m.submit()
@@ -261,25 +259,6 @@ final class NotchModelTests: XCTestCase {
         m.submit()
         XCTAssertEqual(m.phase, .thinking)
         XCTAssertEqual(submitted, ["reply that Friday works"])
-
-        m.finishDraft("Friday at 3pm works.", sources: ["Calendar.md"])
-        XCTAssertEqual(m.phase, .answer)
-        XCTAssertTrue(m.isDraft)
-        XCTAssertEqual(m.answer, "Friday at 3pm works.")
-        XCTAssertTrue(actions.isEmpty, "nothing leaves the notch until the user chooses")
-
-        m.copyDraft()
-        XCTAssertTrue(m.copied)
-        XCTAssertEqual(m.phase, .answer, "copying keeps the draft up, so it can still be inserted")
-        XCTAssertEqual(actions.map(\.1), ["Friday at 3pm works."])
-
-        m.insertDraft()
-        XCTAssertEqual(actions.count, 2)
-        XCTAssertEqual(actions[1].0, .insert)
-        XCTAssertEqual(actions[1].1, "Friday at 3pm works.")
-        XCTAssertEqual(m.phase, .hidden, "the surface closes so the field underneath gets the keyboard back")
-        XCTAssertFalse(m.isDraft)
-        XCTAssertFalse(m.copied)
     }
 
     func testLongSourceNamesAreCutInTheMiddleSoTheButtonsKeepTheirRoom() {
@@ -288,29 +267,6 @@ final class NotchModelTests: XCTestCase {
         XCTAssertEqual(long.count, 20)
         XCTAssertTrue(long.hasPrefix("Lease from") && long.hasSuffix("deposit") && long.contains("…"), long)
         XCTAssertEqual(NotchView.shortName("exactly-twenty-chars"), "exactly-twenty-chars")
-    }
-
-    func testOnlyADraftCanBeCopiedOrInserted() {
-        let m = NotchModel()
-        var actions = 0
-        m.onDraftAction = { _, _ in actions += 1 }
-        m.present(); m.input = "x"; m.submit()
-        m.finish(answer: "March 3")
-        XCTAssertFalse(m.isDraft)
-        m.copyDraft(); m.insertDraft()
-        XCTAssertEqual(actions, 0, "an answer is not a draft")
-        XCTAssertEqual(m.phase, .answer)
-
-        // An ordinary answer after a draft no longer offers Insert.
-        m.finishDraft("hello")
-        XCTAssertTrue(m.isDraft)
-        m.finish(answer: "later answer")
-        XCTAssertFalse(m.isDraft)
-        // Reopening clears the draft.
-        m.finishDraft("hello again")
-        m.present()
-        XCTAssertFalse(m.isDraft)
-        XCTAssertEqual(m.answer, "")
     }
 
     func testSecondSubmitWhileBusyIsIgnoredAndStepsAreCapped() {
@@ -604,7 +560,6 @@ final class NotchRenderTests: XCTestCase {
                 $0.setChecklist([.init("Find the lease", .done), .init("Write the reply", .active), .init("Show the draft", .pending)]) }),
             ("answer", model { $0.present(); $0.input = "q"; $0.submit(); $0.finish(answer: "March 3", sources: ["Flight.md"]) }),
             ("long answer", model { $0.present(); $0.input = "q"; $0.submit(); $0.finish(answer: String(repeating: "word ", count: 200), sources: ["Flight.md"]) }),
-            ("draft", model { $0.present(); $0.input = "x"; $0.submit(); $0.finishDraft("Friday works.", sources: ["Lease.md"]) }),
             ("error", model { $0.present(); $0.input = "q"; $0.submit(); $0.fail("Usage limit reached") }),
         ]
         for (name, m) in states {

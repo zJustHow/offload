@@ -1,0 +1,108 @@
+<!doctype html>
+<!-- A trip request form behind a "Before you start" dialog that must be dismissed first. Reports: dismissed,
+     rejected {missing}, submitted {values, confirmation}, saved {values}. The page is taller than the screen. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Request a trip · Northwind Travel</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header class="site"><span class="brand">Northwind Travel</span><span class="session">Session <span data-code>0000</span></span></header>
+<main id="main">
+  <h1>Request a trip</h1>
+  <p class="lede">Fill in the request. Your manager must have approved the trip before you submit it.</p>
+  <form class="card" id="form" data-name="form" novalidate>
+    <div class="row">
+      <label class="field">Full name<input name="name" data-name="name" autocomplete="off"></label>
+      <label class="field">Work email<input name="email" type="email" data-name="email" autocomplete="off"></label>
+    </div>
+    <fieldset>
+      <legend>Destination</legend>
+      <div class="choices">
+        <label class="choice" data-name="dest-berlin"><input type="radio" name="destination" value="Berlin">Berlin</label>
+        <label class="choice" data-name="dest-lisbon"><input type="radio" name="destination" value="Lisbon">Lisbon</label>
+        <label class="choice" data-name="dest-tokyo"><input type="radio" name="destination" value="Tokyo">Tokyo</label>
+        <label class="choice" data-name="dest-toronto"><input type="radio" name="destination" value="Toronto">Toronto</label>
+      </div>
+    </fieldset>
+    <label class="field">Purpose of the trip<textarea name="purpose" data-name="purpose" rows="3"></textarea></label>
+    <label class="check" data-name="approved"><input type="checkbox" name="approved">My manager has approved this trip</label>
+    <div class="actions">
+      <button type="submit" class="primary" data-name="submit">Submit request</button>
+      <button type="button" id="save" data-name="save">Save for later</button>
+      <span id="saved" class="muted" hidden>Saved.</span>
+    </div>
+    <p class="error" id="problem" data-name="problem" hidden></p>
+  </form>
+  <div class="card notice" id="done" data-name="done" hidden>
+    <h2>Request received</h2>
+    <p>Confirmation number <strong id="number" data-name="number"></strong>. We will email you when it has been booked.</p>
+  </div>
+  <section class="card">
+    <h2>Travel policy</h2>
+    <p>Book economy for flights under six hours. Business class needs a director's approval in writing.</p>
+    <p>Hotels must be within the city limit for the destination; the limit is updated every quarter.</p>
+    <p>Meals are reimbursed up to the daily allowance. Keep every receipt and upload it within thirty days.</p>
+    <p>Trips that start within seven days are booked as urgent and may cost more; plan ahead where you can.</p>
+    <p>Rail is preferred over flights for journeys under four hours door to door.</p>
+    <p>Personal days added to a work trip are allowed if they do not raise the fare.</p>
+    <p>Lost luggage, missed connections and illness abroad: call the 24-hour travel desk first.</p>
+    <p>Visa and vaccination requirements are the traveller's responsibility; check them before you submit.</p>
+    <p>Cancellations must be made in this tool so the fare can be refunded or reused.</p>
+    <p>Taxis are reimbursed from the airport or station to the hotel; ride sharing counts as a taxi.</p>
+    <p>Conference fees are booked separately, by the events team, once the trip has been approved.</p>
+    <p>Loyalty points earned on work trips are yours to keep, but must not decide which airline is booked.</p>
+    <p>Questions about this policy go to the travel desk, not to your manager.</p>
+    <p id="policy-end" data-name="policy-end">End of the travel policy.</p>
+  </section>
+</main>
+<footer>Offload test page. Nothing here is real; what happens on it is recorded.</footer>
+
+<div class="overlay" id="welcome" data-name="welcome">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+    <h2 id="welcome-title">Before you start</h2>
+    <p>Requests submitted after Friday noon are processed the following week.</p>
+    <button class="primary" id="dismiss" data-name="dismiss">Got it</button>
+  </div>
+</div>
+
+<script>
+  const report = (name, data) => window.offload?.report(name, data);
+  const form = document.getElementById('form');
+  const main = document.getElementById('main');
+  const field = (n) => form.elements.namedItem(n);
+  const values = () => ({
+    name: field('name').value, email: field('email').value, destination: field('destination').value,
+    purpose: field('purpose').value, approved: field('approved').checked,
+  });
+  main.inert = true;      // like most modal dialogs, nothing behind it can be used until it is dismissed
+  document.getElementById('dismiss').addEventListener('click', () => {
+    document.getElementById('welcome').hidden = true;
+    main.inert = false;
+    report('dismissed');
+  });
+  document.getElementById('save').addEventListener('click', () => {
+    document.getElementById('saved').hidden = false;
+    report('saved', {values: values()});
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = values(), missing = [];
+    if (!v.name.trim()) missing.push('your full name');
+    if (!/^\S+@\S+\.\S+$/.test(v.email.trim())) missing.push('a work email');
+    if (!v.destination) missing.push('a destination');
+    if (!v.purpose.trim()) missing.push('the purpose');
+    if (!v.approved) missing.push("your manager's approval");
+    const problem = document.getElementById('problem');
+    if (missing.length) {
+      problem.textContent = 'Please add ' + missing.join(', ') + '.';
+      problem.hidden = false;
+      report('rejected', {missing});
+      return;
+    }
+    const confirmation = 'TR-' + Math.floor(100000 + Math.random() * 900000);
+    document.getElementById('number').textContent = confirmation;
+    form.hidden = true;
+    document.getElementById('done').hidden = false;
+    report('submitted', {values: v, confirmation});
+  });
+</script>
+</body>
+</html>

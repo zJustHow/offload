@@ -6,7 +6,6 @@ import SwiftUI
 @MainActor
 public final class NotchModel: ObservableObject {
     public enum Phase: Equatable, Sendable, CaseIterable { case hidden, input, thinking, working, confirm, question, answer, error, prompt }
-    public enum DraftAction: Sendable { case copy, insert }
 
     /// A request for approval. `irreversible`: cannot be undone. `needsApproval`: a tool that always asks (a connected
     /// app, the web). `plan`: the assistant's plan, approved once before it acts.
@@ -35,9 +34,20 @@ public final class NotchModel: ObservableObject {
         public var task: String
         /// Merge key: prompts with the same group (e.g. one person's burst of messages) collapse into one.
         public var group: String
-        public init(id: String, title: String, detail: String, source: String, task: String, group: String) {
+        /// Other requests offered beside `task` once accepted.
+        public var suggestions: [Suggestion]
+        public init(id: String, title: String, detail: String, source: String, task: String, group: String, suggestions: [Suggestion] = []) {
             self.id = id; self.title = title; self.detail = detail; self.source = source; self.task = task; self.group = group
+            self.suggestions = suggestions
         }
+    }
+
+    /// A request offered under the input: `label` is what the chip says, `input` what choosing it puts in the field
+    /// (the label, or the label with context the app adds, such as the notification it is about).
+    public struct Suggestion: Equatable, Sendable {
+        public var label: String
+        public var input: String
+        public init(_ label: String, input: String? = nil) { self.label = label; self.input = input ?? label }
     }
     /// How a shown prompt ended. A prompt displaced before the user could answer has no outcome.
     public enum PromptOutcome: Sendable { case accepted, dismissed, expired }
@@ -66,16 +76,21 @@ public final class NotchModel: ObservableObject {
     }
 
     @Published public private(set) var phase: Phase = .hidden
-    @Published public var input = ""
+    /// The field's text. Editing it ends `refining`: the user's words are never replaced.
+    @Published public var input = "" {
+        didSet { if refining, input != earlyInput { refining = false; earlyInput = nil } }
+    }
+    /// Requests offered under the input during `input`; the one the field holds is not shown (`visibleSuggestions`).
+    @Published public private(set) var suggestions: [Suggestion] = []
+    /// The field holds an early suggestion that a slower, better one may still replace (`refine`), if left untouched.
+    @Published public private(set) var refining = false
+    private var earlyInput: String?
+    public nonisolated static let maxSuggestions = 3
     @Published public private(set) var status = ""
     /// The task's most recent steps (at most `maxSteps`), oldest first.
     @Published public private(set) var activity: [Step] = []
     public var steps: [String] { activity.map(\.title) }
     @Published public private(set) var answer = ""
-    /// True when `answer` is a drafted reply, offered with Copy and Insert.
-    @Published public private(set) var isDraft = false
-    /// True once the draft has been copied, so the button can confirm it.
-    @Published public private(set) var copied = false
     @Published public private(set) var sources: [String] = []
     @Published public private(set) var confirmation: String?
     @Published public private(set) var approval: Approval?
@@ -90,8 +105,6 @@ public final class NotchModel: ObservableObject {
 
     /// Called with the submitted text; the app runs the request.
     public var onSubmit: ((String) -> Void)?
-    /// Called with the draft's text when the user copies or inserts it.
-    public var onDraftAction: ((DraftAction, String) -> Void)?
     public var onStop: (() -> Void)?
     public var onDismiss: (() -> Void)?
     /// Called when a shown prompt ends, with its outcome.
@@ -130,6 +143,7 @@ public final class NotchModel: ObservableObject {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard phase == .input, !text.isEmpty else { return }
         input = ""
+        suggestions = []; refining = false; earlyInput = nil
         status = "Thinking…"
         activity = []; checklist = []
         set(.thinking)
@@ -148,12 +162,54 @@ public final class NotchModel: ObservableObject {
         return true
     }
 
-    /// Ends app-started work by opening the input prefilled with `text`. Ignored unless work is showing.
-    public func finishWork(input text: String = "") {
+    /// Ends app-started work by opening the input prefilled with `text`, with `suggestions` under it. With `refining`,
+    /// `text` is an early suggestion `refine` may replace. Ignored unless work is showing.
+    public func finishWork(input text: String = "", suggestions offered: [Suggestion] = [], refining: Bool = false) {
         guard isShowingWork else { return }
         resetOutput()
         input = text
+        suggestions = Self.distinct(offered)
+        self.refining = refining && !text.isEmpty
+        earlyInput = self.refining ? text : nil
         set(.input)
+    }
+
+    /// Replaces the early suggestion with `text` (and the suggestions with `offered`) if the field still holds it as it
+    /// was put there; otherwise leaves everything as the user has it. Ends refining either way. Returns whether it replaced.
+    @discardableResult
+    public func refine(input text: String, suggestions offered: [Suggestion]) -> Bool {
+        guard refining, phase == .input, let early = earlyInput, input == early else { endRefining(); return false }
+        endRefining()
+        input = text
+        suggestions = Self.distinct(offered)
+        return true
+    }
+
+    /// Ends refining without a change: the slower suggestion failed, agreed, or came too late.
+    public func endRefining() { refining = false; earlyInput = nil }
+
+    /// Sets the requests offered under the input (after `present` and prefilling it, as for an accepted prompt).
+    public func offerSuggestions(_ offered: [Suggestion]) {
+        guard phase == .input else { return }
+        suggestions = Self.distinct(offered)
+    }
+
+    /// Puts a suggestion's text in the field, in place of what it held.
+    public func useSuggestion(_ suggestion: Suggestion) {
+        guard phase == .input else { return }
+        input = suggestion.input
+    }
+
+    /// The suggestions to draw: those whose text is not already in the field, at most `maxSuggestions`.
+    public var visibleSuggestions: [Suggestion] {
+        guard phase == .input else { return [] }
+        return Array(suggestions.filter { $0.input != input }.prefix(Self.maxSuggestions))
+    }
+
+    /// Without empty labels or repeated inputs, in order; one more than `maxSuggestions` is kept, as the field holds one.
+    private static func distinct(_ offered: [Suggestion]) -> [Suggestion] {
+        var seen = Set<String>()
+        return Array(offered.filter { !$0.label.trimmingCharacters(in: .whitespaces).isEmpty && seen.insert($0.input).inserted }.prefix(maxSuggestions + 1))
     }
 
     public var isShowingWork: Bool { phase == .thinking || phase == .working }
@@ -294,33 +350,8 @@ public final class NotchModel: ObservableObject {
     }
 
     public func finish(answer: String, sources: [String] = []) {
-        show(answer, sources: sources, isDraft: false)
-    }
-
-    /// Shows a drafted reply with Copy and Insert. Nothing reaches a text field until the user chooses Insert.
-    public func finishDraft(_ text: String, sources: [String] = []) {
-        show(text, sources: sources, isDraft: true)
-    }
-
-    public func copyDraft() {
-        guard phase == .answer, isDraft else { return }
-        copied = true
-        onDraftAction?(.copy, answer)
-    }
-
-    /// Hands the draft to the app and dismisses the surface, so the field underneath regains the keyboard.
-    public func insertDraft() {
-        guard phase == .answer, isDraft else { return }
-        let text = answer
-        onDraftAction?(.insert, text)
-        dismiss()
-    }
-
-    private func show(_ text: String, sources: [String], isDraft: Bool) {
-        answer = text
+        self.answer = answer
         self.sources = sources
-        self.isDraft = isDraft
-        copied = false
         confirmation = nil; approval = nil; checklist = []
         if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: nil) }
         set(.answer)
@@ -412,7 +443,8 @@ public final class NotchModel: ObservableObject {
     }
 
     private func resetOutput() {
-        status = ""; activity = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""; isDraft = false; copied = false
+        status = ""; activity = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""
         checklist = []; question = ""; options = []; answerInput = ""
+        suggestions = []; refining = false; earlyInput = nil
     }
 }

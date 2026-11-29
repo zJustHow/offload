@@ -65,7 +65,7 @@ open build/Offload.app
   memory only.
 - **Help with the screen**: double-tap the right ⌘ key (Settings → General). The notch shows the steps while the
   assistant reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
-  send or dismiss. Nothing happens until you send it; a suggested reply is drafted and shown with Copy and Insert.
+  send or dismiss. Nothing happens until you send it; then it goes to the assistant like anything you type there.
 - **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules and a
   learned preference model whether a notification needs you, and offers help in the notch. Your answers are
   logged and train the preference model.
@@ -130,10 +130,30 @@ and redacted. The server runs locally as a child process of the client; there is
 
 ## Models
 
-There is one model role, `assistant`, used for answers, drafts, the agent, intent recognition and suggestions:
+The `assistant` model is used for answers, drafts, the agent, intent recognition and suggestions:
 
 ```bash
 offload config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--vision]
+```
+
+Reading notifications and the screen (intent recognition) can have a model of its own, typically a small local one,
+which answers faster than a hosted assistant and keeps notifications on this Mac. `--no-thinking` stops models that
+reason by default (Qwen3.5) from doing so on these short answers; `--clear` goes back to the assistant's model:
+
+```bash
+offload config model intent --provider ollama --model qwen3.5:4b --no-thinking
+```
+
+Settings → Models → "Models on this Mac" does the same without the command line: it finds Ollama (or links to its
+download), downloads the suggested models (Qwen3.5 4B, EmbeddingGemma) with progress, sets which model reads
+notifications and which finds earlier cases, and compares a downloaded embedder with the one in use first.
+
+Finding earlier cases like a new notification can have its own embedding model too, without re-indexing everything.
+Compare it with the one in use first, on your log or on a bundled English and Chinese one:
+
+```bash
+offload episodes compare --kind openai --model embeddinggemma --synthetic
+offload config embedding --for episodes --kind openai --model embeddinggemma
 ```
 
 | Provider | Notes |
@@ -194,7 +214,7 @@ Sources/OffloadUI              notch assistant, first-run guide, Home and shared
 Sources/OffloadApp             the menu bar app
 Sources/offload                the CLI
 Sources/OffloadPreviews        renders every UI state to PNG, and the app icon
-Sources/OffloadComputerTarget  a full-screen window that records real input, for testing computer control
+Sources/OffloadComputerTarget  a full-screen window or mock web page that records real input, for testing computer control
 Scripts/                       app bundle, DMG, and sandbox scripts
 docs/                          ARCHITECTURE.md (design, decisions, verification), MANUAL_TESTING.md
 ```
@@ -214,7 +234,7 @@ services or the screen run only when enabled:
 | `OFFLOAD_LIVE_ANTHROPIC=1`, `OFFLOAD_LIVE_OPENAI=1` | the real APIs with your own key (`LiveProviderTests`) |
 | `OFFLOAD_LIVE_WEB=1` | web fetch and search |
 | `OFFLOAD_LIVE_MCP=1` | Claude Code's MCP server |
-| `OFFLOAD_LIVE_SCREEN=1` | computer control against `offload-target` (needs Screen Recording and Accessibility) |
+| `OFFLOAD_LIVE_SCREEN=1` | computer control against `offload-target`, its drawn window and its mock web pages (needs Screen Recording and Accessibility; with `OFFLOAD_LIVE_CLI=1`, Claude operating them) |
 | `OFFLOAD_LIVE_AX=1` | reading the front app's accessibility tree |
 | `OFFLOAD_LIVE_NOTCH=<dir>` | the live notch panel, with screenshots saved to `<dir>` |
 

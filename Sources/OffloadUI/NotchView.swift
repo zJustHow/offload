@@ -28,7 +28,8 @@ public struct NotchView: View {
     static func surfaceSize(model: NotchModel, geometry: NotchGeometry) -> CGSize {
         NotchLayout.size(
             phase: model.phase, notch: geometry.rect.size, steps: model.trail.count, answer: model.answer,
-            checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count)
+            checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count,
+            suggestions: model.visibleSuggestions.count)
     }
 
     /// The clickable area in the panel (top-left origin): the surface, centered against the top edge, plus slack.
@@ -110,8 +111,33 @@ public struct NotchView: View {
     }
 
     /// A Spotlight-style field: text sits directly on the surface (a box would cut across the glass fade), with the
-    /// send arrow as a bare trailing glyph. There are no modes; the assistant decides from the text what to do.
+    /// send arrow as a bare trailing glyph. There are no modes; the assistant decides from the text what to do. Other
+    /// requests the app suggests sit under it as chips; a breathing dot says a better suggestion may still replace the
+    /// one in the field.
     private var inputRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            field
+            let chips = model.visibleSuggestions
+            if !chips.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(chips.enumerated()), id: \.offset) { _, suggestion in
+                        Button { model.useSuggestion(suggestion) } label: {
+                            Text(suggestion.label).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                                .padding(.horizontal, 11).frame(height: 26)
+                                .background(Theme.surface, in: Capsule())
+                                .foregroundStyle(.white.opacity(0.88))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Suggested request: \(suggestion.label)")
+                    }
+                }
+                .padding(.leading, 6)
+                .transition(contentTransition)
+            }
+        }
+    }
+
+    private var field: some View {
         let placeholder = Self.placeholder
         let canSend = !model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 12) {
@@ -123,6 +149,9 @@ public struct NotchView: View {
                 TextField("", text: $model.input, prompt: Text(placeholder).foregroundStyle(Theme.tertiary))
                     .textFieldStyle(.plain).font(.system(size: 18)).foregroundStyle(Theme.text).focused($focused)
                     .onSubmit { model.submit() }
+            }
+            if model.refining {
+                ThinkingDot(size: 7, phase: fixedPhase).accessibilityLabel("A better suggestion may still come")
             }
             Button { model.submit() } label: { Image(systemName: "arrow.up") }
                 .buttonStyle(NotchGlyphButton())
@@ -307,19 +336,13 @@ public struct NotchView: View {
                 text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 6) {
-                // Drafts show fewer sources to leave room for Copy and Insert.
-                ForEach(Array(model.sources.prefix(model.isDraft ? 2 : 3).enumerated()), id: \.offset) { _, s in
+                ForEach(Array(model.sources.prefix(3).enumerated()), id: \.offset) { _, s in
                     let name = Self.shortName(s)
                     Text(name).font(.system(size: 10)).lineLimit(1)
                         .padding(.horizontal, 9).padding(.vertical, 3).background(Theme.surface, in: Capsule()).foregroundStyle(Theme.secondary)
                         .accessibilityLabel("Source: \(name)")
                 }
                 Spacer()
-                if model.isDraft {
-                    Button(model.copied ? "Copied" : "Copy") { model.copyDraft() }.buttonStyle(NotchButton(prominent: false))
-                    Button("Insert") { model.insertDraft() }.buttonStyle(NotchButton(prominent: true))
-                        .accessibilityHint("Pastes the draft into the field you were using. It is not sent.")
-                }
                 Button("Done") { model.dismiss() }.buttonStyle(NotchButton(prominent: false))
             }
         }

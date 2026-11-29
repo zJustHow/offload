@@ -121,9 +121,17 @@ public final class NotificationWatcher: @unchecked Sendable {
 
     /// Logs the recognizer's result for a notification: the help kind or "nothing to help with" in `proposed`, never
     /// its text, plus the intent columns (`KnowledgeStore.setIntent`).
-    public func recordIntent(_ intent: NotificationIntent, for handled: Handled) {
+    public func recordIntent(_ intent: NotificationIntent, for handled: Handled, predictor: TaskPredictor? = nil) {
         note(intent.worthHelping ? "offer: \(intent.kind.rawValue)" : "skip: nothing to help with", for: handled)
-        try? store.setIntent(id: "notification:" + handled.notification.event.id, intent)
+        recordTask(intent, predictor: predictor, for: handled)
+    }
+
+    /// Stores the help kind and predicted task, and who predicted it, without changing `proposed` (an offer the personal
+    /// model made keeps `offer: learned`).
+    public func recordTask(_ intent: NotificationIntent, predictor: TaskPredictor?, for handled: Handled) {
+        let id = "notification:" + handled.notification.event.id
+        try? store.setIntent(id: id, intent)
+        if let predictor, !intent.task.isEmpty { try? store.setPredictor(id: id, predictor) }
     }
 
     /// Sets the episode's `proposed` field to a short verdict; never notification content.

@@ -105,7 +105,9 @@ public final class NotificationDecider: NotificationDeciding, @unchecked Sendabl
         try store.recordEpisode(
             Episode(
                 id: id, createdAt: event.date, origin: "notification", app: event.app, sender: try store.senderKey(event.title),
-                thread: try store.senderKey(event.thread), proposed: decision.action.rawValue, verdict: decision.action.rawValue),
+                thread: try store.senderKey(event.thread), proposed: decision.action.rawValue, verdict: decision.action.rawValue,
+                // Only what passed the rules is kept: a skipped notification (a one-time code among them) never is.
+                context: decision.action.intervenes ? KnowledgeStore.notificationContext(event) : nil),
             titleAndBody: (event.title, event.body))
         return decision
     }

@@ -21,10 +21,14 @@ public struct ModelProfile: Codable, Equatable, Sendable {
     /// Claude CLI only: Claude runs the assistant's tasks itself, calling the assistant's tools back in the app. The
     /// app still enforces permissions, asks for approval and shows progress in the notch.
     public var agentTools: Bool?
+    /// OpenAI-compatible only: false asks the server to answer without reasoning first (`reasoning_effort: none`), for
+    /// models that think by default (Qwen3.5) used on short answers such as reading a notification.
+    public var thinking: Bool?
 
     public static let apple = ModelProfile(provider: .apple)
-    public init(provider: Provider, baseURL: String? = nil, model: String? = nil, keyAccount: String? = nil, vision: Bool? = nil, nativeTools: Bool? = nil, memoryTools: Bool? = nil, agentTools: Bool? = nil) {
+    public init(provider: Provider, baseURL: String? = nil, model: String? = nil, keyAccount: String? = nil, vision: Bool? = nil, nativeTools: Bool? = nil, memoryTools: Bool? = nil, agentTools: Bool? = nil, thinking: Bool? = nil) {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.keyAccount = keyAccount; self.vision = vision; self.nativeTools = nativeTools; self.memoryTools = memoryTools; self.agentTools = agentTools
+        self.thinking = thinking
     }
 }
 
@@ -159,7 +163,13 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     public var googleCalendarEnabled = false
     /// Model for answers, reply drafts, suggestions and the agent. Ingestion uses no language model.
     public var assistant: ModelProfile = .apple
+    /// Model that reads notifications and the screen to tell whether to offer help and what the user will ask
+    /// (`IntentRecognizer`); nil uses `assistant`. A small local one answers faster and keeps notifications on this Mac.
+    public var intent: ModelProfile?
     public var embedding: EmbeddingProfile = .default
+    /// Embedding for finding earlier cases like a new notification or screen (`IntentRetriever`); nil uses `embedding`.
+    /// Changing it embeds only the kept contexts again, not the index.
+    public var episodeEmbedding: EmbeddingProfile?
     public var scheduleHour = 3
     /// Re-indexes files in chosen folders as they change while the app runs (see `LiveSync`); applies only to folders
     /// already read once.
@@ -189,7 +199,9 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
         gmailEnabled = try c.decodeIfPresent(Bool.self, forKey: .gmailEnabled) ?? d.gmailEnabled
         googleCalendarEnabled = try c.decodeIfPresent(Bool.self, forKey: .googleCalendarEnabled) ?? d.googleCalendarEnabled
         assistant = try c.decodeIfPresent(ModelProfile.self, forKey: .assistant) ?? d.assistant
+        intent = try c.decodeIfPresent(ModelProfile.self, forKey: .intent)
         embedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .embedding) ?? d.embedding
+        episodeEmbedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .episodeEmbedding)
         scheduleHour = try c.decodeIfPresent(Int.self, forKey: .scheduleHour) ?? d.scheduleHour
         liveSync = try c.decodeIfPresent(Bool.self, forKey: .liveSync) ?? d.liveSync
         onboardingStep = try c.decodeIfPresent(Int.self, forKey: .onboardingStep) ?? d.onboardingStep
