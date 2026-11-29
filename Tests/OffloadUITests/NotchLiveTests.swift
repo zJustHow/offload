@@ -172,5 +172,15 @@ final class AppWindowCaretLiveTests: XCTestCase {
         editor.insertText("First line\nSecond", replacementRange: NSRange(location: NSNotFound, length: 0))
         try shoot("editor-typed")
         XCTAssertEqual(editor.insertionPointColor, .clear, "the system caret is hidden in the editor too")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(caret.isShowingCaret, "the glowing caret is drawn in the focused editor")
+        // Sending leaves the field focused while it dissolves out; the caret must go at once all the same.
+        caret.isActive = false
+        XCTAssertFalse(caret.isShowingCaret, "gone the moment the surface stops taking text")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertFalse(caret.isShowingCaret, "and the tracker does not bring it back while the field still has focus")
+        caret.isActive = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(caret.isShowingCaret, "back when there is a field again")
     }
 }

@@ -181,6 +181,7 @@ public final class NotchWindowController {
     private func phaseChanged(_ phase: NotchModel.Phase) {
         guard let panel else { return }
         hideTask?.cancel()
+        glowCaret?.isActive = NotchLayout.hasTextField(phase: phase)
         if phase == .hidden {
             // Let the retract into the notch finish before the window goes away; cut short, the
             // surface would vanish while still outside the cutout.

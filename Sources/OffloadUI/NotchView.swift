@@ -28,7 +28,7 @@ public struct NotchView: View {
 
     static func surfaceSize(model: NotchModel, geometry: NotchGeometry) -> CGSize {
         NotchLayout.size(
-            phase: model.phase, notch: geometry.rect.size, steps: model.trail.count, answerLength: model.answer.count,
+            phase: model.phase, notch: geometry.rect.size, steps: model.trail.count, answer: model.answer,
             checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count)
     }
 
@@ -42,9 +42,8 @@ public struct NotchView: View {
     }
     /// The open surface dissolves from black into frosted glass along its bottom edge.
     private var fade: Double { NotchLayout.fadesToGlass(phase: phase) ? 1 : 0 }
-    /// Content keeps the same distance from the surface's straight sides on every notch: the concave
-    /// top corners grow with the notch's depth, so the inset grows with them (22 pt open at a 32-pt notch).
-    private var sideInset: CGFloat { NotchLayout.radii(phase: phase, notchHeight: geometry.height).top + (phase == .compact ? 4 : 12) }
+    /// Content keeps the same distance from the surface's straight sides on every notch.
+    private var sideInset: CGFloat { NotchLayout.sideInset(phase: phase, notchHeight: geometry.height) }
     private var shape: NotchShape { let r = NotchLayout.radii(phase: phase, notchHeight: geometry.height); return NotchShape(topRadius: r.top, bottomRadius: r.bottom) }
 
     private var visible: Bool { phase != .hidden }
@@ -69,7 +68,7 @@ public struct NotchView: View {
                     // the surface grows or shrinks. A view being removed keeps its last frame, so on close
                     // the content dissolves as it was, while the shape draws it back into the notch.
                     content
-                        .padding(.top, phase == .compact ? 0 : geometry.height + 8).padding(.horizontal, sideInset).padding(.bottom, phase == .compact ? 0 : 14)
+                        .padding(.top, geometry.height + 8).padding(.horizontal, sideInset).padding(.bottom, 14)
                         .frame(width: size.width, height: size.height, alignment: .top)
                         .compositingGroup()
                         .transition(still(Self.dissolve))
@@ -106,7 +105,6 @@ public struct NotchView: View {
     @ViewBuilder private var content: some View {
         switch phase {
         case .hidden: EmptyView()
-        case .compact: compact
         case .input: inputRow.transition(contentTransition)
         case .thinking: thinking.transition(contentTransition)
         case .working: working.transition(contentTransition)
@@ -116,16 +114,6 @@ public struct NotchView: View {
         case .error: error.transition(contentTransition)
         case .prompt: promptView.transition(contentTransition)
         }
-    }
-
-    /// Lives in the menu-bar band beside the hardware notch: orb on the left, a short status on the right.
-    private var compact: some View {
-        HStack(spacing: 0) {
-            ThinkingDot(size: 9, phase: fixedPhase)
-            Spacer(minLength: geometry.width)
-            Text(model.status).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary).lineLimit(1)
-        }
-        .frame(height: geometry.height)
     }
 
     /// Spotlight's field: the surface itself is the field, with the text straight on the black-to-glass
@@ -317,9 +305,10 @@ public struct NotchView: View {
 
     private var answer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let text = Text(model.answer).font(.system(size: 15)).lineSpacing(3).foregroundStyle(Theme.text)
-            // Only long answers need a scroll view (and `ImageRenderer` cannot draw one for stills).
-            if model.answer.count > NotchLayout.longAnswer && fixedPhase == nil {
+            let text = Text(model.answer).font(.system(size: NotchLayout.answerFontSize)).lineSpacing(NotchLayout.answerLineSpacing).foregroundStyle(Theme.text)
+            // The card grows to fit the answer up to its maximum height; only an answer taller than that
+            // scrolls (and `ImageRenderer` cannot draw a scroll view for stills).
+            if NotchLayout.answerScrolls(model.answer, notch: geometry.rect.size) && fixedPhase == nil {
                 // The text fades out above the footer, and the padding lets the last line scroll clear of the fade.
                 ScrollView { text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16) }
                     .mask(LinearGradient(stops: GlassFade.textStops(), startPoint: .top, endPoint: .bottom))

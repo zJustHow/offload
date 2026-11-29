@@ -21,6 +21,18 @@ public final class GlowCaret {
     /// field (opening, resizing, a transition) without telling the text view, so no notification fires.
     private var tracker: Timer?
 
+    /// Whether the surface is showing a field to type in. Off the moment the user sends: the field then
+    /// dissolves out over the transition, still focused, and the caret must not linger on it.
+    public var isActive = true {
+        didSet {
+            guard isActive != oldValue else { return }
+            if isActive { schedule(restart: true) } else { update(restart: false) }   // `update` hides it when inactive
+        }
+    }
+
+    /// Whether the glowing bar is on screen right now.
+    var isShowingCaret: Bool { !caret.isHidden && caret.superview != nil }
+
     public init(window: NSWindow) {
         self.window = window
         let nc = NotificationCenter.default
@@ -71,7 +83,7 @@ public final class GlowCaret {
     }
 
     private func update(restart: Bool) {
-        guard let window, window.isVisible, window.isKeyWindow, let host = window.contentView,
+        guard isActive, let window, window.isVisible, window.isKeyWindow, let host = window.contentView,
               let tv = window.firstResponder as? NSTextView, tv.isEditable else {
             caret.hide(); tracker?.invalidate(); tracker = nil; return
         }

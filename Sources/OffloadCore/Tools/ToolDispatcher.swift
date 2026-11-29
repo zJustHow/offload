@@ -67,6 +67,9 @@ public final class ToolDispatcher: @unchecked Sendable {
         set { lock.lock(); _readOnlyOnly = newValue; lock.unlock() }
     }
 
+    /// Why a tool that changes things is refused while `readOnlyOnly` is on, given its name. Planning, unless set.
+    public var readOnlyReason: @Sendable (String) -> String = { "planning only: '\($0)' can change things, so it waits until the plan is approved" }
+
     public func dispatch(_ requested: ToolCall) async -> ToolResult {
         let started = Date()
         var asked = false
@@ -118,7 +121,7 @@ public final class ToolDispatcher: @unchecked Sendable {
         let tier = tool.tier(for: call.arguments)
         var decision: PermissionDecision
         if readOnlyOnly && tier != .readOnly {
-            decision = .deny(reason: "planning only: '\(spec.name)' can change things, so it waits until the plan is approved")
+            decision = .deny(reason: readOnlyReason(spec.name))
         } else {
             decision = policy.decide(call, spec: spec, tier: tier, hookOverride: hookOverride, hookReason: hookReason)
             if decision == .allow, let reason = backstop?(call, spec) { decision = .ask(reason: reason) }

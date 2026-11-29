@@ -47,8 +47,8 @@ final class NativeMockModel: LanguageModel, @unchecked Sendable {
     private var queue: [ModelReply]
     private(set) var requests: [(request: CompletionRequest, tools: [ToolSpec])] = []
 
-    init(_ replies: [ModelReply], vision: Bool = false, contextChars: Int = 100_000) {
-        capabilities = ModelCapabilities(vision: vision, contextChars: contextChars, isLocal: true, nativeTools: true)
+    init(_ replies: [ModelReply], vision: Bool = false, contextChars: Int = 100_000, isLocal: Bool = true) {
+        capabilities = ModelCapabilities(vision: vision, contextChars: contextChars, isLocal: isLocal, nativeTools: true)
         queue = replies
     }
 

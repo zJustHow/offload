@@ -128,14 +128,16 @@ private struct ProfileTab: View {
                 TextField("Name", text: $draft.name, prompt: Text("Your full name"))
                 TextField("Preferred name", text: $draft.preferredName, prompt: Text("What you like to be called"))
                 TextField("Email", text: $draft.email, prompt: Text("name@example.com"))
-                TextField("Phone", text: $draft.phone)
+                TextField("Phone", text: $draft.phone, prompt: Text("+1 555 123 4567"))
                 TextField("Address", text: $draft.address, prompt: Text("Street, city, postcode, country"), axis: .vertical).lineLimit(2...4)
             }
+            .multilineTextAlignment(.trailing)
             Section {
                 TextField("Occupation", text: $draft.occupation, prompt: Text("e.g. PhD student at …"))
                 TextField("Languages", text: $draft.languages, prompt: Text("e.g. Chinese, English"))
                 TextField("Anything else", text: $draft.notes, prompt: Text("Things the assistant should always know about you"), axis: .vertical).lineLimit(3...6)
             }
+            .multilineTextAlignment(.trailing)
             Section {
                 HStack {
                     Button("Save") { save() }.disabled(draft == model.config.profile)
@@ -209,8 +211,8 @@ private struct SourcesTab: View {
             }
             Section("Google (Gmail and Calendar)") {
                 Text(googleStatus).font(.callout)
-                TextField("OAuth client ID", text: $googleClientID)
-                SecureField("OAuth client secret", text: $googleSecret)
+                TextField("OAuth client ID", text: $googleClientID).multilineTextAlignment(.trailing)
+                SecureField("OAuth client secret", text: $googleSecret).multilineTextAlignment(.trailing)
                 HStack {
                     Button(googleBusy ? "Waiting for the browser…" : "Sign in with Google") { signIn() }.disabled(googleBusy || googleClientID.isEmpty || googleSecret.isEmpty)
                     Button("Sign out") { signOut() }
@@ -323,7 +325,7 @@ private struct ModelsTab: View {
                 ForEach(model.runtime?.fallbackNotes ?? [], id: \.self) { Label($0, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary) }
             }
             Section("API key") {
-                SecureField("Key for an API model (saved in your Keychain)", text: $apiKey)
+                SecureField("Key for an API model (saved in your Keychain)", text: $apiKey).multilineTextAlignment(.trailing)
                 Button("Save key for the API model above") { saveKey() }.disabled(apiKey.isEmpty)
                 note("Only needed for “Anthropic API key” and “OpenAI-compatible” models. Subscriptions use the tool's own login.")
             }
@@ -367,7 +369,7 @@ private struct ModelPicker: View {
             switch profile.provider {
             case .claudeCLI, .codexCLI:
                 Text(status.isEmpty ? "Checking…" : status).font(.caption).foregroundStyle(status.hasPrefix("Logged in") ? Color.primary : Color.secondary)
-                TextField("Model (optional, e.g. sonnet)", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0.isEmpty ? nil : $0 }))
+                TextField("Model (optional, e.g. sonnet)", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0.isEmpty ? nil : $0 })).multilineTextAlignment(.trailing)
                 if offersLookups, profile.provider == .claudeCLI {
                     Toggle("Let Claude look things up itself", isOn: Binding(get: { profile.memoryTools == true }, set: { profile.memoryTools = $0 ? true : nil }))
                     Text("When you ask a question, Claude may search what Offload indexed and read your profile through Offload's read-only helper, instead of only seeing the excerpts Offload picked. It has no other tools, and what it reads is cleaned of card numbers and passwords first.")
@@ -382,10 +384,10 @@ private struct ModelPicker: View {
                     }
                 }
             case .openaiCompatible:
-                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 }))
-                TextField("Base URL", text: Binding(get: { profile.baseURL ?? "" }, set: { profile.baseURL = $0 }))
+                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 })).multilineTextAlignment(.trailing)
+                TextField("Base URL", text: Binding(get: { profile.baseURL ?? "" }, set: { profile.baseURL = $0 })).multilineTextAlignment(.trailing)
             case .anthropic:
-                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 }))
+                TextField("Model name", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0 })).multilineTextAlignment(.trailing)
             case .apple: EmptyView()
             }
         }

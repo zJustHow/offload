@@ -47,6 +47,17 @@ public struct ChatMessage: Sendable, Equatable {
     public static func toolResults(_ results: [ToolResultBlock]) -> ChatMessage { .init(.user, "", toolResults: results) }
 }
 
+extension Array where Element == ChatMessage {
+    /// The conversation as one prompt, for a backend that takes a single piece of text (a command-line program):
+    /// the system messages joined, and the turns labelled by who said them (just the text when there is one).
+    var flattened: (system: String?, prompt: String) {
+        let system = filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
+        let turns = filter { $0.role != .system }
+        let prompt = turns.count == 1 ? turns[0].text : turns.map { ($0.role == .user ? "User: " : "Assistant: ") + $0.text }.joined(separator: "\n\n")
+        return (system.isEmpty ? nil : system, prompt)
+    }
+}
+
 public struct CompletionRequest: Sendable {
     public var messages: [ChatMessage]
     public var temperature: Double?
@@ -107,8 +118,10 @@ public struct DelegatedTask: Sendable {
     public var endpoint: ToolHost.Endpoint
     public var tools: [String]
     public var timeout: TimeInterval
-    public init(system: String, task: String, endpoint: ToolHost.Endpoint, tools: [String], timeout: TimeInterval = 900) {
-        self.system = system; self.task = task; self.endpoint = endpoint; self.tools = tools; self.timeout = timeout
+    /// Pictures sent with the task (a screenshot the caller attached), for a backend with `taskVision`.
+    public var images: [Data]
+    public init(system: String, task: String, endpoint: ToolHost.Endpoint, tools: [String], timeout: TimeInterval = 900, images: [Data] = []) {
+        self.system = system; self.task = task; self.endpoint = endpoint; self.tools = tools; self.timeout = timeout; self.images = images
     }
 }
 

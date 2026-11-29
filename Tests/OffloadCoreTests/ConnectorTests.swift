@@ -85,6 +85,13 @@ final class ConnectorTests: XCTestCase {
         XCTAssertNil(EMLXParser.parse(Data("not an email at all".utf8)))
     }
 
+    func testEMLXTruncatedHeadDoesNotTrap() throws {
+        // scan() reads only the first few KB, so the emlx byte count can exceed the data we have.
+        let big = emlx("From: a@x.com\nSubject: Large\n\n" + String(repeating: "x", count: 20_000))
+        let mail = try XCTUnwrap(EMLXParser.parse(big.prefix(6_000)))
+        XCTAssertEqual(mail.subject, "Large")
+    }
+
     func testMailConnectorFiltersMailboxesPartialsAndLoadsText() async throws {
         func put(_ rel: String, subject: String) throws {
             let url = tmp.appendingPathComponent(rel)

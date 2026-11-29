@@ -29,7 +29,20 @@ public final class Runtime: @unchecked Sendable {
     public let config: OffloadConfig
     public let store: KnowledgeStore
     public let embedder: Embedder
-    public let assistantModel: LanguageModel
+    /// The configured model as it was built (redacting, when hosted): what the assistant's own run talks to.
+    public let baseAssistantModel: LanguageModel
+    /// What every other request goes to: the same model, given the assistant's tools, read-only (see `ToolingModel`).
+    public var assistantModel: LanguageModel {
+        ToolingModel(inner: baseAssistantModel) { [weak self] in await self?.makeRequestAgent() }
+    }
+    /// The Mac a request's tools may look at (the screen, the front window's controls), or nil when they may not.
+    /// The app sets it once it knows the permissions; the command line leaves it nil.
+    public var requestComputer: (@Sendable () -> ComputerController?)? {
+        get { requestComputerLock.lock(); defer { requestComputerLock.unlock() }; return _requestComputer }
+        set { requestComputerLock.lock(); _requestComputer = newValue; requestComputerLock.unlock() }
+    }
+    private let requestComputerLock = NSLock()
+    private var _requestComputer: (@Sendable () -> ComputerController?)?
     public let memory: MemoryService
     public let searcher: HybridSearcher
     public let indexer: Indexer
@@ -73,7 +86,7 @@ public final class Runtime: @unchecked Sendable {
             do { return try Self.makeModel(profile, memoryServer: lookups, taskServer: tasks) }
             catch { notes.append("\(role) model unavailable (\(error)); using the built-in model"); return AppleOnDeviceModel() }
         }
-        self.assistantModel = resolve("Assistant", cfg.assistant, assistant, lookups: wantsLookups ? helper : nil, tasks: wantsTasks ? helper : nil)
+        self.baseAssistantModel = resolve("Assistant", cfg.assistant, assistant, lookups: wantsLookups ? helper : nil, tasks: wantsTasks ? helper : nil)
         if let e = try? Self.makeEmbedder(cfg.embedding) { self.embedder = e } else {
             notes.append("Embedding model unavailable; using the built-in one")
             self.embedder = AppleContextualEmbedder()

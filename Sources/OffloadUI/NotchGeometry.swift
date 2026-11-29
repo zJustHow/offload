@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -39,13 +40,21 @@ public struct NotchGeometry: Equatable, Sendable {
 /// How big the assistant's surface should be in each state. Pure so it can be tested; the view
 /// animates between these sizes.
 public enum NotchLayout {
-    /// An answer longer than this (in characters) gets a scroll view.
-    public static let longAnswer = 420
+    /// The tallest the answer card grows below the notch. Up to it the card grows to fit the whole
+    /// answer; past it the card stays this tall and the answer scrolls.
+    public static let maxAnswerHeight: CGFloat = 380
+    /// The answer card's height below the notch around the text: 8 pt above it, 8 between it and the
+    /// footer, the footer's buttons, 14 pt of padding below, and a few points of slack.
+    static let answerChrome: CGFloat = 64
+    /// The answer's type, shared with the view so what is measured is what is drawn.
+    public static let answerFontSize: CGFloat = 15, answerLineSpacing: CGFloat = 3
 
     /// Whether the surface dissolves from black into frosted glass along its bottom edge: whenever it is open.
-    /// Not while hidden, when it must be solid black to merge into the hardware notch, nor as the
-    /// menu-bar strip, which is only as tall as the notch and sits right beside it.
-    public static func fadesToGlass(phase: NotchModel.Phase) -> Bool { phase != .hidden && phase != .compact }
+    /// Not while hidden, when it must be solid black to merge into the hardware notch.
+    public static func fadesToGlass(phase: NotchModel.Phase) -> Bool { phase != .hidden }
+
+    /// Whether the surface shows a field to type in, and so a caret: the input, and a question from the assistant.
+    public static func hasTextField(phase: NotchModel.Phase) -> Bool { phase == .input || phase == .question }
 
     /// The widest an open surface gets, leaving room around it in the panel.
     public static let maxWidth: CGFloat = 600
@@ -62,13 +71,13 @@ public enum NotchLayout {
     /// - `checklist`: rows of the assistant's checklist being drawn; `planLines`: lines of a plan awaiting
     ///   approval (0 for an ordinary question); `options`: answer buttons under a question.
     ///
-    /// Every size is measured from the real notch: hidden is the notch itself, the menu-bar strip is the
-    /// notch plus a wing either side, and open surfaces start below the notch's own depth.
-    public static func size(phase: NotchModel.Phase, notch: CGSize, steps: Int = 0, answerLength: Int = 0, checklist: Int = 0, planLines: Int = 0, options: Int = 0) -> CGSize {
+    /// Every size is measured from the real notch: hidden is the notch itself, and open surfaces start
+    /// below the notch's own depth.
+    /// - `answer`: the answer's text, measured as it will be laid out, line breaks and all.
+    public static func size(phase: NotchModel.Phase, notch: CGSize, steps: Int = 0, answer: String = "", checklist: Int = 0, planLines: Int = 0, options: Int = 0) -> CGSize {
         let top = notch.height
         switch phase {
         case .hidden: return CGSize(width: notch.width, height: notch.height)
-        case .compact: return CGSize(width: notch.width + 2 * 104, height: notch.height)
         // Just the round field (8 pt under the notch, 46 tall, 14 of padding below) and a sliver of glass.
         case .input: return CGSize(width: width(500, margin: 315, notch: notch), height: top + 70)
         case .thinking: return CGSize(width: width(420, margin: 235, notch: notch), height: top + 52)
@@ -82,23 +91,70 @@ public enum NotchLayout {
         case .error: return CGSize(width: width(440, margin: 255, notch: notch), height: top + 84)
         case .prompt: return CGSize(width: width(480, margin: 295, notch: notch), height: top + 132)
         case .answer:
-            let w = width(540, margin: 355, notch: notch)
-            // About 56 characters fit on a line of the 540-pt card (22 pt of padding each side); a wider card fits more.
-            let perLine = 56 * Double(w - 44) / Double(540 - 44)
-            let lines = max(2, Int((Double(answerLength) / perLine).rounded(.up)))
-            return CGSize(width: w, height: top + min(380, 72 + CGFloat(lines) * 21))
+            return CGSize(width: answerWidth(notch: notch), height: top + min(maxAnswerHeight, answerContentHeight(answer, notch: notch)))
         }
     }
 
+    static func answerWidth(notch: CGSize) -> CGFloat { width(540, margin: 355, notch: notch) }
+
+    /// How much the answer card needs below the notch to show all of `answer` (at least two lines).
+    static func answerContentHeight(_ answer: String, notch: CGSize) -> CGFloat {
+        let textWidth = answerWidth(notch: notch) - 2 * sideInset(phase: .answer, notchHeight: notch.height)
+        let twoLines = 2 * lineHeight + answerLineSpacing
+        return answerChrome + max(twoLines, textHeight(answer, width: textWidth))
+    }
+
+    /// Whether the answer is taller than the card may grow, so it has to scroll.
+    public static func answerScrolls(_ answer: String, notch: CGSize) -> Bool {
+        answerContentHeight(answer, notch: notch) > maxAnswerHeight
+    }
+
+    private static let answerFont = NSFont.systemFont(ofSize: answerFontSize)
+    private static let lineHeight = ceil(answerFont.ascender) + ceil(-answerFont.descender) + ceil(answerFont.leading)
+    private static let answerAttributes: [NSAttributedString.Key: Any] = {
+        // SwiftUI rounds each line up to whole points, where AppKit would leave a fraction; pin the line
+        // height so the measurement matches what is drawn, or the last line is dropped for want of a point.
+        let style = NSMutableParagraphStyle(); style.lineSpacing = answerLineSpacing
+        style.minimumLineHeight = lineHeight; style.maximumLineHeight = lineHeight
+        return [.font: answerFont, .paragraphStyle: style]
+    }()
+
+    /// The last measurement: the size is read on every mouse move (the panel's clickable area) and several times
+    /// per frame, while the answer changes only when a new one arrives.
+    private final class LastMeasure: @unchecked Sendable {
+        let lock = NSLock()
+        var key: (text: String, width: CGFloat)?
+        var height: CGFloat = 0
+    }
+    private static let lastMeasure = LastMeasure()
+
+    /// The height `text` takes at `width` in the answer's type.
+    static func textHeight(_ text: String, width: CGFloat) -> CGFloat {
+        guard !text.isEmpty, width > 0 else { return 0 }
+        let memo = lastMeasure
+        memo.lock.lock(); defer { memo.lock.unlock() }
+        if let key = memo.key, key.width == width, key.text == text { return memo.height }
+        let s = NSAttributedString(string: text, attributes: answerAttributes)
+        let r = s.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        memo.key = (text, width); memo.height = ceil(r.height)
+        return memo.height
+    }
+
+    /// How far content sits from the surface's straight sides: the concave top corners grow with the
+    /// notch's depth, so the inset grows with them (22 pt open at a 32-pt notch).
+    public static func sideInset(phase: NotchModel.Phase, notchHeight: CGFloat) -> CGFloat {
+        radii(phase: phase, notchHeight: notchHeight).top + 12
+    }
+
     /// Corner radii, all in proportion to the notch's depth, so a deeper notch gets rounder corners
-    /// and the surface keeps the same shape on every Mac. Hidden and the menu-bar strip use the hardware
-    /// notch's own corner (about a third of its height): the strip reads as the notch grown sideways,
-    /// and the surface retracts into the real cutout and merges with it. Open surfaces are generous;
+    /// and the surface keeps the same shape on every Mac. Hidden uses the hardware
+    /// notch's own corner (about a third of its height), so the surface retracts into the real cutout
+    /// and merges with it. Open surfaces are generous;
     /// at a 32-pt notch they are 10 and 28 (8 and 22 for the short ones).
     public static func radii(phase: NotchModel.Phase, notchHeight: CGFloat = 32) -> (top: CGFloat, bottom: CGFloat) {
         let h = notchHeight
         switch phase {
-        case .hidden, .compact: let r = h / 3; return (max(r - 4, 0), r)
+        case .hidden: let r = h / 3; return (max(r - 4, 0), r)
         case .thinking, .error: return (h * 0.25, h * 0.6875)
         default: return (h * 0.3125, h * 0.875)
         }

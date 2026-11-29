@@ -206,7 +206,7 @@ public struct AnthropicModel: LanguageModel {
         return obj
     }
 
-    private static func imageBlock(_ img: Data) -> [String: Any] {
+    static func imageBlock(_ img: Data) -> [String: Any] {
         let mime = img.starts(with: [0x89, 0x50]) ? "image/png" : "image/jpeg"
         return ["type": "image", "source": ["type": "base64", "media_type": mime, "data": img.base64EncodedString()]]
     }

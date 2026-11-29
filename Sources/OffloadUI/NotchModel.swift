@@ -6,7 +6,7 @@ import SwiftUI
 /// so SwiftUI can observe it directly.
 @MainActor
 public final class NotchModel: ObservableObject {
-    public enum Phase: Equatable, Sendable { case hidden, compact, input, thinking, working, confirm, question, answer, error, prompt }
+    public enum Phase: Equatable, Sendable, CaseIterable { case hidden, input, thinking, working, confirm, question, answer, error, prompt }
     public enum DraftAction: Sendable { case copy, insert }
 
     /// What the user is being asked to approve. `irreversible` is the original "this cannot be undone"
@@ -123,8 +123,7 @@ public final class NotchModel: ObservableObject {
 
     /// Opens the input field.
     public func present() {
-        if phase == .prompt { endPrompt(nil) }          // the user's own request comes first; the prompt is not answered
-        guard phase == .hidden || phase == .compact || phase == .answer || phase == .error else { return }
+        guard takeOver() else { return }
         resetOutput()
         set(.input)
     }
@@ -140,11 +139,35 @@ public final class NotchModel: ObservableObject {
         onSubmit?(text)
     }
 
-    /// Shows a background activity without taking over (for example drafting a reply).
-    public func showBackground(status: String) {
-        guard phase == .hidden || phase == .compact else { return }
+    /// Opens the surface on work the app started itself (a double tap): it shows the steps as they come, with Stop,
+    /// exactly as a request the user sent. Returns false, and changes nothing, when the surface is busy with something
+    /// else (the user typing, a task running, a question waiting).
+    @discardableResult
+    public func beginWork(status: String) -> Bool {
+        guard takeOver() else { return false }
+        resetOutput()
+        input = ""
         self.status = status
-        set(.compact)
+        set(.thinking)
+        return true
+    }
+
+    /// Ends work the app started by opening the input with `text` in it, for the user to change, send or close.
+    public func finishWork(input text: String = "") {
+        guard isShowingWork else { return }
+        resetOutput()
+        input = text
+        set(.input)
+    }
+
+    /// Whether the surface is showing work in progress (`beginWork`, or a request the user sent).
+    public var isShowingWork: Bool { phase == .thinking || phase == .working }
+
+    /// Whether the surface may be opened on something new: not while the user is typing, a task is running or a
+    /// question waits. A prompt gives way (the user's own request comes first; the prompt is not answered).
+    private func takeOver() -> Bool {
+        if phase == .prompt { endPrompt(nil) }
+        return phase == .hidden || phase == .answer || phase == .error
     }
 
     public func addStep(_ text: String) { beginStep(text) }

@@ -16,7 +16,14 @@ struct NotificationAppChoice: Identifiable, Equatable { var id: String; var name
 @MainActor
 final class AppModel: ObservableObject {
     let paths = AppPaths()
-    @Published private(set) var runtime: Runtime?
+    @Published private(set) var runtime: Runtime? {
+        // A request's tools may look at the screen (never act on it) while the user has given the permissions for it.
+        didSet {
+            runtime?.requestComputer = {
+                ComputerPermissions.screenRecording && ComputerPermissions.accessibility ? MacComputerController(excludingOwnWindows: true) : nil
+            }
+        }
+    }
     @Published private(set) var startupError: String?
     @Published private(set) var config = OffloadConfig()
     @Published private(set) var counts: [String: Int] = [:]
@@ -55,6 +62,9 @@ final class AppModel: ObservableObject {
     private lazy var notchController = NotchWindowController(model: notch)
     private let edgeGlow = ScreenEdgeGlowController()
     private var assistantTask: Task<Void, Never>?
+    /// Bumped whenever the notch's work changes hands (a new run, Stop, closing it): steps from a request that is still
+    /// finishing after it was stopped carry an older number and are dropped, so they never land in the next run.
+    private var stepGeneration = 0
     private var hotkeyMonitors: [Any] = []
     var permissionTask: Task<Void, Never>?
 
@@ -71,11 +81,15 @@ final class AppModel: ObservableObject {
     private func finishSetup() {
         notchController.install()
         notchController.onNotchClick = { [weak self] in self?.notch.present() }
-        notch.onSubmit = { [weak self] text in self?.runAssistant(text) }
+        notch.onSubmit = { [weak self] text in self?.submitted(text) }
         notch.onDraftAction = { [weak self] action, text in self?.handleDraft(action, text) }
-        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }
+        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses, which bumps `stepGeneration`
         notch.onPromptEnd = { [weak self] prompt, outcome in self?.promptEnded(prompt, outcome) }
-        notch.onDismiss = { [weak self] in self?.acceptedOffer = nil }   // closed without sending: the offer led nowhere
+        notch.onDismiss = { [weak self] in   // closed without sending: the offer, or the suggested reply, led nowhere
+            self?.stepGeneration += 1
+            self?.acceptedOffer = nil
+            if self?.pendingScreenReply != nil { self?.pendingScreenReply = nil; AppLog.shared.info("double-tap: suggestion dismissed") }
+        }
         windows.onClose = { [weak self] id in self?.windowClosed(id) }
         wireHome()
         installHotkey()
@@ -172,6 +186,10 @@ final class AppModel: ObservableObject {
     /// written back to the offer's episode: what an accepted offer led to is what the recognizer learns to predict.
     private struct AcceptedOffer { var id: String; var suggested: String }
     private var acceptedOffer: AcceptedOffer?
+    /// The screen a double tap read, while the notch shows the reply it suggests and waits for the user to send it (or
+    /// close the notch). Sending drafts the reply from this screen, with what they sent as the instruction.
+    private struct ScreenReply { var visible: String; var screenshot: Data }
+    private var pendingScreenReply: ScreenReply?
     /// Joins an offer's suggested task to the notification it is about, in the task put in the input.
     private static let offerContextMark = " — about this "
 
@@ -370,6 +388,27 @@ final class AppModel: ObservableObject {
     /// The tools that act on this Mac: while the assistant uses one, the whole display glows.
     private static let computerActions: Set<String> = ["click", "type", "key", "scroll", "press", "set_value", "open_app", "open_url", "open_source"]
 
+    /// What the user sent from the notch: the reply a double tap suggested, when one is waiting, or else a request for
+    /// the assistant.
+    private func submitted(_ text: String) {
+        if let reply = pendingScreenReply {
+            pendingScreenReply = nil
+            draftScreenReply(reply, instruction: text)
+        } else {
+            runAssistant(text)
+        }
+    }
+
+    /// Replaces the notch's work with `body`: the old task is cancelled, and its late steps dropped (`stepGeneration`).
+    private func startNotchTask(_ body: @escaping @MainActor () async -> Void) {
+        assistantTask?.cancel()
+        stepGeneration += 1
+        assistantTask = Task { @MainActor in await body() }
+    }
+
+    /// Seconds since `start`, for the log.
+    private static func elapsed(since start: Date) -> String { String(format: "%.1fs", Date().timeIntervalSince(start)) }
+
     /// One path for everything typed in the notch: the assistant decides from the words whether to answer from
     /// memory or operate the Mac (a reply is drafted into the app's own field and sent only once the user approves).
     /// What it can use depends on the permissions the user gave, never on a guess: without Screen Recording and
@@ -387,8 +426,7 @@ final class AppModel: ObservableObject {
         } else {
             episodeID = try? rt.store.recordInstruction(text, surface: "offload.assistant")
         }
-        assistantTask?.cancel()
-        assistantTask = Task { @MainActor in
+        startNotchTask { [self] in
             let canSee = ComputerPermissions.screenRecording
             let canAct = canSee && ComputerPermissions.accessibility
             _ = try? rt.store.linkSelfTask(text)   // a task about something that just arrived: a notification worth noticing
@@ -440,57 +478,136 @@ final class AppModel: ObservableObject {
 
     private func updateDoubleTap() {
         if doubleTapEnabled {
-            doubleTap.start { [weak self] in Task { @MainActor in await self?.helpWithScreen() } }
+            doubleTap.start { [weak self] in Task { @MainActor in self?.startHelpWithScreen() } }
         } else { doubleTap.stop() }
     }
 
-    /// A double tap asks for help with what is on screen without saying what for. The screenshot (without the
-    /// assistant's own windows) and its text go to the intent recognizer, which says what the user most likely wants.
-    /// A reply is drafted and pasted at once, as before, into the field the user was in; anything else opens the notch
-    /// with the task the recognizer predicted in the input, for the user to change or send. When it finds nothing to do,
-    /// or cannot say, the notch opens empty.
-    func helpWithScreen() async {
-        guard let rt = runtime, !cycleRunning else { return }
+    /// The steps a double tap shows before any tool is called, worded like the assistant's own.
+    private static let lookingStep = (title: "Looking at your screen", symbol: "eye")
+    private static let recognizingStep = (title: "Working out what you need", symbol: "sparkles")
+    private static let draftingStep = (title: "Drafting a reply", symbol: "keyboard")
+
+    /// A double tap asks for help with what is on screen without saying what for. The notch opens at once on the work,
+    /// step by step and with Stop, as a request the user sent: it looks at the screen (without the assistant's own
+    /// windows), then the intent recognizer says what the user most likely wants, with any tool it calls shown as a step.
+    /// Nothing is done on the recognizer's word alone: the notch then opens its input with the task it predicted, for
+    /// the user to change, send, or close. A suggested reply, once sent, is drafted from the screen that was read and
+    /// shown with Copy and Insert; any other task goes to the assistant. When it finds nothing to do, or cannot say, the
+    /// input opens empty.
+    private func startHelpWithScreen() {
+        let log = AppLog.shared
+        log.info("double-tap: triggered")
+        guard let rt = runtime else { log.warning("double-tap: ignored, Offload has not started"); return }
+        guard !cycleRunning else { log.info("double-tap: ignored, a sync cycle is running"); return }
         guard ComputerPermissions.screenRecording, ComputerPermissions.accessibility else {
+            log.warning("double-tap: missing permission (screen recording \(ComputerPermissions.screenRecording), accessibility \(ComputerPermissions.accessibility))")
             ComputerPermissions.requestScreenRecording(); ComputerPermissions.requestAccessibility()
             notch.present(); notch.fail("To help with what is on your screen I need Screen Recording and Accessibility permission. Allow them in System Settings, then try again.")
             return
         }
         // Read before the notch shows anything: the app in front is still the one the user was in.
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
-        notch.showBackground(status: "Looking at your screen…")
-        defer { if notch.phase == .compact { notch.dismiss() } }
+        guard notch.beginWork(status: Self.lookingStep.title) else { log.info("double-tap: ignored, the notch is in use"); return }
+        startNotchTask { [self] in await helpWithScreen(rt, app: app) }
+    }
+
+    private func helpWithScreen(_ rt: Runtime, app: String) async {
+        // One line per outcome, with counts and kinds only: never what was on screen, the task, or the draft.
+        let log = AppLog.shared, started = Date()
+        func elapsed() -> String { Self.elapsed(since: started) }
+        // Stop cancels this task and closes the notch; either way the work is no longer the user's to see.
+        func stopped() -> Bool {
+            guard Task.isCancelled || !notch.isShowingWork else { return false }
+            log.info("double-tap: stopped (\(elapsed()))")
+            return true
+        }
+
+        notch.beginStep(Self.lookingStep.title, symbol: Self.lookingStep.symbol)
         let shot: Data, visible: String
         do {
             shot = try await MacComputerController(excludingOwnWindows: true).screenshot()
-            visible = (try? OCR.recognize(imageData: shot)) ?? ""
+            // Vision runs synchronously and takes seconds the first time (it loads its models): off the main actor, so
+            // the notch's animation keeps going meanwhile.
+            visible = await Task.detached(priority: .userInitiated) { (try? OCR.recognize(imageData: shot)) ?? "" }.value
         } catch {
-            if notch.phase == .compact { notch.dismiss() }
-            notch.present(); notch.fail("Couldn't read your screen: \(ErrorText.friendly(error))")
+            log.error("double-tap: could not read the screen: \(error)")
+            notch.fail("Couldn't read your screen: \(ErrorText.friendly(error))")
             return
         }
-        let intent = try? await IntentRecognizer(model: rt.assistantModel).recognize(screen: visible, screenshot: shot, app: app)
-        guard notch.phase == .compact else { return }   // the user opened the notch meanwhile: their request comes first
-        if let intent, intent.worthHelping, intent.kind == .reply {
-            notch.showBackground(status: "Drafting reply…")
-            do {
-                let draft = try await draftReply(rt, visibleText: visible, screenshot: shot)
-                Paster.paste(draft.text)   // an unsent draft in the focused field; the user reviews and sends
-            } catch {
-                if notch.phase == .compact { notch.dismiss() }
-                notch.present(); notch.fail("Couldn't draft a reply: \(ErrorText.friendly(error))")
+        if stopped() { return }
+
+        notch.beginStep(Self.recognizingStep.title, symbol: Self.recognizingStep.symbol)
+        let intent: NotificationIntent?
+        do {
+            intent = try await Agent.$requestEvents.withValue(notchSteps(returningTo: Self.recognizingStep)) {
+                try await IntentRecognizer(model: rt.assistantModel).recognize(screen: visible, screenshot: shot, app: app)
             }
+        } catch {
+            intent = nil
+            if !Task.isCancelled { log.warning("double-tap: intent recognition failed after \(elapsed()): \(error)") }
+        }
+        if let intent {
+            log.info("double-tap: intent \(intent.worthHelping ? intent.kind.rawValue : "none") (\(visible.count) characters on screen, \(elapsed()))")
+        }
+        if stopped() { return }
+
+        // Whatever the recognizer found, nothing more happens until the user sends it: the input opens with the task in
+        // it, for them to change, send, or close.
+        guard let intent, intent.worthHelping else {
+            notch.finishWork()
+            log.info("double-tap: opened the notch empty (\(elapsed()))")
             return
         }
-        notch.present()
-        if let intent, intent.worthHelping { notch.input = intent.task }
+        let isReply = intent.kind == .reply
+        notch.finishWork(input: isReply && intent.task.isEmpty ? "Reply to this" : intent.task)
+        if isReply { pendingScreenReply = ScreenReply(visible: visible, screenshot: shot) }
+        log.info("double-tap: opened the notch with a suggested \(isReply ? "reply" : "task") (\(elapsed()))")
     }
 
-    /// Drafts a reply to the conversation in `visibleText` (and `screenshot`, for a model that can see it).
-    private func draftReply(_ rt: Runtime, visibleText: String, screenshot: Data) async throws -> Draft {
-        let style = rt.paths.writingStyle
-        let drafter = ReplyDrafter(memory: rt.memory, model: rt.assistantModel, writingStyle: { WritingStyle.read(at: style) }, profile: rt.config.profile)
-        return try await drafter.draft(visibleText: visibleText, screenshot: screenshot)
+    /// Shows the tool calls of a request the user is watching (see `Agent.requestEvents`) as steps in the open notch,
+    /// as in the assistant's own runs. Between calls the step the request is part of (`stage`) is the one in progress.
+    private func notchSteps(returningTo stage: (title: String, symbol: String)) -> @Sendable (AgentEvent) -> Void {
+        let generation = stepGeneration
+        return { [weak self] event in
+            Task { @MainActor in
+                guard let self, self.stepGeneration == generation else { return }
+                let notch = self.notch
+                switch event {
+                case .action(let a):
+                    guard let step = AgentActivity.describe(a) else { return }
+                    notch.beginStep(step.title, symbol: step.symbol)
+                case .actionEnded(let failed):
+                    notch.endStep(failed: failed)
+                    notch.beginStep(stage.title, symbol: stage.symbol)
+                default: break
+                }
+            }
+        }
+    }
+
+    /// Drafts the reply a double tap suggested, once the user sent it: from the screen it read, with what they sent as
+    /// the instruction. The draft is shown in the notch with Copy and Insert; nothing reaches their field until Insert.
+    private func draftScreenReply(_ reply: ScreenReply, instruction: String) {
+        guard let rt = runtime else { notch.fail("Not ready: \(startupError ?? "no configuration")"); return }
+        let log = AppLog.shared, started = Date()
+        log.info("double-tap: suggestion sent, drafting")
+        startNotchTask { [self] in
+            notch.beginStep(Self.draftingStep.title, symbol: Self.draftingStep.symbol)
+            let style = rt.paths.writingStyle
+            let drafter = ReplyDrafter(memory: rt.memory, model: rt.assistantModel, writingStyle: { WritingStyle.read(at: style) }, profile: rt.config.profile)
+            do {
+                let draft = try await Agent.$requestEvents.withValue(notchSteps(returningTo: Self.draftingStep)) {
+                    try await drafter.draft(visibleText: reply.visible, screenshot: reply.screenshot, instruction: instruction)
+                }
+                if Task.isCancelled { return }
+                notch.finishDraft(draft.text)
+                log.info("double-tap: draft ready (\(draft.text.count) characters, \(draft.usedItems.count) excerpts, \(Self.elapsed(since: started)))")
+            } catch {
+                if Task.isCancelled { return }
+                log.error("double-tap: could not draft a reply: \(error)")
+                notch.fail("Couldn't draft a reply: \(ErrorText.friendly(error))")
+            }
+        }
     }
 
     /// Copy puts the draft on the clipboard. Insert pastes it into the field the user was in, once the

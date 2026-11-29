@@ -215,25 +215,58 @@ public final class IntentRecognizer: @unchecked Sendable {
 
     // MARK: Time limit
 
-    /// Runs `work`, or gives up after `seconds` and cancels it. Not a task group: a group waits for its children, and a
-    /// model call that ignores cancellation would hold the caller for as long as it likes.
+    /// Runs `work`, or gives up after `seconds` and cancels it; cancelling the caller (Stop) cancels it too, at once.
+    /// Not a task group: a group waits for its children, and a model call that ignores cancellation would hold the caller
+    /// for as long as it likes. Cancelling `work` is what stops the model's program (see `ProcessCanceller`).
     private static func race<T: Sendable>(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            let once = Once()
-            let job = Task {
-                do { let value = try await work(); if once.first() { continuation.resume(returning: value) } }
-                catch { if once.first() { continuation.resume(throwing: error) } }
+        let race = Race<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                guard race.begin(continuation) else { return }   // cancelled before it began: already answered
+                race.start(Task {
+                    do { race.end(.success(try await work())) } catch { race.end(.failure(error)) }
+                })
+                Task {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
+                    race.end(.failure(IntentError.timedOut))
+                }
             }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
-                if once.first() { job.cancel(); continuation.resume(throwing: IntentError.timedOut) }
-            }
+        } onCancel: {
+            race.end(.failure(CancellationError()))
         }
     }
 
-    private final class Once: @unchecked Sendable {
-        private let lock = NSLock(); private var done = false
-        /// True the first time only.
-        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+    /// The first of the work, the time limit and a cancellation to finish answers; the work is cancelled unless it was first.
+    private final class Race<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var outcome: Result<T, Error>?
+        private var job: Task<Void, Never>?
+
+        /// Hands over the work, cancelling it at once when the race is already over.
+        func start(_ job: Task<Void, Never>) {
+            lock.lock(); self.job = job; let over = outcome != nil; lock.unlock()
+            if over { job.cancel() }
+        }
+
+        /// False when it is already over (cancelled first): the continuation has been answered.
+        func begin(_ c: CheckedContinuation<T, Error>) -> Bool {
+            lock.lock()
+            if let outcome { lock.unlock(); c.resume(with: outcome); return false }
+            continuation = c
+            lock.unlock()
+            return true
+        }
+
+        func end(_ result: Result<T, Error>) {
+            lock.lock()
+            guard outcome == nil else { lock.unlock(); return }
+            outcome = result
+            let c = continuation, j = job
+            continuation = nil
+            lock.unlock()
+            if case .failure = result { j?.cancel() }
+            c?.resume(with: result)
+        }
     }
 }

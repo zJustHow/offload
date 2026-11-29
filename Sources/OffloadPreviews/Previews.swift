@@ -126,11 +126,13 @@ struct Previews {
         draft.finishDraft("Hi Mr. Alvarez, Friday at 3pm works for me. The deposit reference is LD-55821, wired on 3 March.", sources: ["Home/Apartment.md", "Lease from Mr. Alvarez about the security deposit"])
         save(scene(draft), "notch-reply-draft")
 
+        // An email draft: short, but many lines. The card grows to fit every line instead of clipping them.
+        let letter = NotchModel(); letter.present(); letter.input = "reply to Professor Kim"; letter.submit()
+        letter.finishDraft("Dear Professor Kim,\n\nThank you for your note about the reading group.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest regards,\nAlex", sources: ["Mail from Professor Kim"])
+        save(scene(letter, height: 480), "notch-reply-draft-letter")
+
         let err = NotchModel(); err.present(); err.input = "x"; err.submit(); err.fail("Claude usage limit reached. Try again later.")
         save(scene(err), "notch-error")
-
-        let compact = NotchModel(); compact.showBackground(status: "Drafting reply…")
-        save(scene(compact), "notch-compact")
 
         // Glow ring at four moments, to check the colors loop seamlessly and drift.
         let ring = HStack(spacing: 28) {

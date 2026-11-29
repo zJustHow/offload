@@ -19,7 +19,8 @@ public enum EMLXParser {
             return parseRFC822(file)  // a bare message without the emlx wrapper
         }
         let start = file.index(after: nl)
-        let end = min(file.endIndex, file.index(start, offsetBy: count))
+        // The count can exceed what we have: scan() reads only the first few KB of each file.
+        let end = file.index(start, offsetBy: count, limitedBy: file.endIndex) ?? file.endIndex
         return parseRFC822(file[start..<end])
     }
 

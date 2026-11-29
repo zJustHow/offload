@@ -111,6 +111,58 @@ final class NotchStepsTests: XCTestCase {
         XCTAssertEqual(o, o.sorted(by: >), "older rows are fainter")
         XCTAssertGreaterThanOrEqual(o.last ?? 0, 0.3, "still readable")
     }
+
+    // MARK: Work the app started itself (a double tap)
+
+    func testWorkTheAppStartsOpensOnTheStepsNotTheNotch() {
+        let m = NotchModel()
+        XCTAssertTrue(m.beginWork(status: "Looking at your screen"))
+        XCTAssertEqual(m.phase, .thinking, "the full surface, with Stop")
+        XCTAssertTrue(m.isShowingWork)
+        m.beginStep("Looking at your screen", symbol: "eye")
+        XCTAssertEqual(m.phase, .working)
+        m.beginStep("Searching memory", symbol: "magnifyingglass")
+        m.endStep()
+        m.beginStep("Working out what you need", symbol: "sparkles")
+        XCTAssertEqual(m.currentStep?.title, "Working out what you need")
+        XCTAssertEqual(m.trail.map(\.title), ["Searching memory", "Looking at your screen"])
+
+        m.finishWork(input: "reply that Friday works")
+        XCTAssertEqual(m.phase, .input)
+        XCTAssertEqual(m.input, "reply that Friday works")
+        XCTAssertTrue(m.activity.isEmpty, "the steps are over once the input opens")
+        XCTAssertFalse(m.isShowingWork)
+    }
+
+    func testWorkTheAppStartsNeverTakesOverWhatTheUserIsDoing() {
+        let m = NotchModel()
+        m.present(); m.input = "half typed"
+        XCTAssertFalse(m.beginWork(status: "Looking at your screen"))
+        XCTAssertEqual(m.phase, .input)
+        XCTAssertEqual(m.input, "half typed")
+
+        let running = working()
+        XCTAssertFalse(running.beginWork(status: "Looking at your screen"), "a task is running")
+        XCTAssertEqual(running.phase, .thinking)
+    }
+
+    func testStoppedWorkStaysClosed() {
+        let m = NotchModel()
+        m.beginWork(status: "Looking at your screen")
+        m.stop()
+        XCTAssertEqual(m.phase, .hidden)
+        XCTAssertFalse(m.isShowingWork)
+        m.finishWork(input: "late")
+        XCTAssertEqual(m.phase, .hidden, "a result that arrives after Stop does not reopen the notch")
+        XCTAssertEqual(m.input, "")
+    }
+
+    func testWorkCanStartOverAFinishedAnswer() {
+        let m = working()
+        m.finish(answer: "done")
+        XCTAssertTrue(m.beginWork(status: "Looking at your screen"))
+        XCTAssertEqual(m.answer, "", "the old answer is cleared")
+    }
 }
 
 extension NotchRenderTests {

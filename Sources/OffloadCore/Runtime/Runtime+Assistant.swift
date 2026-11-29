@@ -24,6 +24,8 @@ public struct AssistantOverrides: Sendable {
     public var planFirst: Bool?
     /// false = ignore the configured MCP servers for this run.
     public var useMCP = true
+    /// Only tools that change nothing may run (see `AgentOptions.readOnly`).
+    public var readOnly = false
     public init() {}
 }
 
@@ -68,6 +70,7 @@ public extension Runtime {
         var options = AgentOptions()
         options.policy = overrides.policy ?? settings.permissions
         options.planFirst = overrides.planFirst ?? settings.planFirst
+        options.readOnly = overrides.readOnly
         options.observer = ToolAudit.logger()
         options.approval = approval
         options.askChoice = askChoice
@@ -75,7 +78,16 @@ public extension Runtime {
         let extras = await assistantExtras(useMCP: overrides.useMCP)
         options.extraTools = extras.tools
         options.hooks = extras.hooks
-        return (Agent(model: assistantModel, memory: memory, computer: computer, confirm: confirm, ask: ask, options: options), extras.notice)
+        return (Agent(model: baseAssistantModel, memory: memory, computer: computer, confirm: confirm, ask: ask, options: options), extras.notice)
+    }
+
+    /// The agent one request is answered through (`ToolingModel`): the assistant's tools and the user's permission
+    /// rules, read-only, with nobody to ask. Anything that would need the user's OK is refused.
+    func makeRequestAgent() async -> Agent {
+        var overrides = AssistantOverrides()
+        overrides.planFirst = false
+        overrides.readOnly = true
+        return await makeAgent(computer: requestComputer?(), confirm: { _ in false }, overrides: overrides).agent
     }
 
     /// Forgets the connections to MCP servers and stops their processes. The next `makeAgent` reconnects.

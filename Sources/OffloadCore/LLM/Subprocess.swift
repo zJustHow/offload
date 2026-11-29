@@ -18,12 +18,15 @@ public final class ProcessCanceller: @unchecked Sendable {
 
     func attach(_ p: Process) {
         lock.lock(); process = p; let already = cancelled; lock.unlock()
-        if already { p.terminate() }
+        if already { cancel() }
     }
 
+    /// Asks the program to quit (SIGTERM), and kills it (SIGKILL) if it is still running two seconds later.
     public func cancel() {
         lock.lock(); cancelled = true; let p = process; lock.unlock()
-        p?.terminate()
+        guard let p else { return }
+        p.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     }
 }
 
@@ -69,6 +72,21 @@ public enum Subprocess {
                 cont.resume(returning: ProcessResult(status: p.terminationStatus, stdout: out, stderr: err, timedOut: timedOut.isSet))
             }
         }
+    }
+
+    /// `run`, stopped as soon as the task awaiting it is cancelled (see `ProcessCanceller`): a model's program does not
+    /// go on working, and using the user's subscription, for an answer nobody is waiting for. Throws `LLMError.cancelled` then.
+    public static func runUntilCancelled(
+        executable: URL, arguments: [String], stdin: Data? = nil, workingDirectory: URL? = nil,
+        environment: [String: String]? = nil, timeout: TimeInterval = 300
+    ) async throws -> ProcessResult {
+        let canceller = ProcessCanceller()
+        let result = try await withTaskCancellationHandler {
+            try await run(executable: executable, arguments: arguments, stdin: stdin, workingDirectory: workingDirectory,
+                          environment: environment, timeout: timeout, canceller: canceller)
+        } onCancel: { canceller.cancel() }
+        if Task.isCancelled { throw LLMError.cancelled }
+        return result
     }
 
     private final class Flag: @unchecked Sendable {

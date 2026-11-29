@@ -76,13 +76,14 @@ final class EgressRedactionTests: XCTestCase {
         let rt = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: hosted)
         _ = try await rt.assistantModel.complete(system: "s", user: text)
         XCTAssertEqual(hosted.requests.map { $0.messages.last?.text }, ["card [REDACTED:card]"])
-        XCTAssertTrue(rt.assistantModel is RedactingModel)
+        XCTAssertTrue(rt.baseAssistantModel is RedactingModel)
+        XCTAssertTrue((rt.assistantModel as? ToolingModel)?.inner is RedactingModel, "requests with tools are redacted on their way out too")
         XCTAssertEqual(rt.assistantModel.name, "hosted")
 
         let onMac = try Runtime(paths: AppPaths(support: home.appendingPathComponent("local")), config: cfg, assistant: local)
         _ = try await onMac.assistantModel.complete(system: "s", user: text)
         XCTAssertEqual(local.requests.first?.messages.last?.text, text, "a model on this Mac is not restricted")
-        XCTAssertFalse(onMac.assistantModel is RedactingModel)
+        XCTAssertFalse(onMac.baseAssistantModel is RedactingModel)
     }
 
     func testFactoriesWrapRemoteEndpointsOnly() throws {

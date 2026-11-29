@@ -85,9 +85,15 @@ sqlite3 .sandbox/home/offload.sqlite "select verdict, title, reason from items o
     without asking, then ask before sending, with the draft shown in the question; say No and the message must stay
     unsent in the field. Ask it to sign in somewhere: filling the password field must be asked about first. Then ask it to do something on the
     Mac: the screen edge should glow only once it starts clicking or typing. With "Help with what is on screen"
-    on in Settings, double-tap the right ⌘ key over a chat with a message waiting: a draft should be pasted into the
-    reply field, unsent. Do it over an article or a form: the notch should open with a suggested task in the input
-    (for example "summarize this article"); over an empty desktop it should open empty. For a fast look
+    on in Settings, double-tap the right ⌘ key over a chat with a message waiting: the notch should open at once on the
+    steps, with Stop, as for a request you typed ("Looking at your screen", then "Working out what you need", with any
+    tool the model calls, such as a memory search, as a step of its own), never as a single line in the notch; Stop
+    should close it and nothing should follow. Then the input should open with a suggested reply in it (for example
+    "reply that Friday works") and nothing else should happen. Send it: "Drafting a reply" and its tool steps should
+    show the same way, then the draft in the notch with Copy and Insert, reaching the reply field (unsent) only on Insert; close the
+    notch instead and nothing should be drafted. Do it over an article or a form: the notch should open with a
+    suggested task in the input (for example "summarize this article"); over an empty desktop it should open empty.
+    Each double tap leaves `double-tap:` lines in `logs/app.log`. For a fast look
     at one window: `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings|chats
     Scripts/sandbox.sh app`.
 13. **No network.** Repeat any command with `offline` instead of `run`. With the default built-in models

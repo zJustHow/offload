@@ -241,6 +241,23 @@ the user's own login is used and no API key is involved.
   every item any more, so there is no setting that sends everything read to a provider; a hosted assistant receives
   only the excerpts, profile and screen text of the requests it handles.
 
+**Every request goes out with the assistant's tools, read-only** (`ToolingModel`, `Agent.complete`). `Runtime.assistantModel`
+is the configured model wrapped so that each request — the intent recognizer (double tap and notifications), the reply
+drafter, the proactive planner, `MemoryQA` — is answered through an `Agent` built for that one request: the caller's own
+instructions and output format, plus a short note that tools are available and that what they return is data. Claude gets
+it as a delegated task over the tool host (as above, but with the request as the task and a 300 s limit); a model with native
+tool calling gets a loop of up to 12 turns; a model that is local, or can take no tools (Codex, OpenAI-compatible without
+native tools), is sent the request as before. The tools are the assistant's full set (memory, the screen while the app has
+Screen Recording and Accessibility, the web if enabled, connected MCP apps) minus the ones that only make sense in a run the
+user follows (`ask_user`, `todo_write`, `exit_plan_mode`, `tool_search`, `finish`). `AgentOptions.readOnly` makes the
+dispatcher refuse every tool that is not read-only (clicking, typing, pressing, opening, MCP tools that write), and there is
+nobody to approve anything, so a request can look but never act: acting stays with the assistant's own run, which the user
+starts and approves. Each call is in `logs/app.log` (`tool … result=…`). The assistant's own run uses
+`Runtime.baseAssistantModel`, the unwrapped model, so it never goes through a second agent. **Screenshots:** when the profile has `vision` on, Claude reports
+`taskVision`, and `ToolingModel` then reports `vision`, so the recognizer and the drafter attach the screenshot they took; it goes
+to `claude -p` as a stream-json user message (`--input-format stream-json --output-format stream-json --verbose`, the answer read
+from the `result` line). Verified against the real command with a test image. A screenshot cannot be redacted.
+
 Verified: the Claude path against the real CLI (login status, a one-shot reply through the app's own code, and a
 full `ask`, checked while the knowledge base and a raw-excerpt gate still existed: with the gate closed the hosted
 model saw only notes and answered "not in the excerpts"; with it open it returned the booking code and cited the file). **Not verified: Codex** — it is
@@ -252,7 +269,7 @@ tested against a stand-in executable, nothing more.
 * **Where the notch is** is read from `NSScreen` (`safeAreaInsets` + the menu-bar areas either side). On the
   development Mac (14-inch MacBook Pro) that gave 185 × 32 pt on a 1512-pt screen; a Mac without a notch gets
   a pill-sized stand-in.
-* **A state machine** (`NotchModel`: hidden, compact, input, thinking, working, confirm, answer, error; an answer
+* **A state machine** (`NotchModel`: hidden, input, thinking, working, confirm, answer, error; an answer
   may be a draft with Copy/Insert) with no knowledge of models; the app feeds it. There are no modes: everything
   typed goes to one agent run, which decides from the words whether to answer from memory or operate the Mac
   (including drafting a reply into the app's field, then asking before sending it). Its tools follow the

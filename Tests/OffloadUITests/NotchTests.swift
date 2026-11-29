@@ -35,16 +35,13 @@ final class NotchGeometryTests: XCTestCase {
     /// and keeps its proportions.
     func testEverySizeFollowsTheRealNotch() {
         let notches = [CGSize(width: 160, height: 30), CGSize(width: 185, height: 32), CGSize(width: 200, height: 38), CGSize(width: 250, height: 44)]
-        let open: [NotchModel.Phase] = [.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt]
+        let open = NotchModel.Phase.allCases.filter { $0 != .hidden }
         for notch in notches {
             XCTAssertEqual(NotchLayout.size(phase: .hidden, notch: notch), notch, "hidden is the notch itself")
-            XCTAssertEqual(NotchLayout.size(phase: .compact, notch: notch).height, notch.height)
-            XCTAssertEqual(NotchLayout.size(phase: .compact, notch: notch).width, notch.width + 208, "a fixed wing either side of the camera")
             let hidden = NotchLayout.radii(phase: .hidden, notchHeight: notch.height)
             XCTAssertEqual(hidden.bottom, notch.height / 3, accuracy: 0.001, "the hardware notch's own corner")
-            XCTAssertEqual(NotchLayout.radii(phase: .compact, notchHeight: notch.height).bottom, hidden.bottom, accuracy: 0.001)
             for phase in open {
-                let s = NotchLayout.size(phase: phase, notch: notch, steps: 4, answerLength: 300, checklist: 9, planLines: 20, options: 9)
+                let s = NotchLayout.size(phase: phase, notch: notch, steps: 4, answer: prose(300), checklist: 9, planLines: 20, options: 9)
                 XCTAssertGreaterThanOrEqual(s.width - notch.width, 235, "\(phase) at \(notch): the shoulders clear the notch")
                 XCTAssertLessThanOrEqual(s.width, NotchLayout.maxWidth, "\(phase) at \(notch)")
                 XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(phase) at \(notch)")
@@ -65,7 +62,7 @@ final class NotchGeometryTests: XCTestCase {
         // A wider notch gets a wider surface, and a long answer then needs fewer lines.
         let wide = CGSize(width: 250, height: 32)
         XCTAssertGreaterThan(NotchLayout.size(phase: .input, notch: wide).width, 500)
-        XCTAssertLessThanOrEqual(NotchLayout.size(phase: .answer, notch: wide, answerLength: 300).height, NotchLayout.size(phase: .answer, notch: mbp, answerLength: 300).height)
+        XCTAssertLessThanOrEqual(NotchLayout.size(phase: .answer, notch: wide, answer: prose(300)).height, NotchLayout.size(phase: .answer, notch: mbp, answer: prose(300)).height)
     }
 
     func testMacsWithoutANotchGetACenteredPill() {
@@ -91,31 +88,64 @@ final class NotchGeometryTests: XCTestCase {
 
     func testLayoutNeverShrinksBelowTheNotchAndAnswersGrowThenCap() {
         let notch = CGSize(width: 185, height: 32)
-        for phase in [NotchModel.Phase.hidden, .compact, .input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
-            let s = NotchLayout.size(phase: phase, notch: notch, steps: 3, answerLength: 200, checklist: 9, planLines: 20, options: 9)
+        for phase in NotchModel.Phase.allCases {
+            let s = NotchLayout.size(phase: phase, notch: notch, steps: 3, answer: prose(200), checklist: 9, planLines: 20, options: 9)
             XCTAssertGreaterThanOrEqual(s.width, notch.width, "\(phase)")
             XCTAssertGreaterThanOrEqual(s.height, notch.height, "\(phase)")
             XCTAssertLessThanOrEqual(s.width, NotchView.canvas.width - 60, "\(phase): leave room around the surface")
             XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(phase)")
         }
-        let short = NotchLayout.size(phase: .answer, notch: notch, answerLength: 40).height
-        let long = NotchLayout.size(phase: .answer, notch: notch, answerLength: 600).height
-        let huge = NotchLayout.size(phase: .answer, notch: notch, answerLength: 60_000).height
+        let short = NotchLayout.size(phase: .answer, notch: notch, answer: prose(40)).height
+        let long = NotchLayout.size(phase: .answer, notch: notch, answer: prose(600)).height
+        let huge = NotchLayout.size(phase: .answer, notch: notch, answer: prose(60_000)).height
         XCTAssertLessThan(short, long)
-        XCTAssertEqual(huge, 32 + 380, "capped; longer answers scroll")
+        XCTAssertEqual(huge, 32 + NotchLayout.maxAnswerHeight, "capped; longer answers scroll")
+        XCTAssertTrue(NotchLayout.answerScrolls(prose(60_000), notch: notch))
+        XCTAssertFalse(NotchLayout.answerScrolls(prose(40), notch: notch))
         XCTAssertGreaterThan(NotchLayout.size(phase: .working, notch: notch, steps: 4).height, NotchLayout.size(phase: .working, notch: notch, steps: 1).height)
         XCTAssertEqual(NotchLayout.size(phase: .working, notch: notch, steps: 99).height, NotchLayout.size(phase: .working, notch: notch, steps: 4).height)
-        XCTAssertGreaterThan(NotchLayout.radii(phase: .input).bottom, NotchLayout.radii(phase: .compact).bottom, "tight when tucked in, generous when open")
+        XCTAssertGreaterThan(NotchLayout.radii(phase: .input).bottom, NotchLayout.radii(phase: .hidden).bottom, "tight when tucked in, generous when open")
+    }
+
+    /// Only the input and a question have a field, so only they show the caret; it goes the moment the user sends.
+    func testOnlySurfacesWithAFieldShowTheCaret() {
+        XCTAssertEqual(NotchModel.Phase.allCases.filter(NotchLayout.hasTextField), [.input, .question])
+    }
+
+    /// The card is sized from a measurement of the answer, so the measurement has to match what SwiftUI
+    /// draws: a point short per line and the last line is dropped.
+    @MainActor func testAnswerMeasurementMatchesWhatIsDrawn() {
+        let letter = "Dear Professor Kim,\n\nThank you for your note.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest,\nAlex"
+        for text in [letter, "One line.", prose(400)] {
+            let drawn = Text(text).font(.system(size: NotchLayout.answerFontSize)).lineSpacing(NotchLayout.answerLineSpacing)
+                .frame(width: 496).fixedSize(horizontal: false, vertical: true)
+            XCTAssertLessThanOrEqual(NSHostingView(rootView: drawn).fittingSize.height, NotchLayout.textHeight(text, width: 496), text)
+        }
+    }
+
+    /// A drafted email is short but full of line breaks. Sized by its length alone, the card was too
+    /// short, and the text ran under the buttons instead of the card growing (or scrolling).
+    func testAnswerCardGrowsForLineBreaksUntilItsMaximum() {
+        let notch = CGSize(width: 185, height: 32)
+        let oneLine = "Dear Professor Kim, thank you for the note."
+        let letter = (["Dear Professor Kim,", "", "Thank you for the note.", "", "I can meet on Tuesday.", "", "Best,", "Alex"]).joined(separator: "\n")
+        XCTAssertLessThan(letter.count, 120, "short by length")
+        let flat = NotchLayout.size(phase: .answer, notch: notch, answer: oneLine).height
+        let tall = NotchLayout.size(phase: .answer, notch: notch, answer: letter).height
+        XCTAssertGreaterThan(tall, flat + 5 * 18, "every line of the letter gets room")
+        XCTAssertFalse(NotchLayout.answerScrolls(letter, notch: notch), "it fits, so it does not scroll")
+        let long = Array(repeating: letter, count: 6).joined(separator: "\n\n")
+        XCTAssertEqual(NotchLayout.size(phase: .answer, notch: notch, answer: long).height, notch.height + NotchLayout.maxAnswerHeight)
+        XCTAssertTrue(NotchLayout.answerScrolls(long, notch: notch), "past the maximum it scrolls")
     }
 }
 
 final class GlassFadeTests: XCTestCase {
     func testEveryOpenSurfaceFadesToGlass() {
-        for phase in [NotchModel.Phase.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
+        for phase in NotchModel.Phase.allCases where phase != .hidden {
             XCTAssertTrue(NotchLayout.fadesToGlass(phase: phase), "\(phase)")
         }
         XCTAssertFalse(NotchLayout.fadesToGlass(phase: .hidden), "solid black, to merge into the hardware notch")
-        XCTAssertFalse(NotchLayout.fadesToGlass(phase: .compact), "the menu-bar strip is only as tall as the notch")
     }
 
     func testTheTopStaysSolidWhereTheSurfaceMeetsTheNotch() {
@@ -180,10 +210,6 @@ final class NotchModelTests: XCTestCase {
         XCTAssertTrue(m.closesOnClickAway, "reading an answer")
         m.fail("No model")
         XCTAssertTrue(m.closesOnClickAway, "an error")
-        m.dismiss()
-        m.showBackground(status: "Reading mail")
-        XCTAssertEqual(m.phase, .compact)
-        XCTAssertFalse(m.closesOnClickAway, "the menu-bar status is not a panel")
         m.dismiss()
         m.present(); m.input = "archive old mail"; m.submit()
         m.addStep("Opening Mail")
@@ -477,15 +503,11 @@ final class NotchModelTests: XCTestCase {
         XCTAssertNil(secondResult)
     }
 
-    func testStopFailAndBackgroundBehaviour() async {
+    func testStopAndFailBehaviour() async {
         let m = NotchModel()
         var stopped = 0, dismissed = 0
         m.onStop = { stopped += 1 }; m.onDismiss = { dismissed += 1 }
-        m.showBackground(status: "Drafting…")
-        XCTAssertEqual(m.phase, .compact)
-        m.present()
-        XCTAssertEqual(m.phase, .input, "the user can open the assistant over a background activity")
-        m.input = "x"; m.submit()
+        m.present(); m.input = "x"; m.submit()
         m.stop()
         XCTAssertEqual(stopped, 1)
         XCTAssertEqual(m.phase, .hidden)
@@ -499,8 +521,6 @@ final class NotchModelTests: XCTestCase {
         XCTAssertFalse(pendingResult)
         XCTAssertEqual(m.phase, .error)
         XCTAssertEqual(m.errorText, "Claude usage limit reached")
-        m.showBackground(status: "ignored while an error is showing")
-        XCTAssertEqual(m.phase, .error)
     }
 }
 
@@ -585,7 +605,6 @@ final class NotchRenderTests: XCTestCase {
         let w = Int(NotchView.canvas.width), h = Int(NotchView.canvas.height)
         func model(_ setup: (NotchModel) -> Void) -> NotchModel { let m = NotchModel(); setup(m); return m }
         let states: [(String, NotchModel)] = [
-            ("compact", model { $0.showBackground(status: "Drafting reply…") }),
             ("input", model { $0.present() }),
             ("thinking", model { $0.present(); $0.input = "q"; $0.submit() }),
             ("working", model { $0.present(); $0.input = "x"; $0.submit(); $0.addStep("Opening Mail")
@@ -616,7 +635,7 @@ final class NotchRenderTests: XCTestCase {
         let answer = NotchModel(); answer.present(); answer.input = "q"; answer.submit(); answer.finish(answer: String(repeating: "word ", count: 400))
         let img = try XCTUnwrap(render(answer))
         XCTAssertEqual(img.pixelsWide, Int(NotchView.canvas.width))
-        let s = NotchLayout.size(phase: .answer, notch: geo.rect.size, answerLength: 2_000)
+        let s = NotchLayout.size(phase: .answer, notch: geo.rect.size, answer: prose(2_000))
         XCTAssertLessThanOrEqual(s.height + 40, NotchView.canvas.height)
     }
 
@@ -890,4 +909,9 @@ final class NotchPanelAppearanceTests: XCTestCase {
         XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua,
                        "light mode would draw the field's placeholder and text in near-black on the black surface")
     }
+}
+
+/// Ordinary prose about `characters` long.
+func prose(_ characters: Int) -> String {
+    String(String(repeating: "the quick brown fox jumps over a lazy dog ", count: characters / 42 + 1).prefix(characters))
 }

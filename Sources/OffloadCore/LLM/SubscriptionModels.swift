@@ -13,6 +13,9 @@ import Foundation
 /// with a `MemoryServer` the command is wired to Offload's own read-only MCP server and may call exactly
 /// its four memory tools. It still has no built-in tools (no shell, no files, no web), and what the server
 /// returns is redacted by the server.
+///
+/// In the app this model is reached through `ToolingModel`, which sends each request as a task (`runTask`) with the
+/// assistant's tools, read-only, behind the tool host; `complete` itself is what is left for a caller that asks for no tools.
 public struct ClaudeCLIModel: LanguageModel {
     public let name: String
     public let capabilities: ModelCapabilities
@@ -82,8 +85,11 @@ public struct ClaudeCLIModel: LanguageModel {
     /// with the app's bridge as the one MCP server and exactly the tools it offers allowed.
     /// `configFile` holds the MCP configuration (with the token in it), in a private folder: a command line can be
     /// read by other users with `ps`, a 0600 file in a 0700 folder cannot.
-    static func taskArguments(_ task: DelegatedTask, model: String?, configFile: URL) -> [String] {
-        var args = ["-p", "--output-format", "json", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]
+    /// `withImages`: the task goes in as a stream-json user message, the only way `claude -p` takes pictures, and the
+    /// answer comes back as a stream whose `result` line `parse` picks out.
+    static func taskArguments(_ task: DelegatedTask, model: String?, configFile: URL, withImages: Bool = false) -> [String] {
+        var args = ["-p"] + (withImages ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"])
+        args += ["--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]
         args += ["--mcp-config", configFile.path, "--allowedTools", task.tools.map { "mcp__\(MemoryServer.serverName)__\($0)" }.joined(separator: ",")]
         if let model, !model.isEmpty { args += ["--model", model] }
         if !task.system.isEmpty { args += ["--system-prompt", task.system] }
@@ -97,10 +103,10 @@ public struct ClaudeCLIModel: LanguageModel {
     }
 
     public func complete(_ request: CompletionRequest) async throws -> String {
-        let (system, prompt) = Self.flatten(request.messages)
+        let (system, prompt) = request.messages.flattened
         let scratch = try Subprocess.makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let result = try await Subprocess.run(
+        let result = try await Subprocess.runUntilCancelled(
             executable: executable, arguments: Self.arguments(system: system, model: model, memoryServer: request.lookups ? memoryServer : nil), stdin: Data(prompt.utf8),
             workingDirectory: scratch, environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: timeout)
         return try Self.parse(result)
@@ -113,27 +119,33 @@ public struct ClaudeCLIModel: LanguageModel {
         let configFile = scratch.appendingPathComponent("mcp.json")
         try Data(helper.bridgeConfiguration(task.endpoint).utf8).write(to: configFile, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configFile.path)
-        let canceller = ProcessCanceller()
-        let result = try await withTaskCancellationHandler {
-            try await Subprocess.run(
-                executable: executable, arguments: Self.taskArguments(task, model: model, configFile: configFile), stdin: Data(task.task.utf8), workingDirectory: scratch,
-                environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: task.timeout, canceller: canceller)
-        } onCancel: { canceller.cancel() }
-        if Task.isCancelled { throw LLMError.cancelled }
+        let sendsImages = capabilities.taskVision && !task.images.isEmpty
+        let result = try await Subprocess.runUntilCancelled(
+            executable: executable, arguments: Self.taskArguments(task, model: model, configFile: configFile, withImages: sendsImages),
+            stdin: sendsImages ? Self.streamInput(task) : Data(task.task.utf8), workingDirectory: scratch,
+            environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: task.timeout)
         return try Self.parse(result)
     }
 
-    static func flatten(_ messages: [ChatMessage]) -> (system: String?, prompt: String) {
-        let system = messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
-        let turns = messages.filter { $0.role != .system }
-        let prompt = turns.count == 1 ? turns[0].text : turns.map { ($0.role == .user ? "User: " : "Assistant: ") + $0.text }.joined(separator: "\n\n")
-        return (system.isEmpty ? nil : system, prompt)
+    /// The task with its pictures, as one stream-json user message.
+    static func streamInput(_ task: DelegatedTask) -> Data {
+        var content = task.images.map(AnthropicModel.imageBlock)
+        content.append(["type": "text", "text": task.task])
+        let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
+        var line = (try? JSONSerialization.data(withJSONObject: message)) ?? Data()
+        line.append(0x0A)
+        return line
     }
 
     static func parse(_ r: ProcessResult) throws -> String {
         if r.timedOut { throw LLMError.unavailable("claude timed out") }
         // Even failures come back as a JSON result object; prefer its message over raw stderr.
-        if let obj = JSONExtract.firstObject(in: r.stdoutText), let text = obj["result"] as? String {
+        // `json` output is one object; `stream-json` is one per line, and the answer is in the `result` one.
+        let hasResult: ([String: Any]?) -> Bool = { $0?["result"] is String }
+        let whole = JSONExtract.firstObject(in: r.stdoutText)
+        let found = hasResult(whole) ? whole
+            : r.stdoutText.split(separator: "\n").reversed().lazy.map { JSONExtract.firstObject(in: String($0)) }.first(where: hasResult) ?? nil
+        if let obj = found, let text = obj["result"] as? String {
             if (obj["is_error"] as? Bool) == true { throw LLMError.badResponse(describeFailure(text)) }
             return text
         }
@@ -200,7 +212,7 @@ public struct CodexCLIModel: LanguageModel {
     }
 
     public func complete(_ request: CompletionRequest) async throws -> String {
-        let (system, prompt) = ClaudeCLIModel.flatten(request.messages)
+        let (system, prompt) = request.messages.flattened
         let full = (system.map { "[Instructions]\n\($0)\n\n[Request]\n" } ?? "") + prompt
         let scratch = try Subprocess.makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -212,7 +224,7 @@ public struct CodexCLIModel: LanguageModel {
             }
         }
         let out = scratch.appendingPathComponent("last-message.txt")
-        let r = try await Subprocess.run(
+        let r = try await Subprocess.runUntilCancelled(
             executable: executable, arguments: Self.arguments(model: model, outputFile: out, images: imageURLs), stdin: Data(full.utf8),
             workingDirectory: scratch, environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: timeout)
         if r.timedOut { throw LLMError.unavailable("codex timed out") }
