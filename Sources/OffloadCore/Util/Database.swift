@@ -23,6 +23,7 @@ public extension SQLValue {
     static func int(_ v: Int) -> SQLValue { .int(Int64(v)) }
     static func opt(_ v: String?) -> SQLValue { v.map { .text($0) } ?? .null }
     static func opt(_ v: Double?) -> SQLValue { v.map { .double($0) } ?? .null }
+    static func opt(_ v: Int?) -> SQLValue { v.map { .int(Int64($0)) } ?? .null }
     static func bool(_ v: Bool) -> SQLValue { .int(v ? 1 : 0) }
 }
 
@@ -53,6 +54,7 @@ public struct Row {
     }
     public func optText(_ i: Int32) -> String? { isNull(i) ? nil : text(i) }
     public func optDouble(_ i: Int32) -> Double? { isNull(i) ? nil : double(i) }
+    public func optInt(_ i: Int32) -> Int64? { isNull(i) ? nil : int(i) }
     public func blob(_ i: Int32) -> Data {
         guard let p = sqlite3_column_blob(stmt, i) else { return Data() }
         return Data(bytes: p, count: Int(sqlite3_column_bytes(stmt, i)))

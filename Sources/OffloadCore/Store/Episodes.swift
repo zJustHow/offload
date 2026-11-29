@@ -49,15 +49,27 @@ public struct Episode: Sendable, Equatable, Identifiable {
     public var action: String?
     /// The personal model's estimate that an offer of help would be accepted, at decision time (to check calibration).
     public var score: Double?
+    /// For a notification, what the rules said first (`intervene`, `digest`, `ignore`). Never replaced: `proposed`
+    /// moves on as later steps decide, and this is what they started from.
+    public var verdict: String?
+    /// What the intent recognizer made of it: the kind of help (`reply`, `followUp`…), or `none` when it found nothing to
+    /// help with. nil when it never looked (the rules or the learned model decided first).
+    public var intent: String?
+    /// The task the recognizer predicted the user would ask for (redacted and capped), or nil when it did not say.
+    public var predictedTask: String?
+    /// For an offer the user accepted: whether they sent the predicted task as it was (true) or changed it (false).
+    public var taskKept: Bool?
 
     public init(
         id: String, createdAt: Date = Date(), origin: String, app: String, sender: String = "", thread: String = "",
         proposed: String? = nil, outcome: EpisodeOutcome = .pending,
-        outcomeAt: Date? = nil, action: String? = nil, score: Double? = nil
+        outcomeAt: Date? = nil, action: String? = nil, score: Double? = nil,
+        verdict: String? = nil, intent: String? = nil, predictedTask: String? = nil, taskKept: Bool? = nil
     ) {
         self.id = id; self.createdAt = createdAt; self.origin = origin; self.app = app; self.sender = sender
         self.thread = thread; self.proposed = proposed; self.outcome = outcome
         self.outcomeAt = outcomeAt; self.action = action; self.score = score
+        self.verdict = verdict; self.intent = intent; self.predictedTask = predictedTask; self.taskKept = taskKept
     }
 }
 
@@ -201,9 +213,37 @@ extension KnowledgeStore {
         }
     }
 
+    /// The verdict, the recognized intent and the predicted task each have a column of their own. Before, all three went
+    /// through `proposed`, each replacing the one before, and "task kept / changed" was written after it. Rows from then
+    /// are filled in once from what `proposed` still says: a row the recognizer or the learned model looked at had been let
+    /// through by the rules, so its verdict was `intervene`. A predicted task from then was never kept, and stays unknown.
+    func ensureIntentColumns() throws {
+        let have = Set(try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) }))
+        for (column, type) in [("verdict", "TEXT"), ("intent", "TEXT"), ("predicted", "TEXT"), ("task_kept", "INTEGER")] where !have.contains(column) {
+            try db.exec("ALTER TABLE episodes ADD COLUMN \(column) \(type)")
+        }
+        guard try db.scalarText("SELECT value FROM meta WHERE key='episodes.intent-columns'") == nil else { return }
+        let rows = try db.query("SELECT id, COALESCE(proposed, '') FROM episodes WHERE origin = 'notification'", []) { ($0.text(0), $0.text(1)) }
+        try db.transaction {
+            for (id, proposed) in rows {
+                var verdict: String?, intent: String?, kept: Bool?
+                var head = proposed
+                if let r = head.range(of: " · task kept") { kept = true; head = String(head[..<r.lowerBound]) }
+                else if let r = head.range(of: " · task changed") { kept = false; head = String(head[..<r.lowerBound]) }
+                if ["intervene", "digest", "ignore"].contains(head) { verdict = head }
+                else if head.hasPrefix("offer: ") || head.hasPrefix("skip: ") { verdict = "intervene" }
+                if head == "skip: nothing to help with" { intent = "none" } else { intent = Self.offeredKind(head)?.rawValue }
+                try db.run(
+                    "UPDATE episodes SET verdict = COALESCE(verdict, ?), intent = COALESCE(intent, ?), task_kept = COALESCE(task_kept, ?), proposed = ? WHERE id = ?",
+                    [.opt(verdict), .opt(intent), .opt(kept.map { $0 ? 1 : 0 }), .text(head), .text(id)])
+            }
+            try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('episodes.intent-columns', '1')")
+        }
+    }
+
     // MARK: Keys
 
-    private func episodeSalt() throws -> String {
+    func episodeSalt() throws -> String {
         if let salt = try db.scalarText("SELECT value FROM meta WHERE key='episodes.salt'") { return salt }
         var generator = SystemRandomNumberGenerator()
         let salt = (0..<4).map { _ in String(format: "%016llx", generator.next() as UInt64) }.joined()
@@ -241,13 +281,15 @@ extension KnowledgeStore {
         let terms = try titleAndBody.map { EpisodeTerms.encode(title: $0.title, body: $0.body, salt: try episodeSalt()) } ?? ""
         try db.run(
             """
-            INSERT INTO episodes(id,created_at,origin,app,sender,thread,proposed,outcome,outcome_at,action,score,terms)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO episodes(id,created_at,origin,app,sender,thread,proposed,outcome,outcome_at,action,score,terms,verdict,intent,predicted,task_kept)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO NOTHING
             """,
             [.text(e.id), .double(Clock.epoch(e.createdAt)), .text(e.origin), .text(e.app), .text(e.sender), .text(e.thread),
              .opt(Self.clean(e.proposed, limit: 200)), .text(e.outcome.rawValue),
-             .opt(e.outcomeAt.map(Clock.epoch)), .opt(Self.clean(e.action, limit: Self.actionLimit)), .opt(e.score), .text(terms)])
+             .opt(e.outcomeAt.map(Clock.epoch)), .opt(Self.clean(e.action, limit: Self.actionLimit)), .opt(e.score), .text(terms),
+             .opt(Self.clean(e.verdict, limit: 40)), .opt(Self.clean(e.intent, limit: 40)), .opt(Self.clean(e.predictedTask)),
+             .opt(e.taskKept.map { $0 ? 1 : 0 })])
     }
 
     /// Sets the outcome. `onlyIfPending` is for expiries and sweeps, which must never undo an answer.
@@ -265,6 +307,20 @@ extension KnowledgeStore {
     /// once a closer look has changed the verdict, for instance that there turned out to be nothing to help with.
     public func setProposed(id: String, _ text: String) throws {
         try db.run("UPDATE episodes SET proposed = ? WHERE id = ?", [.opt(Self.clean(text, limit: 200)), .text(id)])
+    }
+
+    /// What the intent recognizer made of a notification: the kind of help, or `none`, and the task it predicted the user
+    /// would ask for (redacted and capped). `proposed` is left to its caller.
+    public func setIntent(id: String, _ intent: NotificationIntent) throws {
+        let task = intent.task.trimmingCharacters(in: .whitespacesAndNewlines)
+        try db.run(
+            "UPDATE episodes SET intent = ?, predicted = ? WHERE id = ?",
+            [.text(intent.worthHelping ? intent.kind.rawValue : "none"), .opt(Self.clean(task.isEmpty ? nil : task)), .text(id)])
+    }
+
+    /// Whether the user sent an accepted offer's predicted task as it was, or changed it first.
+    public func setTaskKept(id: String, _ kept: Bool) throws {
+        try db.run("UPDATE episodes SET task_kept = ? WHERE id = ?", [.int(kept ? 1 : 0), .text(id)])
     }
 
     /// The user asked the assistant for something (`surface`: "offload.assistant" for the notch, or the command line's "offload.do", "offload.ask", "offload.draft"). That is
@@ -301,13 +357,14 @@ extension KnowledgeStore {
 
     // MARK: Read
 
-    private static let episodeColumns = "id,created_at,origin,app,sender,thread,proposed,outcome,outcome_at,action,score"
+    private static let episodeColumns = "id,created_at,origin,app,sender,thread,proposed,outcome,outcome_at,action,score,verdict,intent,predicted,task_kept"
 
     private static func readEpisode(_ r: Row) -> Episode {
         Episode(
             id: r.text(0), createdAt: Clock.date(r.double(1)), origin: r.text(2), app: r.text(3), sender: r.text(4), thread: r.text(5),
             proposed: r.optText(6), outcome: outcome(r.text(7)),
-            outcomeAt: r.optDouble(8).map(Clock.date), action: r.optText(9), score: r.optDouble(10))
+            outcomeAt: r.optDouble(8).map(Clock.date), action: r.optText(9), score: r.optDouble(10),
+            verdict: r.optText(11), intent: r.optText(12), predictedTask: r.optText(13), taskKept: r.optInt(14).map { $0 != 0 })
     }
 
     /// The outcome a stored word stands for. The words earlier versions wrote (two kinds of expiry, `edited`, the two that

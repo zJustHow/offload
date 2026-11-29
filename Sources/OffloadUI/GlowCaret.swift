@@ -9,7 +9,7 @@ import AppKit
 /// view lives in the window's content view, not inside the text field, because the field clips its
 /// subviews and would cut the glow off.
 @MainActor
-final class GlowCaret {
+public final class GlowCaret {
     private weak var window: NSWindow?
     private let caret = GlowCaretView()
     private var observers: [NSObjectProtocol] = []
@@ -21,7 +21,7 @@ final class GlowCaret {
     /// field (opening, resizing, a transition) without telling the text view, so no notification fires.
     private var tracker: Timer?
 
-    init(window: NSWindow) {
+    public init(window: NSWindow) {
         self.window = window
         let nc = NotificationCenter.default
         for name in [NSTextView.didChangeSelectionNotification, NSText.didChangeNotification, NSText.didBeginEditingNotification] {
@@ -48,7 +48,7 @@ final class GlowCaret {
         }
     }
 
-    func invalidate() {
+    public func invalidate() {
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
         responderObservation = nil
         tracker?.invalidate(); tracker = nil
@@ -72,7 +72,7 @@ final class GlowCaret {
 
     private func update(restart: Bool) {
         guard let window, window.isVisible, window.isKeyWindow, let host = window.contentView,
-              let tv = window.firstResponder as? NSTextView, tv.isFieldEditor else {
+              let tv = window.firstResponder as? NSTextView, tv.isEditable else {
             caret.hide(); tracker?.invalidate(); tracker = nil; return
         }
         if tracker == nil {
@@ -85,7 +85,7 @@ final class GlowCaret {
         watchScrolling(of: tv)
         guard let rect = Self.caretRect(of: tv, in: host) else { caret.hide(); return }
         if caret.superview !== host || host.subviews.last !== caret { host.addSubview(caret, positioned: .above, relativeTo: nil) }
-        caret.place(at: rect, restartBlink: restart)
+        caret.place(at: rect, side: GlowCaretView.Side(text: tv.string, location: tv.selectedRange().location), restartBlink: restart)
     }
 
     /// A long line scrolls inside the field, which moves the caret without changing the selection.
@@ -108,12 +108,14 @@ final class GlowCaret {
             let screen = tv.firstRect(forCharacterRange: sel, actualRange: nil)
             if screen.height > 0 { local = tv.convert(window.convertFromScreen(screen), from: nil) }
         }
-        // An empty field has no line to measure; the caret sits at the start of where text would go.
+        // An empty field has no line to measure; the caret sits at the start of where text would go: centered in a
+        // one-line field, on the first line of a multi-line editor.
         if local == nil {
             let font = tv.font ?? .systemFont(ofSize: 13)
             let h = min(font.ascender - font.descender, tv.bounds.height)
             let x = tv.textContainerInset.width + (tv.textContainer?.lineFragmentPadding ?? 0)
-            local = NSRect(x: x, y: (tv.bounds.height - h) / 2, width: 0, height: h)
+            let top = tv.isFlipped ? tv.textContainerInset.height : tv.bounds.height - tv.textContainerInset.height - h
+            local = NSRect(x: x, y: tv.isFieldEditor ? (tv.bounds.height - h) / 2 : top, width: 0, height: h)
         }
         guard let r = local, tv.visibleRect.insetBy(dx: -2, dy: -2).contains(NSPoint(x: r.minX, y: r.midY)) else { return nil }
         return host.convert(r, from: tv)
@@ -123,14 +125,14 @@ final class GlowCaret {
 /// A white bar with a soft warm glow around it. Click-through; it only draws.
 final class GlowCaretView: NSView {
     static let width: CGFloat = 2
-    /// The glow, after Spotlight's caret: a warm gold light that is strongest along the lower half of
+    /// The glow, after Spotlight's caret, in `Lumen`'s colors: a warm gold light that is strongest along the lower half of
     /// the bar, a faint warm white hugging it, and a hint of cool blue-white at the top. Each is a soft
     /// shape wider than the bar (a 2-pt line's own shadow is too faint to see), blurred by `radius`;
     /// `dy` nudges it up (positive) or down, as a share of the bar's height.
     static let glow: [(r: CGFloat, g: CGFloat, b: CGFloat, opacity: Float, radius: CGFloat, width: CGFloat, dy: CGFloat)] = [
-        (0.70, 0.86, 1.00, 0.45, 4, 5, 0.28),
-        (1.00, 0.96, 0.84, 0.55, 3, 4, 0),
-        (1.00, 0.80, 0.42, 0.95, 5, 7, -0.22),
+        (Lumen.coolRGB.r, Lumen.coolRGB.g, Lumen.coolRGB.b, 0.45, 4, 5, 0.28),
+        (Lumen.warmWhiteRGB.r, Lumen.warmWhiteRGB.g, Lumen.warmWhiteRGB.b, 0.55, 3, 4, 0),
+        (Lumen.goldRGB.r, Lumen.goldRGB.g, Lumen.goldRGB.b, 0.95, 5, 7, -0.22),
     ]
     private let core = CALayer()
     private var halos: [CALayer] = []
@@ -155,9 +157,34 @@ final class GlowCaretView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func place(at rect: NSRect, restartBlink: Bool) {
-        // Just right of the insertion point, so the bar clears the last letter.
-        let f = NSRect(x: rect.minX.rounded() + 0.5, y: rect.minY, width: Self.width, height: rect.height)
+    /// Which side of the insertion point the bar sits on, so it never covers a letter: before the text
+    /// at the start of the field (and in an empty one, where the placeholder starts right there, as in
+    /// Spotlight), after it at the end, and centered between two letters.
+    /// In a multi-line editor each line's start and end count as the text's.
+    enum Side: Equatable {
+        case before, after, between
+        /// `location` is in UTF-16 units, as `NSTextView.selectedRange()` gives it.
+        init(text: String, location: Int) {
+            let ns = text as NSString
+            func isBreak(_ i: Int) -> Bool { i >= 0 && i < ns.length && CharacterSet.newlines.contains(UnicodeScalar(ns.character(at: i)) ?? " ") }
+            if location <= 0 || isBreak(location - 1) { self = .before }
+            else if location >= ns.length || isBreak(location) { self = .after }
+            else { self = .between }
+        }
+    }
+
+    /// The bar's left edge for an insertion point at `x`. Before the text it ends right at the first
+    /// letter, with no gap, as Spotlight's does.
+    static func barMinX(insertionX x: CGFloat, side: Side) -> CGFloat {
+        switch side {
+        case .before: return x.rounded() - width
+        case .after: return x.rounded() + 0.5
+        case .between: return (x - width / 2).rounded()
+        }
+    }
+
+    func place(at rect: NSRect, side: Side = .after, restartBlink: Bool) {
+        let f = NSRect(x: Self.barMinX(insertionX: rect.minX, side: side), y: rect.minY, width: Self.width, height: rect.height)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         frame = f
         let b = CGRect(origin: .zero, size: f.size)
@@ -194,5 +221,26 @@ final class GlowCaretView: NSView {
         a.duration = Self.blinkPeriod
         a.repeatCount = .infinity
         layer.add(a, forKey: "blink")
+    }
+}
+
+/// A window's content view that can carry the glowing caret. The caret has to sit above the window's content, outside any
+/// field (a field clips its subviews), but SwiftUI's hosting view manages its own subviews; so this plain view holds the
+/// hosting view, keeps it filling the window, and gives `GlowCaret` a place to add the caret on top.
+public final class GlowCaretHostView: NSView {
+    public let content: NSView
+
+    public init(content: NSView) {
+        self.content = content
+        super.init(frame: content.frame)
+        content.frame = bounds
+        content.autoresizingMask = [.width, .height]
+        addSubview(content)
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    public override func layout() {
+        super.layout()
+        if content.frame != bounds { content.frame = bounds }
     }
 }

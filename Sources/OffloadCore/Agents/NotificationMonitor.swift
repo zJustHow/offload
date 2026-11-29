@@ -60,7 +60,19 @@ public final class NotificationMonitor: @unchecked Sendable {
             watcher: NotificationWatcher(
                 store: runtime.store,
                 decider: NotificationDecider(store: runtime.store), owner: "app:\(ProcessInfo.processInfo.processIdentifier)"),
-            interval: interval, recognizer: IntentRecognizer(model: runtime.assistantModel), onChange: onChange, onIntervene: onIntervene)
+            interval: interval, recognizer: Self.recognizer(runtime), onChange: onChange, onIntervene: onIntervene)
+    }
+
+    /// The app's recognizer: the assistant model, shown the user's history when the setting allows it (asked each time,
+    /// so turning it off takes effect with the next notification).
+    static func recognizer(_ runtime: Runtime) -> IntentRecognizer {
+        let r = IntentRecognizer(model: runtime.assistantModel)
+        let store = runtime.store, local = runtime.assistantModel.capabilities.isLocal
+        r.history = { event in
+            guard store.notificationHistoryEnabled(modelIsLocal: local) else { return [] }
+            return (try? store.intentHistory(for: event)) ?? []
+        }
+        return r
     }
 
     deinit { task?.cancel() }

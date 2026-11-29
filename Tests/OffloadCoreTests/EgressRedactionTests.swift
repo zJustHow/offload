@@ -2,7 +2,7 @@ import XCTest
 @testable import OffloadCore
 
 /// Everything sent to a hosted model or a remote embedder passes through `PIIScan.redact`,
-/// including the paths that never touch the index (triage input, notes, live screen text).
+/// including the paths that never touch the index (the profile, live screen text, queries).
 final class EgressRedactionTests: XCTestCase {
     var home: URL!
     override func setUpWithError() throws {
@@ -53,38 +53,7 @@ final class EgressRedactionTests: XCTestCase {
         XCTAssertEqual(PIIScan.redact(once).text, once)
     }
 
-    func testFixedPromptScaffoldingSurvivesRedaction() {
-        // The wrapper rewrites whole prompts, so none of our own instructions may trip a rule.
-        XCTAssertEqual(PIIScan.redact(Triager.systemPrompt).text, Triager.systemPrompt)
-        XCTAssertEqual(PIIScan.redact(VaultBuilder.mergeSystemPrompt).text, VaultBuilder.mergeSystemPrompt)
-
-        let triage = Triager.prompt(
-            for: TriageInput(kind: .mail, trust: .correspondence, title: "Re: lease", location: "mail://1", date: Date(timeIntervalSince1970: 1_700_000_000), text: "Hello"),
-            budget: 5_000)
-        XCTAssertEqual(PIIScan.redact(triage).text, triage)
-
-        let item = ItemRecord(id: "i", bucket: "b", kind: .file, uri: "/a.md", title: "Lease", itemDate: Date(timeIntervalSince1970: 1_700_000_000), fingerprint: "1", summary: "The user rents an apartment.", verdict: .survivor, trust: .authored)
-        let evidence = VaultBuilder.render(item, number: 3)
-        XCTAssertEqual(PIIScan.redact(evidence).text, evidence)
-    }
-
     // MARK: Paths that never touch the index
-
-    func testTriageInputIsRedactedBeforeItReachesAHostedModel() async throws {
-        let mock = MockModel(isLocal: false) { _ in
-            #"{"summary":"The user keeps a record of a payment.","title":"Payment","junk":false,"sensitive":false}"#
-        }
-        let triager = Triager(model: RedactingModel(mock))
-        let outcome = await triager.triage(TriageInput(
-            kind: .note, trust: .authored, title: "Receipt", location: "/n.md", date: nil,
-            text: "Paid with card 4111 1111 1111 1111 on the 3rd, reference LD-55821, thanks."))
-        XCTAssertEqual(outcome.verdict, .survivor)
-
-        let prompt = try XCTUnwrap(mock.requests.first?.messages.last?.text)
-        XCTAssertFalse(prompt.contains("4111 1111 1111 1111"), "the raw item used to reach triage unscanned")
-        XCTAssertTrue(prompt.contains("[REDACTED:card]"))
-        XCTAssertTrue(prompt.contains("LD-55821"), "ordinary references are not over-redacted")
-    }
 
     func testEmbedderGetsRedactedTextAndKeepsItsName() async throws {
         let inner = RecordingEmbedder()
@@ -102,18 +71,18 @@ final class EgressRedactionTests: XCTestCase {
         cfg.embedding = EmbeddingProfile(kind: .hashing)
         let hosted = MockModel(name: "hosted", isLocal: false) { _ in "ok" }
         let local = MockModel(name: "local", isLocal: true) { _ in "ok" }
-        let rt = try Runtime(paths: AppPaths(support: home), config: cfg, models: (hosted, local, hosted))
-
         let text = "card 4111 1111 1111 1111"
-        _ = try await rt.triageModel.complete(system: "s", user: text)
-        _ = try await rt.assistantModel.complete(system: "s", user: text)
-        _ = try await rt.knowledgeModel.complete(system: "s", user: text)
 
-        XCTAssertEqual(hosted.requests.map { $0.messages.last?.text }, ["card [REDACTED:card]", "card [REDACTED:card]"])
+        let rt = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: hosted)
+        _ = try await rt.assistantModel.complete(system: "s", user: text)
+        XCTAssertEqual(hosted.requests.map { $0.messages.last?.text }, ["card [REDACTED:card]"])
+        XCTAssertTrue(rt.assistantModel is RedactingModel)
+        XCTAssertEqual(rt.assistantModel.name, "hosted")
+
+        let onMac = try Runtime(paths: AppPaths(support: home.appendingPathComponent("local")), config: cfg, assistant: local)
+        _ = try await onMac.assistantModel.complete(system: "s", user: text)
         XCTAssertEqual(local.requests.first?.messages.last?.text, text, "a model on this Mac is not restricted")
-        XCTAssertTrue(rt.triageModel is RedactingModel)
-        XCTAssertFalse(rt.knowledgeModel is RedactingModel)
-        XCTAssertEqual(rt.triageModel.name, "hosted")
+        XCTAssertFalse(onMac.assistantModel is RedactingModel)
     }
 
     func testFactoriesWrapRemoteEndpointsOnly() throws {

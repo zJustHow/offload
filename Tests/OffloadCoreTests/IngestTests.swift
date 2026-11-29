@@ -16,68 +16,57 @@ final class IngestTests: XCTestCase {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Verdicts keyed off markers in the item text, so tests control what the "model" says.
-    func mockModel() -> MockModel {
-        MockModel { req in
-            let prompt = req.messages.last?.text ?? ""
-            if prompt.contains("JUNKME") { return #"{"summary":"","title":"x","junk":true,"sensitive":false}"# }
-            if prompt.contains("MEDICALRECORD") { return #"{"summary":"","title":"x","junk":false,"sensitive":true}"# }
-            return #"{"summary":"The user keeps notes about their rental and travel plans.","title":"Rental notes","junk":false,"sensitive":false}"#
-        }
+    func makePipeline(store: KnowledgeStore) -> IngestPipeline {
+        IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
     }
 
-    func makePipeline(_ model: LanguageModel, store: KnowledgeStore) -> IngestPipeline {
-        IngestPipeline(store: store, triager: Triager(model: model), indexer: Indexer(store: store, embedder: HashingEmbedder()))
-    }
-
-    func testEndToEndVerdictsRedactionAndIndexing() async throws {
+    func testEverythingWithTextIsRedactedAndIndexedWithoutAModel() async throws {
         try write("notes/lease.md", "# Lease\nDeposit is two months. Pay with card 4111 1111 1111 1111 and SSN 123-45-6789 on file. Landlord Alvarez.")
-        try write("promo.txt", "JUNKME huge sale this weekend only, fifty percent off everything in the store")
-        try write("health.txt", "MEDICALRECORD lab results and diagnosis details for the patient, confidential")
+        try write("promo.txt", "Huge sale this weekend only, fifty percent off everything in the store")
+        try write("health.txt", "Lab results and diagnosis details for the patient, confidential")
+        try write("blank.txt", "  \n ok \n")
         try write("ignored.bin", "binary-ish content that has an unsupported extension entirely")
         let store = try T.store()
-        let model = mockModel()
-        let report = try await makePipeline(model, store: store).run(connectors: [FilesConnector(root: dir)])
+        let report = try await makePipeline(store: store).run(connectors: [FilesConnector(root: dir)])
 
-        XCTAssertEqual(report.listed, 3, "unsupported extensions are not even listed")
-        XCTAssertEqual(report.survivors, 1)
-        XCTAssertEqual(report.junk, 1)
-        XCTAssertEqual(report.sensitive, 1)
+        XCTAssertEqual(report.listed, 4, "unsupported extensions are not even listed")
+        XCTAssertEqual(report.survivors, 3, "nothing judges what is worth keeping: everything with text is indexed")
+        XCTAssertEqual(report.junk, 1, "only an item without text is set aside")
 
         let items = try store.items(bucket: FilesConnector(root: dir).bucket)
-        XCTAssertEqual(Set(items.map(\.verdict)), [.survivor, .junk, .sensitive])
-        let survivor = items.first { $0.verdict == .survivor }!
-        XCTAssertEqual(survivor.trust, .authored, ".md is the user's own writing")
-        XCTAssertNotNil(survivor.summary)
-        XCTAssertNil(items.first { $0.verdict == .sensitive }!.summary)
+        XCTAssertEqual(items.first { $0.uri.hasSuffix("blank.txt") }?.reason, "empty")
+        let lease = try XCTUnwrap(items.first { $0.uri.hasSuffix("lease.md") })
+        XCTAssertEqual(lease.trust, .authored, ".md is the user's own writing")
+        XCTAssertEqual(lease.title, "lease", "the title is the item's own, not one a model made up")
 
         // Raw text: kept for retrieval, but identifiers are scrubbed before they touch the index.
-        let chunks = try store.chunks(itemID: survivor.id)
+        let chunks = try store.chunks(itemID: lease.id)
         XCTAssertFalse(chunks.isEmpty)
         let joined = chunks.map(\.text).joined()
         XCTAssertTrue(joined.contains("Alvarez"))
         XCTAssertFalse(joined.contains("4111"))
         XCTAssertFalse(joined.contains("123-45-6789"))
         XCTAssertTrue(joined.contains("[REDACTED:card]"))
-        // Junk and sensitive items leave no searchable text behind.
-        XCTAssertEqual(try store.counts()["chunks"], chunks.count)
-        XCTAssertEqual(try store.counts()["vectors"], chunks.count)
+        // The empty item leaves no searchable text behind.
+        let indexed = try items.filter { $0.verdict == .survivor }.reduce(0) { $0 + (try store.chunks(itemID: $1.id).count) }
+        XCTAssertEqual(try store.counts()["chunks"], indexed)
+        XCTAssertEqual(try store.counts()["vectors"], indexed)
     }
 
     func testRerunSkipsUnchangedAndReprocessesEditsAndDeletions() async throws {
         try write("a.md", "Alpha note with enough text to pass the empty check easily.")
         try write("b.md", "Bravo note with enough text to pass the empty check easily.")
         let store = try T.store()
-        let model = mockModel()
-        let pipeline = makePipeline(model, store: store)
-        let connector = FilesConnector(root: dir)
+        let pipeline = makePipeline(store: store)
+        let loads = Box(0)
+        let connector = CountingConnector(inner: FilesConnector(root: dir), loads: loads)
 
         _ = try await pipeline.run(connectors: [connector])
-        XCTAssertEqual(model.requests.count, 2)
+        XCTAssertEqual(loads.value, 2)
 
         let second = try await pipeline.run(connectors: [connector])
         XCTAssertEqual(second.skippedUpToDate, 2)
-        XCTAssertEqual(model.requests.count, 2, "unchanged files must not be sent to the model again")
+        XCTAssertEqual(loads.value, 2, "unchanged files are not read again")
 
         // Edit one file (different size => different fingerprint) and delete the other.
         try write("a.md", "Alpha note, now edited and quite a bit longer than before so the size differs.")
@@ -85,7 +74,7 @@ final class IngestTests: XCTestCase {
         let third = try await pipeline.run(connectors: [connector])
         XCTAssertEqual(third.deleted, 1)
         XCTAssertEqual(third.survivors, 1)
-        XCTAssertEqual(model.requests.count, 3)
+        XCTAssertEqual(loads.value, 3)
         XCTAssertEqual(try store.items(bucket: connector.bucket).count, 1)
         XCTAssertEqual(try store.counts()["chunks"], 1, "the deleted file's chunks must be gone")
     }
@@ -93,7 +82,7 @@ final class IngestTests: XCTestCase {
     func testUnreadableSourceDoesNotDeleteWhatWasLearned() async throws {
         try write("a.md", "Alpha note with enough text to pass the empty check easily.")
         let store = try T.store()
-        let pipeline = makePipeline(mockModel(), store: store)
+        let pipeline = makePipeline(store: store)
         _ = try await pipeline.run(connectors: [FilesConnector(root: dir)])
         // The folder disappears (unmounted drive, revoked permission): that is an error, not "empty".
         let gone = dir.appendingPathComponent("moved")
@@ -110,13 +99,11 @@ final class IngestTests: XCTestCase {
         _ = gone
     }
 
-    func testModelFailuresAreRetriedNotRemembered() async throws {
+    func testItemsThatCouldNotBeReadAreRetriedNotRemembered() async throws {
         try write("a.md", "Alpha note with enough text to pass the empty check easily.")
         let store = try T.store()
-        struct Down: Error {}
-        let flaky = FlakyModel(failFirst: 1)
-        let pipeline = makePipeline(flaky, store: store)
-        let connector = FilesConnector(root: dir)
+        let pipeline = makePipeline(store: store)
+        let connector = CountingConnector(inner: FilesConnector(root: dir), loads: Box(0), failFirst: 1)
 
         let first = try await pipeline.run(connectors: [connector])
         XCTAssertEqual(first.failed, 1)
@@ -128,7 +115,7 @@ final class IngestTests: XCTestCase {
     func testPerSourceBudgetStopsAndResumes() async throws {
         for i in 0..<5 { try write("n\(i).md", "Note number \(i) with enough text to pass the empty check easily.") }
         let store = try T.store()
-        let pipeline = makePipeline(mockModel(), store: store)
+        let pipeline = makePipeline(store: store)
         let connector = FilesConnector(root: dir)
         let partial = try await pipeline.run(connectors: [connector], maxItemsPerSource: 2)
         XCTAssertEqual(partial.survivors, 2)
@@ -147,15 +134,19 @@ final class IngestTests: XCTestCase {
     }
 }
 
-final class FlakyModel: LanguageModel, @unchecked Sendable {
-    let name = "flaky"
-    let capabilities = ModelCapabilities(contextChars: 50_000, isLocal: true)
-    private var remainingFailures: Int
-    private let lock = NSLock()
-    init(failFirst: Int) { remainingFailures = failFirst }
-    private func shouldFail() -> Bool { lock.lock(); defer { lock.unlock() }; if remainingFailures > 0 { remainingFailures -= 1; return true }; return false }
-    func complete(_ request: CompletionRequest) async throws -> String {
-        if shouldFail() { throw LLMError.unavailable("down") }
-        return #"{"summary":"The user keeps notes.","title":"Notes","junk":false,"sensitive":false}"#
+/// Wraps a connector, counting loads; the first `failFirst` loads fail.
+struct CountingConnector: Connector {
+    let inner: FilesConnector
+    let loads: Box<Int>
+    var failFirst = 0
+    var bucket: String { inner.bucket }
+    var kind: SourceKind { inner.kind }
+    var listsAllItems: Bool { inner.listsAllItems }
+    func list() async throws -> [WorkItemRef] { try await inner.list() }
+    func load(_ ref: WorkItemRef) async throws -> ItemContent {
+        var n = 0
+        loads.mutate { $0 += 1; n = $0 }
+        if n <= failFirst { throw ConnectorError.unreadable("busy") }
+        return try await inner.load(ref)
     }
 }

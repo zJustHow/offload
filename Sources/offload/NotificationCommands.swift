@@ -203,8 +203,39 @@ extension Commands {
             for e in try rt.store.episodes(limit: limit) {
                 let score = e.score.map { String(format: " p=%.2f", $0) } ?? ""
                 out("\(f.string(from: e.createdAt))  \(e.origin.padding(toLength: 12, withPad: " ", startingAt: 0)) \(e.outcome.rawValue.padding(toLength: 15, withPad: " ", startingAt: 0)) \(e.app)  \(e.origin == "instruction" ? String((e.action ?? "").prefix(60)) : (e.proposed ?? ""))\(score)")
+                // A notification's own line of decisions: what the rules said, what the recognizer saw, what it predicted.
+                var parts: [String] = []
+                if let v = e.verdict { parts.append("rules: \(v)") }
+                if let i = e.intent { parts.append("intent: \(i)") }
+                if let t = e.predictedTask { parts.append("predicted: \"\(t.prefix(60))\"") }
+                if let k = e.taskKept { parts.append(k ? "task kept" : "task changed") }
+                if !parts.isEmpty { out("               " + parts.joined(separator: " · ")) }
             }
-        default: fail("usage: episodes [stats | list [--limit N]]")
+        case "runs", "run":
+            // The run log: each run of the assistant, how it ended, and its steps.
+            let runs: [AgentRunRecord]
+            if a.positional.count > 1 {
+                guard let one = try rt.store.agentRun(id: a.positional[1]) else { fail("no run \(a.positional[1])") }
+                runs = [one]
+            } else {
+                runs = try rt.store.agentRuns(limit: a.flags["limit"].flatMap(Int.init) ?? 10)
+            }
+            let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss"
+            if runs.isEmpty { out("No runs yet.") }
+            for run in runs {
+                let took = run.seconds.map { String(format: "%.1fs", $0) } ?? "—"
+                let task = try run.episodeID.flatMap { try rt.store.episode(id: $0)?.action }.map { "  “\($0.prefix(60))”" } ?? ""
+                out("\(f.string(from: run.startedAt))  \(run.status.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)) \(took.padding(toLength: 8, withPad: " ", startingAt: 0)) \(run.surface)\(task)")
+                out("  \(run.id)" + (run.detail.map { "  — \($0)" } ?? ""))
+                for step in run.steps {
+                    let mark: String
+                    switch step.state { case .done: mark = "✓"; case .failed: mark = "✗"; case .running: mark = "…"; case .unfinished: mark = "·" }
+                    let secs = step.seconds.map { String(format: " %.1fs", $0) } ?? ""
+                    out("    \(mark) \(String(step.index).padding(toLength: 3, withPad: " ", startingAt: 0)) \(step.title)  [\(step.tool)]\(secs)")
+                }
+                out()
+            }
+        default: fail("usage: episodes [stats | list [--limit N] | runs [--limit N] | run <id>]")
         }
     }
 }

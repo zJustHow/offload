@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The assistant that lives in the notch. It grows out of the notch's own silhouette and shrinks back
-/// when it is done. It is black, white and gray only: no colored glow, no accent colors. The one
-/// exception is the text caret's faint glow (`GlowCaret`), which is drawn by AppKit, outside this view.
+/// when it is done. It is black, white and gray: no colored glow, no accent colors. The exception is
+/// the caret's faint light (`Lumen`), on the text caret (`GlowCaret`, drawn by AppKit outside this
+/// view), the breathing dot and the lit letters of the shimmering status.
 public struct NotchView: View {
     @ObservedObject var model: NotchModel
     let geometry: NotchGeometry
@@ -27,7 +28,7 @@ public struct NotchView: View {
 
     static func surfaceSize(model: NotchModel, geometry: NotchGeometry) -> CGSize {
         NotchLayout.size(
-            phase: model.phase, notch: geometry.rect.size, steps: model.steps.count, answerLength: model.answer.count,
+            phase: model.phase, notch: geometry.rect.size, steps: model.trail.count, answerLength: model.answer.count,
             checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count)
     }
 
@@ -83,7 +84,7 @@ public struct NotchView: View {
         .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
         // Reduce Motion: surfaces still change size and content, but with a quick ease, not a spring.
         .animation(fixedPhase != nil ? nil : morph, value: phase)
-        .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.steps.count)
+        .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.activity)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.checklist)
         .onKeyPress(.escape) { model.dismiss(); return .handled }
         .onChange(of: phase) { _, p in if p == .input || (p == .question && model.options.isEmpty) { focused = true } }
@@ -171,22 +172,60 @@ public struct NotchView: View {
         }
     }
 
+    /// What the assistant is doing right now, in a few words, with the steps before it trailing off underneath:
+    /// newest first, each a little fainter, marked when it did not work. Between steps it is thinking.
     private var working: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 12) {
                 ThinkingDot(size: 11, phase: fixedPhase)
-                ShimmerText("Working", phase: fixedPhase)
-                Spacer()
+                let caption = model.currentStep.map(Self.caption) ?? "Thinking…"
+                ShimmerText(caption, phase: fixedPhase).lineLimit(1)
+                    .id(caption)                       // a new step replaces the caption through a blur, not a jump
+                    .transition(contentTransition)
+                    .accessibilityLabel(model.currentStep.map { "Now: \(Self.caption($0))" } ?? "Thinking")
+                Spacer(minLength: 8)
                 stopButton
             }
-            let shown = Array(model.steps.suffix(4))
-            ForEach(Array(shown.enumerated()), id: \.offset) { i, step in
-                Text(step).font(.system(size: 12)).lineLimit(1)
-                    .foregroundStyle(.white.opacity(i == shown.count - 1 ? 0.85 : 0.4))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : IntelligenceStyle.entrance, value: model.currentStep?.id)
+            let trail = model.trail
+            ForEach(Array(trail.enumerated()), id: \.element.id) { i, step in
+                stepRow(step, age: i)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             checklistRows
         }
+    }
+
+    /// A step's title, with how many times in a row it was done.
+    static func caption(_ step: NotchModel.Step) -> String { step.count > 1 ? "\(step.title) ×\(step.count)" : step.title }
+
+    /// The faintness of a trail row: the step just before the current one is the clearest.
+    static func trailOpacity(age: Int) -> Double { max(0.3, 0.62 - 0.14 * Double(age)) }
+
+    private func stepRow(_ step: NotchModel.Step, age: Int) -> some View {
+        let opacity = Self.trailOpacity(age: age)
+        // As wide as the dot and as far from the text, so the symbols line up under it and the titles under the caption.
+        return HStack(spacing: 12) {
+            Image(systemName: step.state == .failed ? "exclamationmark.circle" : step.symbol)
+                .font(.system(size: 10, weight: .medium)).frame(width: 11)
+            Text(step.title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+            if step.count > 1 {
+                Text("×\(step.count)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(opacity * 0.7))
+            }
+            if step.state == .failed {
+                Text("didn't work").font(.system(size: 11)).foregroundStyle(.white.opacity(opacity * 0.8))
+            }
+        }
+        .foregroundStyle(.white.opacity(opacity))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.spoken(step))
+    }
+
+    static func spoken(_ step: NotchModel.Step) -> String {
+        var words = step.title
+        if step.count > 1 { words += ", \(step.count) times" }
+        switch step.state { case .running: words += ", in progress"; case .done: words += ", done"; case .failed: words += ", didn't work" }
+        return words
     }
 
     /// The assistant's own checklist, when it keeps one: done, in progress, still to do.

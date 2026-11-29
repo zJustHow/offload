@@ -4,7 +4,7 @@
 # Everything lives under one folder (default: .sandbox/ in the repo, ignored by git):
 #   .sandbox/docs     fixture files the app is allowed to read (every supported type, plus traps)
 #   .sandbox/siyuan   a tiny SiYuan workspace
-#   .sandbox/home     OFFLOAD_HOME: the database, config, logs and the knowledge base
+#   .sandbox/home     OFFLOAD_HOME: the database, config and logs
 #
 # Nothing outside it is read or written: mail, chats, Apple Notes and calendar stay off because the
 # sandbox config never enables them. Two things OFFLOAD_HOME does not cover, so avoid them here:
@@ -16,7 +16,7 @@
 #   offline <args…>    same, with all network access denied by the OS (sandbox-exec)
 #   app                run the menu bar app against the sandbox (debug build; Ctrl-C quits)
 #   live <step>        change the fixtures while `run watch` is going: add | edit | move | delete
-#   reindex            delete the index (keeps the notes) so the next cycle starts from scratch
+#   reindex            delete the index so the next cycle starts from scratch
 #   env                print the export line, to use the CLI directly
 #   clean              delete the whole sandbox
 set -euo pipefail
@@ -43,8 +43,7 @@ ensure_init() { [ -f "$MARKER" ] || die "no sandbox yet. Run: Scripts/sandbox.sh
 write() { mkdir -p "$(dirname "$1")"; cat > "$1"; }
 
 make_fixtures() {
-  # Written as the user's own note: the on-device triage model throws away anything that reads like an
-  # automated confirmation email, which would leave nothing to find with an exact-code search.
+  # Written as the user's own note, with an exact code to find with an exact-code search.
   write "$DOCS/travel/sf-trip-notes.md" <<'EOF'
 # San Francisco trip - my notes
 

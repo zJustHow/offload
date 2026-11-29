@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The first-run guide: seven short screens, each with one job.
+/// The first-run guide: eight short screens, each with one job.
 public struct OnboardingView: View {
     @ObservedObject var model: OnboardingModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,10 +45,7 @@ public struct OnboardingView: View {
         HStack {
             Button("Back") { model.back() }.buttonStyle(QuietButtonStyle()).opacity(model.canGoBack ? 1 : 0).disabled(!model.canGoBack)
             Spacer()
-            if model.step == .done {
-                Button("Browse my knowledge") { model.onFinish?(true) }.buttonStyle(QuietButtonStyle())
-            }
-            Button(model.primaryTitle) { model.step == .done ? model.onFinish?(false) : model.performPrimary() }
+            Button(model.primaryTitle) { model.step == .done ? model.onFinish?() : model.performPrimary() }
                 .buttonStyle(PrimaryButtonStyle()).disabled(!model.primaryEnabled)
                 .keyboardShortcut(.defaultAction)
         }
@@ -61,6 +58,7 @@ public struct OnboardingView: View {
         case .sources: SourcesScreen(model: model)
         case .permissions: PermissionsScreen(model: model)
         case .models: ModelsScreen(model: model)
+        case .aboutYou: AboutYouScreen(model: model)
         case .privacy: PrivacyScreen(model: model)
         case .analyze: AnalyzeScreen(model: model, fixedPhase: fixedPhase)
         case .done: DoneScreen(model: model)
@@ -90,12 +88,12 @@ private struct WelcomeScreen: View {
             AppMark(size: 64)
             VStack(spacing: 10) {
                 Heading("Hello, I'm Offload.", size: 34)
-                Text("I read the things you already keep on this Mac, turn them into notes you can read, and help with whatever you ask. Let's set me up.")
+                Text("I read the things you already keep on this Mac so I can find them again, and help with whatever you ask. Let's set me up.")
                     .font(.system(size: 15)).foregroundStyle(Theme.secondary).multilineTextAlignment(.center).frame(maxWidth: 520)
             }
             VStack(spacing: 10) {
-                feature("lock.shield", "Learns on this Mac", "Your files, notes, mail and calendar are read locally.")
-                feature("doc.text", "Notes you own", "Everything becomes plain Markdown that you can open, edit and keep.")
+                feature("lock.shield", "Reads on this Mac", "Your files, notes, mail and calendar are indexed locally, as they are. No model reads or summarizes them.")
+                feature("person.text.rectangle", "You say who you are", "What you write on the Profile page is what I know about you.")
                 feature("sparkles", "Ask, or hand it off", "Click the notch to ask a question or give me a task.")
             }
             .padding(16).surfaceCard().frame(maxWidth: 560)
@@ -202,7 +200,7 @@ private struct ModelsScreen: View {
     @ObservedObject var model: OnboardingModel
     var body: some View {
         VStack(spacing: 0) {
-            ScreenTitle(title: "How should I think?", subtitle: "Reading each of your items always happens with the model built into your Mac. Choose what writes your notes and answers your questions.")
+            ScreenTitle(title: "How should I think?", subtitle: "Reading your items uses no model at all. Choose what answers your questions and helps with tasks.")
             AdaptiveScroll { VStack(spacing: 8) { ForEach(model.models) { row($0) } } }
         }
     }
@@ -231,15 +229,58 @@ private struct ModelsScreen: View {
     }
 }
 
+/// Brings what ChatGPT or Claude already remember about the user into their profile: ask one of them for a summary,
+/// paste the answer. Optional; it ends up on the Profile page in Settings either way.
+private struct AboutYouScreen: View {
+    @ObservedObject var model: OnboardingModel
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTitle(title: "What do ChatGPT and Claude know about you?",
+                        subtitle: "If you use one of them, it may already remember a lot about you. Bring that here, so I start out knowing you. You can skip this and add it later in Settings → Profile.")
+            VStack(alignment: .leading, spacing: 12) {
+                step(1, "Ask for a summary", "Opens in your browser with the question filled in. It is also copied, in case the page leaves the box empty.")
+                HStack(spacing: 10) {
+                    Button { model.onAskForMemory?("chatgpt") } label: { Label("Ask ChatGPT", systemImage: "arrow.up.right") }
+                    Button { model.onAskForMemory?("claude") } label: { Label("Ask Claude", systemImage: "arrow.up.right") }
+                }
+                .buttonStyle(QuietButtonStyle()).padding(.leading, 38)
+                step(2, "Paste the answer here", "Read it first: what you keep is given to the assistant with every request.")
+                // A growing text field rather than a TextEditor: it draws in SwiftUI, so the screen can be rendered and checked.
+                ScrollView {
+                    TextField("", text: $model.summary, prompt: Text("Paste what ChatGPT or Claude wrote about you").foregroundStyle(Theme.tertiary), axis: .vertical)
+                        .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.text)
+                        .frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
+                }
+                .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border))
+                .accessibilityLabel("Personal summary")
+            }
+            .padding(16).surfaceCard()
+        }
+    }
+
+    private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(n)").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                .frame(width: 26, height: 26).background(Circle().fill(Theme.surfaceRaised))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(detail).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 private struct PrivacyScreen: View {
     @ObservedObject var model: OnboardingModel
     var body: some View {
         VStack(spacing: 0) {
             ScreenTitle(title: "Your data, your call", subtitle: "Here is exactly what happens with what I read.")
             VStack(spacing: 10) {
-                point("internaldrive", "Stays on this Mac", "Your notes, the search index and your settings live in folders on this Mac. Nothing is uploaded unless you choose a cloud model.")
-                point("eye.slash", "Sensitive things are dropped", "Medical, financial and other very private items are skipped, and card or ID numbers are removed before anything is stored.")
-                point("cloud", "If you picked a cloud model", "It can read your notes and excerpts from your original files and messages (card and ID numbers already removed), and those excerpts are sent to the provider when they are used.")
+                point("internaldrive", "Stays on this Mac", "The search index and your settings live in a folder on this Mac. Nothing is uploaded unless you choose a cloud model.")
+                point("eye.slash", "Identifiers are removed", "Card numbers, ID numbers, passports and passwords are removed from text before anything is stored. Everything else you chose is indexed as it is.")
+                point("cloud", "If you picked a cloud model", "It is given the excerpts that answer a question or a task (identifiers already removed), and your profile. Those are sent to the provider when they are used.")
             }
             Spacer(minLength: 0)
         }
@@ -291,7 +332,7 @@ private struct AnalyzeScreen: View {
                 Image(systemName: a.phase == .finished ? "checkmark.circle.fill" : "pause.circle.fill").font(.system(size: 48)).foregroundStyle(Theme.text)
                 VStack(spacing: 6) {
                     Heading(a.phase == .finished ? "All read" : "Paused", size: 28)
-                    Text(a.phase == .finished ? "I read \(a.kept) items and wrote \(a.notes) notes." : "I read \(a.kept) items so far. I'll pick up where I left off next time.")
+                    Text(a.phase == .finished ? "I read \(a.kept) items." : "I read \(a.kept) items so far. I'll pick up where I left off next time.")
                         .font(.system(size: 15)).foregroundStyle(Theme.secondary)
                 }
                 counters(a)
@@ -303,7 +344,7 @@ private struct AnalyzeScreen: View {
     }
 
     private func counters(_ a: AnalysisState) -> some View {
-        HStack(spacing: 10) { StatTile("\(a.kept)", "kept"); StatTile("\(a.skipped)", "skipped"); StatTile("\(a.sensitive)", "kept private") }.frame(maxWidth: 440)
+        HStack(spacing: 10) { StatTile("\(a.kept)", "indexed"); StatTile("\(a.skipped)", "empty or unreadable") }.frame(maxWidth: 440)
     }
 }
 
@@ -317,8 +358,7 @@ private struct DoneScreen: View {
             Text("Here is how to reach me.").font(.system(size: 15)).foregroundStyle(Theme.secondary)
             VStack(spacing: 10) {
                 tip("rectangle.topthird.inset.filled", "Click the notch", "or press ⌘⇧Space. Ask a question, or give me a task to do.")
-                tip("text.bubble", "Double-tap the right ⌘ key", "to draft a reply to the message on your screen.")
-                tip("books.vertical", "Open Knowledge", "to read, search and edit your notes, or see how they connect.")
+                tip("text.bubble", "Double-tap the right ⌘ key", "for help with what is on your screen: it drafts a reply to a message, or suggests what to ask.")
                 tip("sparkles", "The ✦ in your menu bar", "has everything else: analyze now, suggestions, settings.")
             }
             .padding(16).surfaceCard().frame(maxWidth: 560)

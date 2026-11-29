@@ -16,9 +16,9 @@ final class OnboardingModelTests: XCTestCase {
         var visited: [OnboardingModel.Step] = []
         m.onStepChanged = { visited.append($0) }
         m.toggle("notes", true)
-        for _ in 0..<5 { m.performPrimary() }          // welcome -> sources -> permissions -> models -> privacy -> analyze
+        for _ in 0..<6 { m.performPrimary() }          // welcome -> sources -> permissions -> models -> about you -> privacy -> analyze
         XCTAssertEqual(m.step, .analyze)
-        XCTAssertEqual(visited, [.sources, .permissions, .models, .privacy, .analyze])
+        XCTAssertEqual(visited, [.sources, .permissions, .models, .aboutYou, .privacy, .analyze])
         m.back()
         XCTAssertEqual(m.step, .privacy)
         XCTAssertFalse(m.goingForward, "the screens slide the other way when going back")
@@ -58,6 +58,39 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(m.step, .models)
     }
 
+    func testTheAboutYouStepSavesThePastedSummaryWheneverTheUserLeavesIt() {
+        let m = make(.aboutYou)
+        var saved: [String] = [], asked: [String] = [], finished = 0
+        m.onSaveSummary = { saved.append($0) }
+        m.onAskForMemory = { asked.append($0) }
+        m.onFinish = { finished += 1 }
+        XCTAssertEqual(m.primaryTitle, "Not now", "it is optional")
+        m.onAskForMemory?("claude")
+        XCTAssertEqual(asked, ["claude"])
+        m.summary = "- Lives in Chicago"
+        XCTAssertEqual(m.primaryTitle, "Continue")
+        m.performPrimary()
+        XCTAssertEqual(m.step, .privacy)
+        XCTAssertEqual(saved, ["- Lives in Chicago"], "going on saves it")
+        m.back()
+        XCTAssertEqual(m.step, .aboutYou)
+        XCTAssertEqual(saved.count, 1, "arriving at the step saves nothing")
+        m.back()
+        XCTAssertEqual(m.step, .models)
+        XCTAssertEqual(saved.count, 2, "going back saves it too")
+        let skipping = make(.aboutYou)
+        skipping.onSaveSummary = { saved.append($0) }
+        skipping.onFinish = { finished += 1 }
+        skipping.summary = "pasted, then skipped"
+        skipping.skipAll()
+        XCTAssertEqual(saved.last, "pasted, then skipped", "skipping the rest of the guide keeps what was pasted")
+        XCTAssertEqual(finished, 1)
+        let elsewhere = make(.privacy)
+        elsewhere.onSaveSummary = { saved.append($0) }
+        elsewhere.performPrimary()
+        XCTAssertEqual(saved.count, 3, "other steps never touch the summary")
+    }
+
     func testModelChoiceIgnoresUnavailableOptions() {
         let m = make(.models)
         m.models = [ModelOption(id: "builtin", title: "", subtitle: "", readiness: .ready, statusText: ""), ModelOption(id: "gone", title: "", subtitle: "", readiness: .unavailable, statusText: "")]
@@ -70,8 +103,8 @@ final class OnboardingModelTests: XCTestCase {
 
     func testTheAnalysisStepAdaptsToWhatIsHappening() {
         let m = make(.analyze)
-        var started = 0, stopped = 0, finished: [Bool] = []
-        m.onStartAnalysis = { started += 1 }; m.onStopAnalysis = { stopped += 1 }; m.onFinish = { finished.append($0) }
+        var started = 0, stopped = 0, finished = 0
+        m.onStartAnalysis = { started += 1 }; m.onStopAnalysis = { stopped += 1 }; m.onFinish = { finished += 1 }
         XCTAssertEqual(m.primaryTitle, "Start reading")
         m.performPrimary()
         XCTAssertEqual(started, 1)
@@ -83,12 +116,12 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(m.step, .done, "the user may leave it running")
         XCTAssertEqual(started, 1, "…and it was not started twice")
         let done = make(.done)
-        done.onFinish = { finished.append($0) }
+        done.onFinish = { finished += 1 }
         XCTAssertEqual(done.primaryTitle, "Open Offload")
         done.performPrimary()
         done.skipAll()
-        XCTAssertEqual(finished, [true, false])
-        XCTAssertEqual(OnboardingModel.Step.allCases.count, 7)
+        XCTAssertEqual(finished, 2, "the big button and skipping both leave the guide")
+        XCTAssertEqual(OnboardingModel.Step.allCases.count, 8)
         XCTAssertEqual(make(.welcome).progress, 0); XCTAssertEqual(make(.done).progress, 1)
     }
 
@@ -162,24 +195,27 @@ final class ScreenRenderTests: XCTestCase {
         return worst * 255
     }
 
-    /// The most saturated pixel on a coarse grid (0 for any black, white or gray). A hue anywhere shows up here.
+    /// The most saturated pixel on a coarse grid (0 for any black, white or gray). A hue anywhere shows
+    /// up here, except the caret's light (`Lumen`'s pale gold and blue), which a few things wear.
     func maxSaturation(_ img: NSBitmapImageRep) -> Double {
         var worst = 0.0
         for y in stride(from: 0, to: img.pixelsHigh, by: 3) { for x in stride(from: 0, to: img.pixelsWide, by: 3) {
             guard let c = img.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            if Lumen.allows(r: c.redComponent, g: c.greenComponent, b: c.blueComponent) { continue }
             let mx = max(c.redComponent, c.greenComponent, c.blueComponent), mn = min(c.redComponent, c.greenComponent, c.blueComponent)
             worst = max(worst, Double((mx - mn) * mx))
         } }
         return worst
     }
 
-    /// The whole app is black, white and gray: no screen, glow, badge, button, progress bar or status icon may carry a hue.
+    /// The whole app is black, white and gray: no screen, glow, badge, button, progress bar or status icon may carry a
+    /// hue, besides the caret's light on the breathing dot, the shimmering status and Offload's mark.
     func testNoScreenCarriesAHue() throws {
         var screens: [(String, NSBitmapImageRep?)] = []
         for step in OnboardingModel.Step.allCases {
             let m = fixture(step)
-            var a = AnalysisState(); a.phase = .finished; a.stage = "Reading"; a.source = "Apple Notes"; a.done = 120; a.total = 120; a.kept = 97; a.notes = 18
-            a.warnings = ["The knowledge base was written by the built-in model."]
+            var a = AnalysisState(); a.phase = .finished; a.stage = "Reading"; a.source = "Apple Notes"; a.done = 120; a.total = 120; a.kept = 97
+            a.warnings = ["Apple Mail: Needs Full Disk Access"]
             m.analysis = a
             m.models += [ModelOption(id: "x", title: "Hosted", subtitle: "s", readiness: .needsSetup, statusText: "Needs setup"),
                          ModelOption(id: "y", title: "Other", subtitle: "s", readiness: .unavailable, statusText: "Unavailable")]
@@ -187,7 +223,7 @@ final class ScreenRenderTests: XCTestCase {
         }
         for running in [false, true] {
             let home = HomeModel()
-            home.data.itemsRead = 1284; home.data.notes = 47; home.data.suggestions = 3
+            home.data.itemsRead = 1284; home.data.suggestions = 3
             home.data.sources = [HealthStatus.ok, .needsAction, .unavailable, .optional].enumerated().map {
                 HomeSource(id: "s\($0.offset)", title: "Source \($0.offset)", symbol: "note.text", itemCount: 3, status: $0.element, detail: "Up to date") }
             home.data.attention = [HomeAttention(id: "a", title: "Full Disk Access", detail: "Needed to read Messages", actionTitle: "Open", url: nil)]
@@ -207,8 +243,17 @@ final class ScreenRenderTests: XCTestCase {
         screens.append(("screen edge glow", render(ZStack { Color.black; ScreenEdgeGlowView(visible: true, phase: 2.0).padding(2) }.frame(width: 500, height: 320))))
         for (name, img) in screens {
             let image = try XCTUnwrap(img, name)
-            XCTAssertLessThan(maxSaturation(image), 0.02, "\(name): no colored pixels anywhere")
+            XCTAssertLessThan(maxSaturation(image), 0.02, "\(name): no colored pixels anywhere, besides the caret's light")
         }
+        // The exception is narrow: an accent color is still caught.
+        XCTAssertFalse(Lumen.allows(r: 0.2, g: 0.5, b: 0.95), "system blue is not the caret's light")
+        XCTAssertFalse(Lumen.allows(r: 0.3, g: 0.8, b: 0.4), "green")
+        XCTAssertFalse(Lumen.allows(r: 0.9, g: 0.2, b: 0.3), "red")
+        XCTAssertTrue(Lumen.allows(r: Lumen.goldRGB.r, g: Lumen.goldRGB.g, b: Lumen.goldRGB.b))
+        XCTAssertTrue(Lumen.allows(r: Lumen.coolRGB.r, g: Lumen.coolRGB.g, b: Lumen.coolRGB.b))
+        XCTAssertTrue(Lumen.allows(r: 0.5, g: 0.5, b: 0.5), "grays are fine")
+        XCTAssertTrue(Lumen.allows(r: 0.68, g: 0.69, b: 0.65), "the near-gray where the gold and blue overlap")
+        XCTAssertFalse(Lumen.allows(r: 0.45, g: 0.6, b: 0.45), "but a visible green is not")
         // The palettes themselves, so a stray color is caught even when it is not on a screen above.
         for hex in IntelligenceStyle.hexes { XCTAssertTrue(((hex >> 16) & 0xFF) == ((hex >> 8) & 0xFF) && ((hex >> 8) & 0xFF) == (hex & 0xFF), String(hex, radix: 16)) }
         for c in [Theme.good, Theme.warn, Theme.secondary, Theme.tertiary] {
@@ -233,7 +278,7 @@ final class ScreenRenderTests: XCTestCase {
         let other = try XCTUnwrap(render(OnboardingView(model: reading(), fixedPhase: 4.1)))
         XCTAssertGreaterThan(maxDifference(a, other), 12, "…while a different phase does visibly change it, so the check above can fail")
         let home = HomeModel()
-        home.data.itemsRead = 1284; home.data.notes = 47
+        home.data.itemsRead = 1284; home.data.suggestions = 3
         home.data.sources = [HomeSource(id: "a", title: "Apple Notes", symbol: "note.text", itemCount: 3, status: .ok, detail: "Up to date")]
         XCTAssertGreaterThan(variety(try XCTUnwrap(render(HomeView(model: home, fixedPhase: 2.6)))), 0.03)
     }

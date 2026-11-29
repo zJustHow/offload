@@ -58,6 +58,7 @@ public enum NotchLayout {
         min(max(minimum, notch.width + margin), maxWidth)
     }
 
+    /// - `steps`: earlier steps drawn under the current one (the current step is the header, so 0 is just the header);
     /// - `checklist`: rows of the assistant's checklist being drawn; `planLines`: lines of a plan awaiting
     ///   approval (0 for an ordinary question); `options`: answer buttons under a question.
     ///
@@ -73,7 +74,7 @@ public enum NotchLayout {
         case .thinking: return CGSize(width: width(420, margin: 235, notch: notch), height: top + 52)
         case .working:
             let list = checklist > 0 ? 8 + 20 * CGFloat(min(checklist, NotchModel.maxChecklistRows)) : 0
-            return CGSize(width: width(480, margin: 295, notch: notch), height: top + 40 + 21 * CGFloat(min(max(steps, 1), 4)) + list)
+            return CGSize(width: width(480, margin: 295, notch: notch), height: top + 50 + 20 * CGFloat(min(steps, NotchModel.maxTrailRows)) + list)
         case .confirm:
             return CGSize(width: width(480, margin: 295, notch: notch), height: planLines > 0 ? top + 124 + 22 * CGFloat(min(planLines, NotchModel.maxPlanLines)) : top + 168)
         case .question:

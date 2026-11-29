@@ -334,10 +334,9 @@ final class ConnectorTests: XCTestCase {
         XCTAssertTrue(t.contains("With: Priya, Sam"))
         XCTAssertTrue(t.contains("not proof that it happened"))
 
-        // Through the pipeline: summarized once, then reconciled when events move or vanish.
+        // Through the pipeline: indexed once, then reconciled when events move or vanish.
         let store = try T.store()
-        let model = MockModel { _ in #"{"summary":"The user has a scheduled appointment.","title":"Appointment","junk":false,"sensitive":false}"# }
-        let pipeline = IngestPipeline(store: store, triager: Triager(model: model), indexer: Indexer(store: store, embedder: HashingEmbedder()))
+        let pipeline = IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
         let first = try await pipeline.run(connectors: [c])
         XCTAssertEqual(first.survivors, 2)
         event.start = event.start.addingTimeInterval(7_200)   // rescheduled
@@ -345,7 +344,7 @@ final class ConnectorTests: XCTestCase {
         c2.now = { now }
         let second = try await pipeline.run(connectors: [c2])
         XCTAssertEqual(second.deleted, 1)
-        XCTAssertEqual(second.survivors, 1, "only the rescheduled event is re-analyzed")
+        XCTAssertEqual(second.survivors, 1, "only the rescheduled event is read again")
         XCTAssertEqual(try store.items(bucket: "calendar:apple").count, 1)
     }
 }

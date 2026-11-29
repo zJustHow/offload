@@ -17,15 +17,11 @@ final class LiveProviderTests: XCTestCase {
 
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("offload-liveprov-\(UUID().uuidString)")
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
         let store = try T.store()
-        let staging = try ws.makeStaging()
         let notes = ["README.md": "# About\nA founder.", "Home/Apartment.md": "# Apartment\nLandlord is Mr. Alvarez; rent $3,400.\n"]
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        for (p, b) in notes { try await T.indexNote(p, b, into: indexer) }
+        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 

@@ -313,8 +313,7 @@ final class GoogleTests: XCTestCase {
             return (200, ["id": id, "payload": ["mimeType": "text/plain", "headers": [["name": "Subject", "value": "Trip \(id)"], ["name": "From", "value": "a@x.com"]], "body": ["data": b64url("Please confirm the hotel booking for Kyoto in April, thanks.")]]])
         }
         let store = try T.store()
-        let model = MockModel { _ in ##"{"summary":"The user is arranging a hotel booking in Kyoto.","title":"Kyoto hotel","junk":false,"sensitive":false}"## }
-        let pipeline = IngestPipeline(store: store, triager: Triager(model: model), indexer: Indexer(store: store, embedder: HashingEmbedder()))
+        let pipeline = IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
         let c = GmailConnector(auth: auth, transport: stub)
         let first = try await pipeline.run(connectors: [c])
         XCTAssertEqual(first.survivors, 2)
@@ -322,8 +321,8 @@ final class GoogleTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.kind == .mail && $0.trust == .correspondence && $0.itemDate != nil })
 
         let again = try await pipeline.run(connectors: [c])
-        XCTAssertEqual(again.skippedUpToDate, 2)
-        XCTAssertEqual(model.requests.count, 2, "mail already read is not sent to the model again")
+        XCTAssertEqual(again.skippedUpToDate, 2, "mail already read is not read again")
+        XCTAssertEqual(again.survivors, 0)
 
         current.mutate { $0 = ["m1"] }   // m2 deleted in Gmail
         let removed = try await pipeline.run(connectors: [c])

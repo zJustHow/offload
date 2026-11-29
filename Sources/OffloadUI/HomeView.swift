@@ -34,7 +34,6 @@ public struct HomeActivity: Identifiable, Equatable, Sendable {
 /// Everything the dashboard shows. The app computes it; the view only draws it.
 public struct HomeData: Equatable, Sendable {
     public var itemsRead = 0
-    public var notes = 0
     public var suggestions = 0
     public var sources: [HomeSource] = []
     public var attention: [HomeAttention] = []
@@ -49,7 +48,6 @@ public final class HomeModel: ObservableObject {
     @Published public var data = HomeData()
     public var onAnalyze: (() -> Void)?
     public var onStop: (() -> Void)?
-    public var onOpenKnowledge: (() -> Void)?
     public var onOpenSuggestions: (() -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onOpenAssistant: (() -> Void)?
@@ -91,7 +89,8 @@ public struct HomeView: View {
         HStack(spacing: 0) {
             sidebar(d)
             ZStack {
-                AppBackground()
+                // The main area is frosted glass over whatever is behind the window; stills get the flat canvas.
+                if fixedPhase != nil { AppBackground() } else { FrostedGlass().ignoresSafeArea() }
                 VStack(spacing: 0) {
                     topBar(d)
                     AdaptiveScroll {
@@ -101,7 +100,6 @@ public struct HomeView: View {
                             hint
                             HStack(spacing: 12) {
                                 tile(d.itemsRead.formatted(), "items read", action: nil)
-                                tile(d.notes.formatted(), "notes in your knowledge base", action: model.onOpenKnowledge)
                                 tile(d.suggestions.formatted(), d.suggestions == 1 ? "suggestion ready" : "suggestions ready", action: model.onOpenSuggestions)
                             }
                             if d.analysis.phase == .running { runningPanel(d.analysis) }
@@ -115,7 +113,6 @@ public struct HomeView: View {
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(Theme.canvas)
         .environment(\.colorScheme, .dark)
     }
 
@@ -129,7 +126,6 @@ public struct HomeView: View {
             }
             .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 14)
             SidebarRow(symbol: "square.and.pencil", title: "Ask or give a task") { model.onOpenAssistant?() }
-            SidebarRow(symbol: "books.vertical", title: "Knowledge") { model.onOpenKnowledge?() }
             SidebarRow(symbol: "sparkles", title: "Suggestions", trailing: d.suggestions > 0 ? "\(d.suggestions)" : nil) { model.onOpenSuggestions?() }
             Text("Sources").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.tertiary).padding(.horizontal, 10).padding(.top, 18).padding(.bottom, 4)
             if d.sources.isEmpty {
@@ -188,7 +184,7 @@ public struct HomeView: View {
     }
 
     private var hint: some View {
-        Text("Click the notch or press ⌘⇧Space to ask  ·  Double-tap right ⌘ to draft a reply")
+        Text("Click the notch or press ⌘⇧Space to ask  ·  Double-tap right ⌘ for help with your screen")
             .font(.system(size: 12)).foregroundStyle(Theme.tertiary).multilineTextAlignment(.center)
             .padding(.bottom, 4)
     }

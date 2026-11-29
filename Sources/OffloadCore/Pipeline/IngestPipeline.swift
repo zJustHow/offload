@@ -11,9 +11,10 @@ public struct IngestProgress: Sendable {
 public struct IngestReport: Sendable, Equatable {
     public var listed = 0
     public var skippedUpToDate = 0
+    /// Items read and indexed.
     public var survivors = 0
+    /// Items with no text worth indexing.
     public var junk = 0
-    public var sensitive = 0
     public var failed = 0
     public var deleted = 0
     public var chunks = 0
@@ -23,27 +24,26 @@ public struct IngestReport: Sendable, Equatable {
     /// Adds another report's counts into this one.
     public mutating func absorb(_ other: IngestReport) {
         listed += other.listed; skippedUpToDate += other.skippedUpToDate; survivors += other.survivors
-        junk += other.junk; sensitive += other.sensitive; failed += other.failed; deleted += other.deleted
+        junk += other.junk; failed += other.failed; deleted += other.deleted
         chunks += other.chunks
         timedOutSources += other.timedOutSources
         sourceErrors.merge(other.sourceErrors) { $1 }
     }
 }
 
-/// Connector -> triage -> (survivors only) redact -> chunk -> index.
+/// Connector -> redact -> chunk -> index. No model reads, judges or summarizes an item: whatever
+/// has text is indexed as it is, after `PIIScan.redact`.
 ///
 /// Incremental by construction: every item is identified by `(bucket, key)` and carries a content
 /// fingerprint, so a rerun only processes what is new or changed — including *edited* files, which
-/// a plain "newest item seen" pointer would miss. Items are handled one at a time because the
-/// on-device model is the bottleneck, and each one is committed atomically so an interruption
-/// (sleep, quit, crash) loses at most the item in flight.
+/// a plain "newest item seen" pointer would miss. Each item is committed atomically, so an
+/// interruption (sleep, quit, crash) loses at most the item in flight.
 public final class IngestPipeline: @unchecked Sendable {
     private let store: KnowledgeStore
-    private let triager: Triager
     private let indexer: Indexer
 
-    public init(store: KnowledgeStore, triager: Triager, indexer: Indexer) {
-        self.store = store; self.triager = triager; self.indexer = indexer
+    public init(store: KnowledgeStore, indexer: Indexer) {
+        self.store = store; self.indexer = indexer
     }
 
     public func run(
@@ -80,7 +80,7 @@ public final class IngestPipeline: @unchecked Sendable {
 
     /// Applies file-system changes to just these paths, without listing the whole source: a path
     /// that is gone has its items (and their chunks and vectors) deleted, one that is new or
-    /// changed is read, triaged and indexed like in a full run. Folders are reconciled as a whole,
+    /// changed is read and indexed like in a full run. Folders are reconciled as a whole,
     /// so a moved or deleted folder is handled by the one path the file system reports for it.
     public func sync(
         paths: [String], connector: PathScopedConnector, loadTimeout: TimeInterval = 30,
@@ -150,10 +150,10 @@ public final class IngestPipeline: @unchecked Sendable {
     private func process(
         _ ref: WorkItemRef, id: String, connector: Connector, loadTimeout: TimeInterval, report: inout IngestReport
     ) async throws -> Verdict {
-        func record(_ verdict: Verdict, title: String? = nil, summary: String? = nil, reason: String?) -> ItemRecord {
+        func record(_ verdict: Verdict, reason: String?) -> ItemRecord {
             ItemRecord(
-                id: id, bucket: connector.bucket, kind: connector.kind, uri: ref.uri, title: title ?? ref.title,
-                itemDate: ref.date, fingerprint: ref.fingerprint, summary: summary, verdict: verdict, reason: reason, trust: ref.trust)
+                id: id, bucket: connector.bucket, kind: connector.kind, uri: ref.uri, title: ref.title,
+                itemDate: ref.date, fingerprint: ref.fingerprint, verdict: verdict, reason: reason, trust: ref.trust)
         }
 
         let content: ItemContent
@@ -166,43 +166,22 @@ public final class IngestPipeline: @unchecked Sendable {
             return .failed
         }
 
-        let text: String, info: ConversationInfo?
+        let texts: [String]
         switch content {
-        case .text(let t): text = t; info = nil
-        case .conversation(let lines, let i): text = lines.joined(separator: "\n"); info = i
+        case .text(let t): texts = indexer.chunker.chunk(document: PIIScan.redact(t).text).map(\.text)
+        case .conversation(let lines, _): texts = indexer.chunker.chunk(conversation: lines.map { PIIScan.redact($0).text }).map(\.text)
         }
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).count < 12 {
+        if texts.joined().trimmingCharacters(in: .whitespacesAndNewlines).count < 12 {
             try store.commitItem(record(.junk, reason: "empty"), chunkTexts: [])
             report.junk += 1
             return .junk
         }
-
-        let outcome = await triager.triage(TriageInput(
-            kind: connector.kind, trust: ref.trust, title: ref.title, location: ref.uri, date: ref.date, text: text, conversation: info))
-
-        switch outcome.verdict {
-        case .survivor:
-            let texts: [String]
-            switch content {
-            case .text(let t): texts = indexer.chunker.chunk(document: PIIScan.redact(t).text).map(\.text)
-            case .conversation(let lines, _): texts = indexer.chunker.chunk(conversation: lines.map { PIIScan.redact($0).text }).map(\.text)
-            }
-            let ids = try store.commitItem(record(.survivor, title: outcome.title, summary: outcome.summary, reason: outcome.reason.rawValue), chunkTexts: texts)
-            // Vectors are best-effort; anything that fails is picked up later by `embedPending`.
-            _ = try? await indexer.embed(ids: ids, texts: texts)
-            report.survivors += 1
-            report.chunks += ids.count
-        case .junk:
-            try store.commitItem(record(.junk, reason: outcome.reason.rawValue), chunkTexts: [])
-            report.junk += 1
-        case .sensitive:
-            try store.commitItem(record(.sensitive, reason: outcome.reason.rawValue), chunkTexts: [])
-            report.sensitive += 1
-        case .failed:
-            try store.commitItem(record(.failed, reason: outcome.detail ?? "model error"), chunkTexts: [])
-            report.failed += 1
-        }
-        return outcome.verdict
+        let ids = try store.commitItem(record(.survivor, reason: nil), chunkTexts: texts)
+        // Vectors are best-effort; anything that fails is picked up later by `embedPending`.
+        _ = try? await indexer.embed(ids: ids, texts: texts)
+        report.survivors += 1
+        report.chunks += ids.count
+        return .survivor
     }
 }
 

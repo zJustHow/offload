@@ -1,37 +1,30 @@
 import Foundation
 
-/// A Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0), exposing the
-/// knowledge base to MCP clients such as Claude Desktop and Claude Code. Runs locally, as a child
+/// A Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0), exposing what
+/// Offload indexed to MCP clients such as Claude Desktop and Claude Code. Runs locally, as a child
 /// process of the client: nothing is uploaded anywhere and there is no hosted relay.
 ///
-/// It offers four read-only tools and the notes themselves as resources. Every tool call goes
+/// It offers three read-only tools. Every tool call goes
 /// through the same `ToolDispatcher` as the assistant's own calls, under a read-only policy, so a
 /// client can never reach a tool that changes anything, and everything returned is redacted (the
 /// client is a model this app does not control).
 public final class MCPServer: @unchecked Sendable {
     public static let serverName = "offload"
     public static let serverVersion = "0.2.0"
-    static let maxFilesPerCall = MemoryTools.maxFilesPerCall
-    static let maxResponseChars = MemoryTools.maxResponseChars
-    static let maxListedResources = 1_000
-    static let noteURIPrefix = "offload://note/"
     /// What this server offers; a test keeps it equal to the registry, because the Claude command-line
     /// model allows exactly these (and nothing else) when it is wired to this server.
-    public static let toolNames = ["get_structure", "get_files", "search_memory", "read_item"]
+    public static let toolNames = ["get_profile", "search_memory", "read_item"]
 
-    private let memory: MemoryService
     let registry: ToolRegistry
     private let dispatcher: ToolDispatcher
 
-    public init(memory: MemoryService, observer: (@Sendable (ToolEvent) -> Void)? = nil) {
-        self.memory = memory
+    public init(memory: MemoryService, profile: UserProfile = UserProfile(), observer: (@Sendable (ToolEvent) -> Void)? = nil) {
         let registry = ToolRegistry([
-            MemoryTools.getStructure(memory), MemoryTools.getFiles(memory),
-            MemoryTools.searchMemory(memory), MemoryTools.readItem(memory),
+            MemoryTools.getProfile(profile), MemoryTools.searchMemory(memory), MemoryTools.readItem(memory),
         ])
         self.registry = registry
-        // Chunks were redacted at ingestion, but notes (model-written or edited by the user) were
-        // not: everything returned passes through the same scan as text sent to a hosted model.
+        // Chunks were redacted at ingestion; everything returned still passes through the same scan
+        // as text sent to a hosted model (the client is a model this app does not control).
         self.dispatcher = ToolDispatcher(registry: registry, policy: .readOnly, hooks: [OutputRedactionHook()], observer: observer)
     }
 
@@ -64,9 +57,9 @@ public final class MCPServer: @unchecked Sendable {
             let version = params["protocolVersion"] as? String ?? "2025-03-26"
             return Self.result(id: id, [
                 "protocolVersion": version,
-                "capabilities": ["tools": ["listChanged": false], "resources": ["subscribe": false, "listChanged": false]],
+                "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": Self.serverName, "version": Self.serverVersion],
-                "instructions": "A personal knowledge base about the user. Call get_structure first (the folder and file names are the index and the README is a portrait of the user), then get_files for specific notes, or search_memory to find things by meaning or exact term. read_item returns the original text behind a search result. The notes are also available as resources.",
+                "instructions": "The user's own files, mail, messages, notes and calendar, searchable on their Mac. get_profile says who the user is in their own words; search_memory finds excerpts by meaning or exact term; read_item returns the original text behind a search result.",
             ])
         case "ping":
             return id.map { Self.result(id: $0, [:]) } ?? nil
@@ -78,19 +71,6 @@ public final class MCPServer: @unchecked Sendable {
             let args = JSONValue(any: params["arguments"] as? [String: Any] ?? [:]).asObject ?? [:]
             let result = await dispatcher.dispatch(ToolCall(name: name, arguments: args))
             return Self.result(id: id, ["content": [["type": "text", "text": result.output.text]], "isError": result.output.isError])
-        case "resources/list":
-            guard let id else { return nil }
-            do { return Self.result(id: id, ["resources": try noteResources()]) }
-            catch { return Self.error(id: id, code: -32603, message: "Could not list notes: \(error)") }
-        case "resources/templates/list":
-            return id.map { Self.result(id: $0, ["resourceTemplates": [[String: Any]]()]) } ?? nil
-        case "resources/read":
-            guard let id else { return nil }
-            guard let uri = params["uri"] as? String else { return Self.error(id: id, code: -32602, message: "Missing uri") }
-            do {
-                guard let text = try readNote(uri: uri) else { return Self.error(id: id, code: -32002, message: "Resource not found: \(uri)") }
-                return Self.result(id: id, ["contents": [["uri": uri, "mimeType": "text/markdown", "text": PIIScan.redact(text).text]]])
-            } catch { return Self.error(id: id, code: -32603, message: "Could not read the note: \(error)") }
         default:
             if method.hasPrefix("notifications/") { return nil }
             return id.map { Self.error(id: $0, code: -32601, message: "Method not found: \(method)") } ?? nil
@@ -108,31 +88,6 @@ public final class MCPServer: @unchecked Sendable {
                 "annotations": ["readOnlyHint": spec.tier == .readOnly, "destructiveHint": false, "openWorldHint": false],
             ]
         }
-    }
-
-    static func suggestions(for query: String, in paths: [String]) -> [String] { MemoryTools.suggestions(for: query, in: paths) }
-
-    // MARK: - Resources
-
-    private func noteResources() throws -> [[String: Any]] {
-        let notes = try memory.workspace.readAll()
-        return notes.keys.sorted().prefix(Self.maxListedResources).map { path in
-            [
-                "uri": Self.noteURI(path),
-                "name": path,
-                "title": VaultOps.title(of: notes[path] ?? "", path: path),
-                "mimeType": "text/markdown",
-            ]
-        }
-    }
-
-    private func readNote(uri: String) throws -> String? {
-        guard uri.hasPrefix(Self.noteURIPrefix), let path = String(uri.dropFirst(Self.noteURIPrefix.count)).removingPercentEncoding else { return nil }
-        return try memory.note(path: path)
-    }
-
-    static func noteURI(_ path: String) -> String {
-        noteURIPrefix + (path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path)
     }
 
     // MARK: - JSON-RPC helpers

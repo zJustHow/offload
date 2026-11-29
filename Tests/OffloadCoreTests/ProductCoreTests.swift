@@ -9,85 +9,22 @@ final class ProductCoreTests: XCTestCase {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: base) }
 
-    // MARK: Vault editor
-
-    func makeEditor() throws -> (VaultEditor, VaultWorkspace, KnowledgeStore, Box<[URL]>) {
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
-        let staging = try ws.makeStaging()
-        try ws.write(["Home/Apartment.md": "# Apartment\nRent is $3,400.\n", "README.md": "# About\nA founder."], paths: ["Home/Apartment.md", "README.md"], into: staging)
-        try ws.swap(staging: staging)
-        let store = try T.store()
-        let trashed = Box<[URL]>([])
-        let editor = VaultEditor(workspace: ws, store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()),
-                                 trash: { url in trashed.mutate { $0.append(url) }; try FileManager.default.removeItem(at: url) })
-        return (editor, ws, store, trashed)
-    }
-
-    func testCreateSaveDeleteKeepFilesIndexAndSearchInStep() async throws {
-        let (editor, ws, store, trashed) = try makeEditor()
-        let path = try await editor.create(folder: "People", title: "Priya Shah")
-        XCTAssertEqual(path, "People/Priya Shah.md")
-        XCTAssertEqual(try ws.readAll()[path], "# Priya Shah\n\n")
-        XCTAssertEqual(try store.note(path: path)?.title, "Priya Shah")
-
-        try await editor.save(path: path, body: "# Priya Shah\n\nRuns the data pipeline migration at Acme.\n")
-        XCTAssertTrue(try ws.readAll()[path]!.contains("pipeline migration"))
-        let hits = try store.db.query("SELECT n.path FROM note_fts f JOIN notes n ON n.rowid = f.rowid WHERE note_fts MATCH '\"pipeline\"'", []) { $0.text(0) }
-        XCTAssertEqual(hits, [path], "an edit is searchable immediately")
-
-        try editor.delete(path: path)
-        XCTAssertEqual(trashed.value.count, 1, "deleting moves to the Trash, it does not erase")
-        XCTAssertNil(try ws.readAll()[path])
-        XCTAssertNil(try store.note(path: path))
-    }
-
-    func testNamesAreSanitizedCollisionsRejectedAndTheOverviewIsProtected() async throws {
-        let (editor, _, _, _) = try makeEditor()
-        XCTAssertEqual(VaultEditor.fileName(for: "  Q3: plans / ideas?  "), "Q3 plans ideas")
-        XCTAssertNil(VaultEditor.fileName(for: "///"))
-        XCTAssertNil(VaultEditor.fileName(for: "..."))
-        let p = try await editor.create(folder: "", title: "Loose idea")
-        XCTAssertEqual(p, "Notes/Loose idea.md", "a note with no folder goes to Notes/")
-        do { _ = try await editor.create(folder: "Notes", title: "loose IDEA"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("already exists")) }
-        do { _ = try await editor.create(folder: "../..", title: "Escape"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("can't be used")) }
-        do { try await editor.save(path: "README.md", body: "x"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("Overview")) }
-        do { try editor.delete(path: "README.md"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("Overview")) }
-        do { try await editor.save(path: "Home/Missing.md", body: "x"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("no longer exists")) }
-        do { try await editor.save(path: "../outside.md", body: "x"); XCTFail() } catch { XCTAssertTrue("\(error)".contains("can't be used")) }
-    }
-
-    /// The overnight builder refuses to swap in its result when the vault's fingerprint changed
-    /// while it ran (see VaultBuilderTests). That only protects the user if *every* edit moves the
-    /// fingerprint, so this is the contract the editor must keep.
-    func testEveryEditMovesTheFingerprintTheBuilderChecks() async throws {
-        let (editor, ws, _, _) = try makeEditor()
-        let f0 = try ws.fingerprint()
-        let created = try await editor.create(folder: "People", title: "Priya")
-        let f1 = try ws.fingerprint(); XCTAssertNotEqual(f0, f1)
-        try await editor.save(path: created, body: "# Priya\nA longer body than before, so the size differs.\n")
-        let f2 = try ws.fingerprint(); XCTAssertNotEqual(f1, f2)
-        try editor.delete(path: created)
-        XCTAssertNotEqual(f2, try ws.fingerprint())
-    }
-
     // MARK: Reset
 
-    func testResetNeverTouchesSourceFilesAndSendsTheVaultToTheTrash() throws {
+    func testResetNeverTouchesSourceFiles() throws {
         let paths = AppPaths(support: base.appendingPathComponent("support"))
         try FileManager.default.createDirectory(at: paths.support, withIntermediateDirectories: true)
-        for name in ["offload.sqlite", "offload.sqlite-wal", "gmail-metadata.json", "history.jsonl", "config.json"] { try Data("x".utf8).write(to: paths.support.appendingPathComponent(name)) }
+        for name in ["offload.sqlite", "offload.sqlite-wal", "gmail-metadata.json", "history.jsonl", "config.json", "writing-style.md"] { try Data("x".utf8).write(to: paths.support.appendingPathComponent(name)) }
         try FileManager.default.createDirectory(at: paths.logs, withIntermediateDirectories: true)
-        let vault = base.appendingPathComponent("vault"); try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         let source = base.appendingPathComponent("my-notes.md"); try Data("precious".utf8).write(to: source)
 
-        let trashed = Box<[URL]>([]), secrets = Box<[String]>([]), schedule = Box<[String]>([])
-        try Reset.perform([.index], paths: paths, vault: vault, trash: { u in trashed.mutate { $0.append(u) } }, removeSchedule: { schedule.append("x") }, removeSecret: { secrets.append($0) })
+        let secrets = Box<[String]>([]), schedule = Box<[String]>([])
+        try Reset.perform([.index], paths: paths, removeSchedule: { schedule.append("x") }, removeSecret: { secrets.append($0) })
         let left = try FileManager.default.contentsOfDirectory(atPath: paths.support.path)
-        XCTAssertEqual(left.filter { $0 != "logs" }, ["config.json"], "index-only reset keeps the settings")
-        XCTAssertTrue(trashed.value.isEmpty && secrets.value.isEmpty && schedule.value.isEmpty)
+        XCTAssertEqual(left.filter { $0 != "logs" }, ["config.json"], "index-only reset keeps the settings, and the writing examples are rebuilt like the index")
+        XCTAssertTrue(secrets.value.isEmpty && schedule.value.isEmpty)
 
-        try Reset.perform(.everything, paths: paths, vault: vault, trash: { u in trashed.mutate { $0.append(u) } }, removeSchedule: { schedule.append("x") }, removeSecret: { secrets.append($0) })
-        XCTAssertEqual(trashed.value, [vault], "the knowledge base is moved, not deleted")
+        try Reset.perform(.everything, paths: paths, removeSchedule: { schedule.append("x") }, removeSecret: { secrets.append($0) })
         XCTAssertTrue(secrets.value.contains("google-oauth"))
         XCTAssertEqual(schedule.value.count, 1, "the schedule is only removed by a full reset")
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.config.path))
@@ -102,7 +39,7 @@ final class ProductCoreTests: XCTestCase {
         let h = CycleHistory(url: url)
         XCTAssertTrue(h.recent().isEmpty)
         for i in 0..<230 {
-            h.append(CycleRecord(id: "\(i)", date: Date(timeIntervalSince1970: Double(i)), seconds: 1, kept: i, skipped: 0, sensitive: 0, failed: 0, notesCreated: 0, notesChanged: 0, suggestions: 0, warnings: i == 229 ? ["w"] : [], cancelled: false))
+            h.append(CycleRecord(id: "\(i)", date: Date(timeIntervalSince1970: Double(i)), seconds: 1, kept: i, skipped: 0, failed: 0, suggestions: 0, warnings: i == 229 ? ["w"] : [], cancelled: false))
         }
         let recent = h.recent(limit: 3)
         XCTAssertEqual(recent.map(\.id), ["229", "228", "227"], "newest first")
@@ -149,42 +86,38 @@ final class ProductCoreTests: XCTestCase {
     func testCycleReportsStructuredProgressRecordsHistoryAndCanBeCancelled() async throws {
         let docs = base.appendingPathComponent("docs"); try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         for i in 0..<6 { try "Note \(i): the user keeps careful notes about project \(i) and the plans for the quarter.".write(to: docs.appendingPathComponent("n\(i).md"), atomically: true, encoding: .utf8) }
-        try "JUNKME buy now limited offer for everything in the store this weekend only".write(to: docs.appendingPathComponent("promo.txt"), atomically: true, encoding: .utf8)
+        // No model judges what is read: a promotion is indexed like anything else; only an item without text is skipped.
+        try "Buy now: limited offer for everything in the store this weekend only".write(to: docs.appendingPathComponent("promo.txt"), atomically: true, encoding: .utf8)
+        try "hi".write(to: docs.appendingPathComponent("tiny.txt"), atomically: true, encoding: .utf8)
         var cfg = OffloadConfig(); cfg.folders = [docs.path]; cfg.embedding = EmbeddingProfile(kind: .hashing)
-        let slow = Box<Int>(0)
-        let triage = MockModel { req in
-            slow.mutate { $0 += 1 }
-            if req.messages.last!.text.contains("JUNKME") { return ##"{"summary":"","title":"x","junk":true,"sensitive":false}"## }
-            return ##"{"summary":"The user keeps notes.","title":"Notes","junk":false,"sensitive":false}"##
-        }
-        let mk = { try Runtime(paths: AppPaths(support: self.base.appendingPathComponent("home")), config: cfg, models: (triage, MockModel { _ in ##"{"operations":[],"skipped":[1,2,3,4,5,6]}"## }, MockModel { _ in ##"{"candidates":[]}"## })) }
+        let mk = { try Runtime(paths: AppPaths(support: self.base.appendingPathComponent("home")), config: cfg, assistant: MockModel { _ in ##"{"candidates":[]}"## }) }
         let rt = try mk()
         let seen = Box<[CycleProgress]>([])
         let report = await rt.runCycle(progress: { p in seen.mutate { $0.append(p) } })
-        XCTAssertEqual(report.ingest.survivors, 6)
+        XCTAssertEqual(report.ingest.survivors, 7)
         let last = seen.value.last!
         XCTAssertEqual(last.stage, .suggestions)
         let reading = seen.value.filter { $0.stage == .reading && $0.total > 0 }
-        XCTAssertEqual(reading.last?.kept, 6, "running totals")
+        XCTAssertEqual(reading.last?.kept, 7, "running totals")
         XCTAssertEqual(reading.last?.skipped, 1)
         XCTAssertEqual(reading.last?.source, "Folder “docs”")
         XCTAssertEqual(reading.last?.done, reading.last?.total)
         XCTAssertGreaterThan(reading.first?.fraction ?? -1, 0)
         XCTAssertFalse(report.cancelled)
         let rec = try XCTUnwrap(rt.history.recent(limit: 1).first)
-        XCTAssertEqual(rec.kept, 6); XCTAssertFalse(rec.cancelled); XCTAssertGreaterThan(rec.seconds, 0)
+        XCTAssertEqual(rec.kept, 7); XCTAssertFalse(rec.cancelled); XCTAssertGreaterThan(rec.seconds, 0)
 
         // Cancel mid-run: items already read stay read and the next run finishes the rest.
         try FileManager.default.removeItem(at: base.appendingPathComponent("home"))
         let rt2 = try mk()
-        let task = Task { await rt2.runCycle(skipVault: true, skipProactive: true, progress: { p in if p.done >= 2 { withUnsafeCurrentTask { $0?.cancel() } } }) }
+        let task = Task { await rt2.runCycle(skipProactive: true, progress: { p in if p.done >= 2 { withUnsafeCurrentTask { $0?.cancel() } } }) }
         let r2 = await task.value
         XCTAssertTrue(r2.cancelled)
-        XCTAssertLessThan(r2.ingest.survivors, 6)
+        XCTAssertLessThan(r2.ingest.survivors, 7)
         XCTAssertTrue(rt2.history.recent(limit: 1).first?.cancelled == true)
-        let resumed = await rt2.runCycle(skipVault: true, skipProactive: true)
+        let resumed = await rt2.runCycle(skipProactive: true)
         XCTAssertFalse(resumed.cancelled)
-        XCTAssertEqual(try rt2.store.items(bucket: "files:" + docs.path).filter { $0.verdict == .survivor }.count, 6, "everything ends up read, nothing twice")
+        XCTAssertEqual(try rt2.store.items(bucket: "files:" + docs.path).filter { $0.verdict == .survivor }.count, 7, "everything ends up read, nothing twice")
     }
 
     // MARK: Dashboard wording
@@ -207,13 +140,12 @@ final class ProductCoreTests: XCTestCase {
     }
 
     func testActivityTextReadsLikeAPerson() {
-        func rec(kept: Int = 0, changed: Int = 0, cancelled: Bool = false, warnings: [String] = []) -> CycleRecord {
-            CycleRecord(id: "x", date: Date(), seconds: 1, kept: kept, skipped: 0, sensitive: 0, failed: 0, notesCreated: 0, notesChanged: changed, suggestions: 0, warnings: warnings, cancelled: cancelled)
+        func rec(kept: Int = 0, cancelled: Bool = false, warnings: [String] = []) -> CycleRecord {
+            CycleRecord(id: "x", date: Date(), seconds: 1, kept: kept, skipped: 0, failed: 0, suggestions: 0, warnings: warnings, cancelled: cancelled)
         }
         XCTAssertEqual(Dashboard.activityText(rec()), "Checked for new items; nothing new.")
         XCTAssertEqual(Dashboard.activityText(rec(kept: 1)), "Read 1 new item.")
-        XCTAssertEqual(Dashboard.activityText(rec(kept: 18, changed: 4)), "Read 18 new items and updated 4 notes.")
-        XCTAssertEqual(Dashboard.activityText(rec(kept: 2, changed: 1)), "Read 2 new items and updated 1 note.")
+        XCTAssertEqual(Dashboard.activityText(rec(kept: 18)), "Read 18 new items.")
         XCTAssertEqual(Dashboard.activityText(rec(kept: 3, cancelled: true)), "Stopped early after reading 3 items.")
         XCTAssertTrue(Dashboard.activityText(rec(kept: 1, warnings: ["Apple Mail: permission denied"])).hasSuffix("Apple Mail: permission denied"))
     }

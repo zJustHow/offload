@@ -45,7 +45,7 @@ public struct RetrievalEval {
                 for d in docs {
                     try s.upsertItem(ItemRecord(
                         id: d.id, bucket: "eval", kind: .file, uri: d.id, title: d.id, itemDate: nil,
-                        fingerprint: "1", summary: nil, verdict: .survivor, trust: .saved))
+                        fingerprint: "1", verdict: .survivor, trust: .saved))
                     try await indexer.indexDocument(itemID: d.id, text: d.text)
                 }
                 let made = HybridSearcher(store: s, embedder: cfg.embedder)
@@ -58,7 +58,6 @@ public struct RetrievalEval {
             for q in queries {
                 var opts = SearchOptions()
                 opts.mode = cfg.mode
-                opts.include = [.chunk]
                 opts.limit = 10
                 opts.perItemCap = 1
                 opts.recencyBoost = nil

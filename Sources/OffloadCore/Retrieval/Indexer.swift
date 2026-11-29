@@ -31,7 +31,7 @@ public final class Indexer: @unchecked Sendable {
         return ids
     }
 
-    /// Embeds every chunk and note that has no vector yet. Returns how many vectors were stored.
+    /// Embeds every chunk that has no vector yet. Returns how many vectors were stored.
     @discardableResult
     public func embedPending(batchSize: Int = 64, maxBatches: Int = .max) async throws -> Int {
         guard embedder != nil else { return 0 }
@@ -42,14 +42,6 @@ public final class Indexer: @unchecked Sendable {
             if pending.isEmpty { break }
             stored += try await embed(ids: pending.map(\.id), texts: pending.map(\.text))
             batches += 1
-        }
-        for note in try store.notesNeedingVectors() {
-            if let v = try await embedder?.embed([note.title + "\n" + String(note.body.prefix(4000))]).first ?? nil {
-                try store.saveNoteVector(path: note.path, vector: v)
-                stored += 1
-            } else {
-                try store.saveNoteVector(path: note.path, vector: EmbeddedVector(space: Self.noVectorSpace, values: []))
-            }
         }
         return stored
     }
@@ -66,20 +58,5 @@ public final class Indexer: @unchecked Sendable {
         }
         try store.saveChunkVectors(pairs)
         return pairs.count
-    }
-
-    /// Mirrors a vault note into the search index (no-op when the content hash is unchanged).
-    public func indexNote(path: String, body: String, mtime: Date = Date()) async throws {
-        let title = Self.title(of: body, fallbackPath: path)
-        try store.upsertNote(NoteRecord(path: path, title: title, body: body, hash: Hashing.sha256Hex(body), mtime: mtime))
-    }
-
-    /// First `# Heading` of a note, else the file name without extension.
-    public static func title(of body: String, fallbackPath: String) -> String {
-        for line in body.split(separator: "\n", maxSplits: 8, omittingEmptySubsequences: true) {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("# ") { return String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
-        }
-        return ((fallbackPath as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 }

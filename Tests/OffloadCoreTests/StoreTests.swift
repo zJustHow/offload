@@ -42,47 +42,6 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(try s.isUpToDate(id: "x", fingerprint: "f1"), "failed items must be retried")
     }
 
-    func testMergeStateLifecycle() throws {
-        let s = try T.store()
-        try s.upsertItem(T.item("a", fingerprint: "1"))
-        try s.upsertItem(T.item("junk", verdict: .junk))
-        XCTAssertEqual(try s.unmergedSurvivors().map(\.id), ["a"])
-        try s.markMerged(ids: ["a"], at: Date().addingTimeInterval(1))
-        XCTAssertTrue(try s.unmergedSurvivors().isEmpty)
-        // Re-saving identical content keeps it merged...
-        try s.upsertItem(T.item("a", fingerprint: "1"))
-        XCTAssertTrue(try s.unmergedSurvivors().isEmpty)
-        // ...but changed content makes it pending again.
-        try s.upsertItem(T.item("a", fingerprint: "2"))
-        XCTAssertEqual(try s.unmergedSurvivors().map(\.id), ["a"])
-    }
-
-    func testNoteIndexingSkipsUnchangedAndReplacesChanged() async throws {
-        let s = try T.store()
-        let idx = Indexer(store: s, embedder: HashingEmbedder())
-        try await idx.indexNote(path: "Work/Acme.md", body: "# Acme\nFundraising round led by Orion")
-        XCTAssertEqual(try s.note(path: "Work/Acme.md")?.title, "Acme")
-        try await idx.embedPending()
-        XCTAssertEqual(try s.notesNeedingVectors().count, 0)
-        try await idx.indexNote(path: "Work/Acme.md", body: "# Acme\nFundraising round led by Orion")
-        XCTAssertEqual(try s.notesNeedingVectors().count, 0, "unchanged content must keep its vector")
-        try await idx.indexNote(path: "Work/Acme.md", body: "# Acme\nNow profitable")
-        XCTAssertEqual(try s.notesNeedingVectors().count, 1, "changed content must be re-embedded")
-        let hit = try s.db.query("SELECT n.path FROM note_fts f JOIN notes n ON n.rowid=f.rowid WHERE note_fts MATCH '\"profitable\"'", []) { $0.text(0) }
-        XCTAssertEqual(hit, ["Work/Acme.md"])
-        let stale = try s.db.query("SELECT rowid FROM note_fts WHERE note_fts MATCH '\"orion\"'", []) { $0.int(0) }
-        XCTAssertTrue(stale.isEmpty)
-    }
-
-    func testEvidenceIgnoresUnknownItemsAndFollowsDeletion() throws {
-        let s = try T.store()
-        try s.upsertItem(T.item("a"))
-        try s.addEvidence(notePath: "N.md", itemIDs: ["a", "does-not-exist"])
-        XCTAssertEqual(try s.evidenceItems(notePath: "N.md").map(\.id), ["a"])
-        try s.deleteItem(id: "a")
-        XCTAssertTrue(try s.evidenceItems(notePath: "N.md").isEmpty)
-    }
-
     func testTokenizerConfigIsPinnedInTheDatabase() throws {
         let db = try Database.inMemory()
         _ = try KnowledgeStore(db: db, tokenizer: LexicalTokenizer(includeCJKBigrams: false))

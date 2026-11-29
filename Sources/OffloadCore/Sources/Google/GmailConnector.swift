@@ -95,7 +95,7 @@ struct GoogleAPI {
 }
 
 /// Reads Gmail through the Gmail REST API with the read-only scope. Raw mail is fetched to this Mac
-/// and triaged by the local model like any other source; nothing is sent to a third party.
+/// and indexed like any other source; nothing is sent to a third party.
 ///
 /// `list()` is cheap after the first run: message ids come from one query, and a message's date and
 /// subject (needed to order work newest-first) are fetched only for ids not seen before, then

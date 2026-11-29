@@ -8,12 +8,17 @@ item) can never leave stale index entries.
 
 | table | holds |
 |---|---|
-| `items` | one row per source item: where it came from, a content **fingerprint**, the triage verdict and summary, a trust tier, merge bookkeeping |
-| `chunks` (+ `chunk_fts`, `chunk_tri`) | raw, PII-redacted text pieces of *survivor* items; word-segmented FTS and a trigram FTS |
+| `items` | one row per source item: where it came from, a content **fingerprint**, a verdict (`survivor`, `junk` with reason `empty`, or `failed`), a trust tier |
+| `chunks` (+ `chunk_fts`, `chunk_tri`) | raw, PII-redacted text pieces of indexed items; word-segmented FTS and a trigram FTS |
 | `chunk_vec` | one vector per chunk, tagged with its **embedding space** |
-| `notes` (+ `note_fts`, `note_vec`) | the knowledge base mirrored for search |
-| `note_evidence` | which source items support which note — the link from summary to original |
 | `cards`, `conversation` | prepared suggestions; assistant history |
+
+There is no summary layer: what the assistants read is the redacted original text. Schema version 2
+removed the knowledge base: it drops `notes`, `note_fts`, `note_vec`, `note_evidence` and their
+triggers, drops the `items_pending` index, clears `items.summary`, and deletes the items the old triage
+model had turned away as junk or sensitive (not those set aside as empty), so the next read indexes
+them like everything else. An old Markdown folder (`~/Offload Knowledge`) is left on disk untouched;
+Offload no longer reads or writes it.
 
 Vectors from different spaces are never compared. This matters for per-language models: a Chinese and
 an English vector come from unrelated models. A multilingual HTTP embedder gives one shared space.
@@ -26,9 +31,12 @@ file is re-read — a "newest item seen" pointer would miss that — and a file 
 with its chunks. An unreadable source (revoked permission) is reported as an error and **never**
 treated as empty, which would delete everything learned from it.
 
-Each item is committed atomically (row + chunks in one transaction), one at a time, so an interruption
-loses at most the item in flight. Model failures are stored as `failed` and retried next run; they are
-never remembered as "junk".
+**No model reads items at ingestion.** The path is connector → `PIIScan.redact` → chunk → index. Nothing
+judges, filters or summarizes a file, mail, chat or event: every item with text is indexed as it is (after
+redaction). An item with less than 12 characters of text is recorded as `junk` with reason `empty`, so it
+is not reloaded on every run. Each item is committed atomically (row + chunks in one transaction), one at a
+time, so an interruption loses at most the item in flight. An item that could not be loaded is stored as
+`failed` and retried next run; it is never remembered as junk.
 
 **Live sync** (`LiveSync`, `FolderWatcher`; on by default, `liveSync` in the config) applies the same rules
 between cycles. FSEvents reports changed paths; each path is held until it has been quiet for a few seconds
@@ -42,36 +50,17 @@ followed (`KnowledgeStore.hasBeenRead`, one flag per source, set when a full rea
 was stopped, timed out or capped does not set it, so it is never silently resumed). The first read of a folder
 stays a visible step (onboarding or a cycle) and never starts by itself. Databases from before the flag
 existed are trusted once: what they already hold counts as read.
-It only updates the raw index; notes are still written by the cycle, which finds the new items waiting. A
-cycle and live sync take turns (`Runtime.ingestGate`). Events can still be lost, so the nightly cycle stays
+It updates the same index a cycle does (chunks, keyword indexes and vectors), so there is nothing left for
+the next cycle to do with those items. A cycle and live sync take turns (`Runtime.ingestGate`). Events can still be lost, so the nightly cycle stays
 the authoritative full reconciliation. Item keys are real paths (symlinks resolved), which is what both a
 directory walk and FSEvents report.
 
-**Triage** is fail-closed: unparseable output, a missing `junk` boolean, an empty summary, or a summary
-containing an identifier all resolve to junk/sensitive, never to a survivor. For mail, chat and
-calendar the `sensitive` flag is mandatory.
+**The cycle** (`Runtime.runCycle`) is: read and index what is new, embed pending chunks, prepare
+suggestions. There is no knowledge stage any more.
 
-## 3. Knowledge builder (`Vault/`)
+## 3. Hybrid retrieval (`Retrieval/`)
 
-* The model proposes **edit operations** (`create` / `append` / `rewrite`) as JSON. Code validates each
-  one — path safety, limits on notes/folders/size, a shrink guard on rewrites, duplicate titles — and
-  applies it to a **staging copy** of the vault. The model never touches the filesystem.
-* Each batch is shown the **existing notes most related to it**, found with the hybrid searcher over a
-  scratch index of the staged notes. This keeps the model extending the right note instead of creating
-  near-duplicates, and keeps working when the vault is larger than a prompt.
-* The model must **account for every evidence item**: cite it in an operation, or list it as skipped.
-  Items it ignored, or that only appeared in *rejected* operations, are retried (3 attempts, then
-  given up) instead of being silently marked done.
-* Operations cite the evidence they used; those citations become `note_evidence`.
-* The live folder is replaced by one atomic swap, only if no note changed while the run was going
-  (content fingerprint). A user's edits survive updates because staging is a copy of the live vault.
-* Deterministic clean-up after every edit: dangling `[[links]]` become plain text, repeated paragraphs
-  and list items collapse, appends are idempotent.
-* The README is a model-written **portrait** plus a **map generated by code**, so every link resolves.
-
-## 4. Hybrid retrieval (`Retrieval/`)
-
-Four signals per query, merged with **weighted Reciprocal Rank Fusion** (ranks, not scores — BM25 and
+Three signals per query, all over the raw chunks, merged with **weighted Reciprocal Rank Fusion** (ranks, not scores — BM25 and
 cosine are on incomparable scales, and the built-in embeddings squeeze cosine into a narrow band):
 
 1. **lexical** — BM25 over *word-segmented* text. Chinese is segmented with `NLTokenizer`, but that API
@@ -79,8 +68,9 @@ cosine are on incomparable scales, and the built-in embeddings squeeze cosine in
    each run is tokenized on its own (regression-tested). CJK bigrams are optionally added.
 2. **exact** — FTS5 trigram substring search for identifiers, quoted phrases and e-mails.
 3. **vector** — exact cosine search (one matrix–vector product per space, Accelerate).
-4. **provenance** — a chunk gains score when a highly ranked note cites its item, and a note gains
-   score when its evidence contains highly ranked chunks.
+
+An earlier version also searched the knowledge-base notes and ran a fourth, provenance pass (notes and
+the items they cited lifted each other's scores). Both went with the knowledge base.
 
 Queries that look like identifiers shift weight toward lexical/exact; vague ones toward vectors.
 Results are capped per source item and get a mild recency boost.
@@ -116,26 +106,35 @@ How to read this honestly:
   corpus does not cover (partial ids, e-mails, segmentation disagreement), but that is a design
   argument, not a result.
 
-## 5. Consumers (`Agents/`, `MCP/`)
+## 4. Consumers (`Agents/`, `MCP/`)
 
-* **`MemoryService`** is the single doorway for assistants. It returns notes and raw excerpts to every
-  caller; there is no egress gate. Excerpts are protected by `PIIScan.redact` at ingestion.
+* **`MemoryService`** is the single doorway for assistants: `search`, `item(id:)` (the original text behind a
+  result), `isKnownSource` and `render`. It returns raw excerpts to every caller; there is no egress gate.
+  Excerpts are protected by `PIIScan.redact` at ingestion.
+* **The user's profile** (`UserProfile`, written on Settings > Profile) is what tells the assistants who the
+  user is. Its prompt section goes, as the user wrote it, into the agent, `MemoryQA`, the reply drafter and the
+  proactive planner, and `get_profile` returns it on request. It replaced the knowledge base's README portrait.
+  Its *personal summary* is a longer free-text portrait, usually what ChatGPT or Claude remember about the user,
+  pasted in (neither subscription tool can read those apps' memory, so the user asks and pastes); up to 6,000
+  characters of it reach a prompt, against 300 for an ordinary field.
 * **Egress redaction** (`Pipeline/EgressRedaction.swift`): `Runtime.makeModel` wraps every hosted model in
   `RedactingModel` and `makeEmbedder` wraps remote endpoints in `RedactingEmbedder`; both run `PIIScan.redact`
   over everything they send. `MCPServer` does the same to each tool result. This closes the paths that bypass
-  the index (triage input, notes, live screen text, queries). Local models are returned unwrapped, name and
+  the index (the profile, live screen text, queries). Local models are returned unwrapped, name and
   capabilities are forwarded unchanged, and the pass is idempotent, so ingestion plus egress never double-redacts.
   Not covered: images, and anything the regex set does not know.
 * **Reply drafter**: the visible conversation, plus the user's instruction if they gave one ("say yes and
   include the deposit reference" names a fact the screen may not show), is the search query, so the prompt
-  contains only the few relevant notes/excerpts (the request does not grow with the vault) and can include
-  specifics a summary dropped. Output is text only; sending is the user's act. It has two entry points: the
-  double-⌘ hotkey (no instruction; pastes at once) and `offload draft --instruction`. It photographs the screen
+  contains the user's profile, up to five relevant raw excerpts (the request does not grow with what was read)
+  and examples of how the user writes. The examples are the user's own "Me:" lines copied from chats, by code,
+  with no model (`WritingStyle`); they are kept in `writing-style.md` in the support folder (mode 0600), and
+  resetting the index deletes them. Output is text only; sending is the user's act. It has two entry points: the
+  double-⌘ hotkey (when the screen intent below says reply; no instruction; pastes at once) and `offload draft --instruction`. It photographs the screen
   without Offload's own windows in it, so the notch's status text is not read as part of the message. It does not
   look an e-mail up by sender or subject: it replies to what is on screen. The notch assistant does not use it: a
   reply asked for there is written by the agent itself (below).
 * **Agent**: one JSON action per turn for every model that has no native tool calling (small local ones
-  included), native tool calls for those that do (§14). Irreversible actions need confirmation; the model's own
+  included), native tool calls for those that do (§13). Irreversible actions need confirmation; the model's own
   risk flag is only ever *added to* by a keyword backstop (English and Chinese). A reply is **drafted first**: the
   agent looks up what it needs, writes the reply into the app's field (`set_value`/`type`, not asked about, since
   writing into a field sends nothing; only a typed line break counts as a send), and the press of Send or Return is
@@ -145,33 +144,54 @@ How to read this honestly:
   or the model's reason is about one (password field, card number, verification code, 验证码, 身份证…). Both
   backstops apply even under an explicit `allow` rule. `open_source` only opens
   files Offload indexed; `open_url` allows http(s)/mailto only. What runs, asks or is refused is decided by
-  the tool layer, not by the loop (§14).
-* **Proactive planner**: a cheap judge over summaries picks candidates; each is grounded with a hybrid
+  the tool layer, not by the loop (§13).
+* **Notification intent** (`IntentRecognizer`): after the rules and the personal model, the assistant model reads
+  one notification and answers `{"help","kind","summary","task"}`; `task` is what the user would likely ask for, put
+  in the input when they accept. History is added **selectively** (after IntPro, arXiv 2603.03325): `intentHistory`
+  returns at most four cases that bear on this notification (same sender first, then the user's own requests sharing
+  its words by salted-hash match, then the same app) and none otherwise, so the prompt is unchanged when nothing is
+  relevant. A case is what was offered, what the user answered and what they asked for; the log never kept what a
+  notification said. What an accepted offer led to is written back as its `action` (the notification text the input
+  carried is cut off first), and `task_kept` says whether they sent the predicted task as it was, to measure the
+  predictions. History is on by default for a local model and off for a provider's (Settings: "Use what I asked for before").
+* **What each step decided** has its own column on the episode, so a later step no longer overwrites an earlier one:
+  `verdict` is what the rules said (`intervene`, `digest`, `ignore`) and is never replaced; `intent` is the recognizer's
+  kind of help, or `none`; `predicted` is the task it predicted (redacted, at most 400 characters); `task_kept` is 1 or 0
+  once an accepted offer's task is sent. `proposed` still moves on as before (`offer: reply`, `skip: learned`…). Rows
+  from before the columns are filled in once from `proposed` (marker `episodes.intent-columns`); their predicted tasks
+  were never kept. The predicted task is the model's wording of what the user would ask, so it can carry a name or a
+  subject from the notification: it is kept like the user's own requests (`action`), redacted, never the notification itself.
+* **Screen intent** (`IntentRecognizer.recognize(screen:)`): the double-⌘ hotkey photographs the screen (without
+  Offload's windows), reads it by OCR, and asks the same recognizer, with its own instructions (`screenSystem`: the
+  user asked for help, so the question is what with), what the user most likely wants. The OCR text is cleaned like a
+  notification's and its tail kept (2,500 characters); the screenshot goes only to a model with `vision`, as the
+  reply drafter's does. `reply` drafts and pastes at once; any other kind opens the notch with the predicted `task`
+  in the input to change or send; nothing found, or no answer, opens it empty. No history is used yet.
+* **Proactive planner**: a cheap judge picks candidates from the user's profile and the opening of each recent
+  item (its first chunk, already redacted, at most 300 characters); each candidate is grounded with a hybrid
   search and dropped if stale. "Unverified" is allowed and can never be shown as confident.
-* **MCP**: stdio JSON-RPC, four read-only tools plus the notes as resources, path-traversal safe,
-  case-insensitive path fallback; and a client for other MCP servers (§14).
+* **MCP**: stdio JSON-RPC, three read-only tools (`get_profile`, `search_memory`, `read_item`) and no
+  resources; and a client for other MCP servers (§13).
 
-## 6. Findings from running it for real
+## 5. Findings from running it for real
 
 These came from running the real on-device model and a real end-to-end cycle, not from the unit tests:
 
-* **Triage works on the built-in model**: 6/6 verdicts correct on a mixed English/Chinese set,
-  ~1–3 s per item. It converted "yesterday" into a wrong calendar date until the prompt forbade
-  computing dates.
-* **Knowledge synthesis does not work well on the built-in model.** It put a bread recipe in the
-  apartment note, a trip into the fundraising note, repeated itself, and wrote a misleading portrait.
-  The pipeline's safeguards (accounting, validation, dedupe) keep it from *losing* data, but cannot make
-  a 3B model reason across items. `cycle` warns when this model writes the knowledge base. **The raw
-  index is what made the system useful in that run**: searching a booking code, or a Chinese question
-  about a lease the notes had dropped entirely, found the right original.
-* Bugs the real run exposed and the unit tests had missed (each now has a regression test):
-  a path-containment check that silently skipped every write when the data directory was under
-  `/private/tmp` (symlink vs. non-existent-file normalization); `"\r\n"` being one Swift `Character`
+* **Why there is no knowledge base any more.** Offload used to have an on-device triage model read every
+  item (keep / junk / sensitive, plus a summary) and a second model merge the summaries into a Markdown
+  knowledge base. Triage got 6/6 verdicts right on a small mixed English/Chinese set (~1–3 s per item), but
+  the synthesis did not work well on the built-in model: it put a bread recipe in the apartment note, a trip
+  into the fundraising note, repeated itself, and wrote a misleading portrait. **The raw index is what made
+  the system useful in that run**: searching a booking code, or a Chinese question about a lease the notes
+  had dropped entirely, found the right original. So the triage model, the summaries and the knowledge base
+  were removed; everything read is indexed as redacted original text, and the user's own profile says who
+  they are.
+* Bugs the real run exposed and the unit tests had missed: `"\r\n"` being one Swift `Character`
   (eating the first letter of MIME part headers); a default data path that collided with another app's
-  directory; a test that wrote into the real home directory; items marked "merged" even when their
-  operations had been rejected.
+  directory; a test that wrote into the real home directory. (Two more, in the knowledge-base writer, went
+  with it.)
 
-## 7. More sources (`Sources/`)
+## 6. More sources (`Sources/`)
 
 | source | how it is read | notes |
 |---|---|---|
@@ -189,7 +209,7 @@ ship a shared client that is allowed to read mailboxes without Google's security
 Each source gets its own bucket (`calendar:apple` and `calendar:google` are different on purpose: two
 sources sharing a bucket would each delete the other's items when reconciling, and there is a test).
 
-## 8. Using your ChatGPT / Claude subscription
+## 7. Using your ChatGPT / Claude subscription
 
 `ClaudeCLIModel` and `CodexCLIModel` run the official command-line tools as one-shot subprocesses, so
 the user's own login is used and no API key is involved.
@@ -199,34 +219,35 @@ the user's own login is used and no API key is involved.
   and friends are *removed from the child's environment*, otherwise the CLI bills that key instead of the subscription.
   **Optional, answering questions only** (`memoryTools` in the assistant's model profile, `offload config model assistant
   --provider claude-cli --memory-tools`, or the toggle in Settings): the command is also given Offload's own read-only MCP
-  server (`--mcp-config`, still `--strict-mcp-config`, still `--tools ""`) and `--allowedTools` names exactly its four memory
-  tools. Claude can then search and read the knowledge base itself instead of only being handed the excerpts retrieval picked,
-  and answers questions whose notes the first search missed. It is limited three ways: only a request that sets `lookups`
-  (`MemoryQA`) gets the server, so triage, note writing, drafting and the agent's own turns never do; only the assistant role
+  server (`--mcp-config`, still `--strict-mcp-config`, still `--tools ""`) and `--allowedTools` names exactly its three
+  tools (`get_profile`, `search_memory`, `read_item`). Claude can then search and read what was indexed itself instead of only
+  being handed the excerpts retrieval picked, and answers questions the first search missed. It is limited three ways: only a
+  request that sets `lookups` (`MemoryQA`) gets the server, so drafting and the agent's own turns never do; only the assistant role
   can enable it; and the server returns redacted text, like any MCP client's. The command loop runs inside Claude Code, so
   Offload does not see each lookup. The `offload` program is found as the running command-line tool, next to the app inside its
   bundle, or on the search path; if it cannot be found, a note says so and answers use excerpts only. Verified with the real
-  `claude` command over a notes folder with no index (it fetched a surname that exists only in one note), and through
-  `offload ask`.
+  `claude` command and through `offload ask` while the server still offered the knowledge-base tools (it fetched a surname
+  that existed only in one note); the current three-tool server has not been run against the real command.
 
   **Optional, carrying out "Do" tasks** (`agentTools`, `--agent-tools`, or the second toggle in Settings): the whole task is handed to
-  `claude`, which plans and calls tools; every call comes **back into the Offload process** that started it (§14, "Tool host") and goes through
-  the assistant's own dispatcher, so it gets exactly the assistant's tools (notes, the web if enabled, connected apps, operating the Mac), permission
+  `claude`, which plans and calls tools; every call comes **back into the Offload process** that started it (§13, "Tool host") and goes through
+  the assistant's own dispatcher, so it gets exactly the assistant's tools (memory, the web if enabled, connected apps, operating the Mac), permission
   rules, approvals in the notch, hooks, redaction, the audit log and the step limit. The command still has no built-in tools and only the one MCP server.
-  Verified with the real command: a task that searched, fetched a web page (asked, approved), browsed and read a note, created a new note (asked, approved,
-  written to the vault) and called a connected app's tool (asked, approved), with every step reported as it happened.
+  Verified with the real command, before the knowledge base was removed: a task that searched, fetched a web page (asked, approved), browsed and read a
+  note, created a new note (asked, approved; note editing no longer exists) and called a connected app's tool (asked, approved), with every step reported as it happened.
 * **Codex** (`codex exec`): read-only sandbox in an empty directory, final message read from `-o <file>`, screenshots
   passed with `-i`. Codex has no switch that removes its shell tool, so containment is the sandbox only.
-* Both count as **hosted** (`isLocal == false`). If *triage* is pointed at one, the text of every item read is sent
-  to that provider; `config` and `cycle` warn about this.
+* Both count as **hosted** (`isLocal == false`), so what they are sent goes through `RedactingModel`. No model reads
+  every item any more, so there is no setting that sends everything read to a provider; a hosted assistant receives
+  only the excerpts, profile and screen text of the requests it handles.
 
 Verified: the Claude path against the real CLI (login status, a one-shot reply through the app's own code, and a
-full `ask` over the knowledge base, checked before the raw-excerpt gate was removed: with the gate closed the hosted
+full `ask`, checked while the knowledge base and a raw-excerpt gate still existed: with the gate closed the hosted
 model saw only notes and answered "not in the excerpts"; with it open it returned the booking code and cited the file). **Not verified: Codex** — it is
 not installed where this was built. Its flags follow Codex's documented `exec` interface and the argument handling is
 tested against a stand-in executable, nothing more.
 
-## 9. The notch assistant and the visual language (`OffloadUI/`)
+## 8. The notch assistant and the visual language (`OffloadUI/`)
 
 * **Where the notch is** is read from `NSScreen` (`safeAreaInsets` + the menu-bar areas either side). On the
   development Mac (14-inch MacBook Pro) that gave 185 × 32 pt on a 1512-pt screen; a Mac without a notch gets
@@ -246,11 +267,14 @@ tested against a stand-in executable, nothing more.
   (`Theme.canvas`, ~#212121), a darker sidebar (~#171717), one raised surface for cards, the composer and chips
   (~#2F2F2F), hairline borders, a white pill for the one thing to press and an outlined pill for everything else
   (`PrimaryButtonStyle`, `QuietButtonStyle`), a round white send arrow (`SendButton`), sentence-case section labels, and
-  no gradients, mesh backgrounds or glow. Home is a sidebar (ask, knowledge, suggestions, then the sources, as ChatGPT
+  no gradients, mesh backgrounds or glow. Home is a sidebar (ask, suggestions, then the sources, as ChatGPT
   lists chats) beside a centered column (greeting, a composer-shaped button that opens the assistant, then the facts).
-  The Knowledge and Settings windows follow the same layout (a dark sidebar, with a round search field or the list of settings sections, beside a canvas with the content), as do Suggestions and the chat picker; inside Settings the native form controls are re-skinned (pill switches, outlined buttons, white accent) rather than replaced. The menu-bar menu itself stays a native menu, which cannot be styled. The only animated ornaments are a small breathing white dot (`ThinkingDot`) and the shimmering status text; the
+  Home's main area is frosted glass over whatever is behind the window (`FrostedGlass`, a behind-window
+  `NSVisualEffectView` in the dark `underWindowBackground` material: the lighter ones turn pale gray over a bright desktop
+  and wash out the white text). It stays frosted when the window is in the background; still renders draw the flat canvas.
+  The Settings window follows the same layout (a dark sidebar with the list of settings sections beside a canvas with the content), as do Suggestions and the chat picker; inside Settings the native form controls are re-skinned (pill switches, outlined buttons, white accent) rather than replaced. The menu-bar menu itself stays a native menu, which cannot be styled. The only animated ornaments are a small breathing white dot (`ThinkingDot`) and the shimmering status text; the
   glows left are the white whole-display glow while the agent operates the Mac, because that is a safety signal, not
-  decoration, and the notch caret's faint one (below). In the notch the surface stays black so it joins the hardware notch; inside it the input is laid out
+  decoration, and the text caret's faint one (below). In the notch the surface stays black so it joins the hardware notch; inside it the input is laid out
   as Spotlight's field: no box of its own (an opaque field would cut across the fade), the text straight on the surface,
   and the send arrow a bare light-gray glyph like Spotlight's microphone (`NotchGlyphButton`). Every open surface is solid black at the top and dissolves into translucent
   frosted glass along the bottom edge (`GlassFade`), as macOS's Spotlight field does: what is behind the panel shows
@@ -258,20 +282,27 @@ tested against a stand-in executable, nothing more.
   down to 22% opacity, so the footer stays readable. An earlier version used `.ultraThinMaterial`, which in this
   borderless panel blurs so hard that the desktop reads as a flat, opaque gray. The drop shadow is drawn outside the
   shape only, so it does not show through the glass. The text caret is also Spotlight's: a bright white bar with a
-  soft glow, warm gold along its lower half and faintly cool at the top (`GlowCaret`). It is the one hue in the notch, asked for by the user and kept
-  faint. AppKit's caret cannot be restyled and SwiftUI's text fields insist on their own field editor, so the system
-  caret is made clear and an overlay is kept at the insertion point. The overlay sits in the panel's container view,
-  above the SwiftUI hosting view: an AppKit view added inside the hosting view is never drawn. OpenAI publishes no tokens, so the grays
+  soft glow, warm gold along its lower half and faintly cool at the top (`GlowCaret`). It is the same in the notch and
+  in every app window (`WindowManager` attaches one per window), in one-line fields and multi-line editors alike. Its light is a
+  shared style, `Lumen`, and the few things that mean "the assistant is alive and working" wear it too: the breathing
+  dot (its glow swells with the breath), the letters the shimmer's band lights up as it sweeps through "Thinking…" or
+  "Reading Apple Notes", and Offload's mark (a steady halo). Nothing else glows: on buttons, cards or body text it would
+  stop meaning anything, and the whole-display glow stays white. These are the only hues in the interface, asked for by
+  the user and kept pale and faint. AppKit's caret cannot be restyled and SwiftUI's text fields insist on their own field editor, so the system
+  caret is made clear and an overlay is kept at the insertion point. The overlay sits in the window's container view
+  (the notch's own, or `GlowCaretHostView` for app windows), above the SwiftUI hosting view: an AppKit view added inside
+  the hosting view is never drawn. OpenAI publishes no tokens, so the grays
   are read by eye (third-party write-ups put the main area near #212121 and the sidebar near #171717); the fade's
   numbers are likewise read off screenshots. All of it is an approximation to tune in `Theme`.
 * **How it was checked.** Because the animations cannot be watched here, every state is rendered to PNG with
   `ImageRenderer` (`offload-previews <dir>`) and was inspected, and a pixel test renders every notch state and asserts
-  that no pixel anywhere carries a hue, and a second one does the same for every first-run screen, Home (with every
+  that no pixel anywhere carries a hue but `Lumen`'s (pale gold and cool blue: a saturated accent, system blue
+  included, still fails), and a second one does the same for every first-run screen, Home (with every
   status icon) and the whole-display glow (both fail if a colored button or glow comes back). The pixel tests cannot see
   the live glass or the caret (both are drawn by the system, not by `ImageRenderer`); for those,
   `OFFLOAD_LIVE_NOTCH=<dir> swift test --filter NotchLiveTests` opens the real panel over a backdrop and saves screenshots.
 
-## 10. Findings from running this round
+## 9. Findings from running this round
 
 * A `@StateObject` initializer runs *inside* a SwiftUI graph update; creating an `NSHostingView` there re-enters
   SwiftUI and aborts the process. Only launching the real app showed it (no unit test could). Window setup now
@@ -285,22 +316,25 @@ tested against a stand-in executable, nothing more.
 * `ImageRenderer` cannot draw AppKit-backed controls (`TextField`, `ScrollView`), so stills substitute static views;
   the live app uses the real controls.
 
-## 11. The app around the notch (`OffloadApp/`, `OffloadUI/`)
+## 10. The app around the notch (`OffloadApp/`, `OffloadUI/`)
 
-* **First-run guide** (`OnboardingModel` + `OnboardingView`, seven steps: welcome, sources, permissions, models, privacy,
-  first reading, done). The model is a plain state machine with no dependency on Core, so every rule is unit-tested:
+* **First-run guide** (`OnboardingModel` + `OnboardingView`, eight steps: welcome, sources, permissions, models, about you,
+  privacy, first reading, done). The models step picks only the assistant model; the about-you step opens ChatGPT or Claude
+  with `UserProfile.memoryQuestion` filled in (and copied) and takes the pasted answer as the personal summary, saved
+  whenever the user leaves the step; the privacy step says that identifiers are removed and
+  everything else in the chosen sources is indexed as it is; the first reading counts what was indexed and what was empty or
+  unreadable. The model is a plain state machine with no dependency on Core, so every rule is unit-tested:
   you cannot leave *Sources* with nothing chosen; *Permissions* warns ("Continue anyway") but never blocks; model
   options that are unavailable cannot be selected; while the first reading runs you can only keep going in the
   background, not walk back into a half-finished step. The app wires it to the real thing: permission rows follow what you do in
   System Settings (re-checked every second while the guide is open), the reading step runs the real cycle and shows what it is doing, and a
   relaunch resumes at the saved step. Skipping everything is allowed and still leaves a working app.
-* **Home** (`HomeView`): a greeting, what was read and how many notes exist, per-source status in plain words
+* **Home** (`HomeView`): a greeting, how many items were read and how many suggestions are ready, per-source status in plain words
   (`Dashboard.sourceStatus` names the exact missing permission instead of "error"), the last run in a sentence
   (`Dashboard.activityText`), and one primary action that becomes *Stop* while a run is in progress.
-* **Knowledge** (`KnowledgeView`): a note browser and Markdown editor with the evidence behind each note, search over the
-  hybrid index, and `[[wiki-links]]` that open the linked note. An edit
-  made by hand wins over the builder: the nightly run skips the knowledge step while a note has unsaved changes.
-* **Settings** has six tabs (General, Sources, Models, Privacy, Nightly, Advanced). *Advanced* shows live health checks, the
+* There is no Knowledge window any more (it browsed and edited the knowledge base, which was removed).
+* **Settings** has seven tabs (General, Profile, Sources, Models, Privacy, Nightly, Advanced). *Models* has one picker, for
+  the assistant model ("Answers, drafts and acts"), and the API key field. *Advanced* shows live health checks, the
   two reset actions behind confirmation dialogs, and a log folder (`AppLog`: events, counts and error text, never contents;
   also in Console.app under `dev.offload`).
 * **Plain-language errors** (`ErrorText.friendly`): usage limits, a missing `claude`/`codex` tool, being offline and an
@@ -319,18 +353,18 @@ folded into `Runtime/Dashboard.swift` (tested once, used by the app and CLI). Co
 per *item*: one snapshot per run (`SnapshotBox`) and one calendar fetch per run (`EventCache`), each with a regression test
 that counts the copies/fetches. The build is warning-free.
 
-## 12. Verification status
+## 11. Verification status
 
 | | |
 |---|---|
-| **Automated tests (399; 357 core, 42 UI)** | the tool layer: JSON values and schema repair, the permission table (modes × tiers, rules, hooks, "always asks"), the dispatcher (a refused or declined call never runs; the audit event carries no contents), registry search and deferral, the agent under policy / plan-first / hidden tools / native calls / compaction, the MCP client against this app's own server and against a bash stand-in server run as a real child process (qualified names, a missing program, timeout, restart after a crash, the app's keys not leaking into the child, identifiers scrubbed from arguments), the MCP server's resources, request shapes for Anthropic and OpenAI-compatible tool calling against a stubbed URL protocol, web address guard (every spelling of a private address), web tools and note edits (every rejection happens before anyone is asked). Earlier: |
+| **Automated tests (399; 357 core, 42 UI, counted before the knowledge base was removed; the vault and triage tests have since been deleted, so the count is out of date)** | the tool layer: JSON values and schema repair, the permission table (modes × tiers, rules, hooks, "always asks"), the dispatcher (a refused or declined call never runs; the audit event carries no contents), registry search and deferral, the agent under policy / plan-first / hidden tools / native calls / compaction, the MCP client against this app's own server and against a bash stand-in server run as a real child process (qualified names, a missing program, timeout, restart after a crash, the app's keys not leaking into the child, identifiers scrubbed from arguments), request shapes for Anthropic and OpenAI-compatible tool calling against a stubbed URL protocol, web address guard (every spelling of a private address), web tools (every rejection happens before anyone is asked). Earlier: |
 | **Automated tests, earlier (218)** | everything in the first release, plus: the notch's Reply mode (empty instruction allowed, draft shown before anything is inserted, Copy/Insert only for a draft) and the user's instruction steering retrieval; the first-run state machine (every forward/back/blocked rule), graph construction and layout (determinism, bounds, folder clustering), dashboard and error wording, the log (rotation, permissions, deleted directory), a render check that every onboarding screen and Home draw real content and that a still is stable while a different phase is not, connector copy/fetch counts; gzip against the system `gzip`, protobuf extraction, Apple Notes and SiYuan fixtures (incl. older schema, locked/deleted notes, edits), the full Google OAuth flow against a real local listener (PKCE binding, forged state, denial, timeout), Gmail paging/cache/401-retry/parsing/pipeline, Google Calendar mapping, subscription CLIs against stand-in executables (args, env stripping, empty cwd, timeout, 3 MB of output), notch geometry/layout/state machine, gradient invariants, pixel-level glow checks |
-| **Run for real** | **the computer-control tools on a real screen** (`offload-target`, a full-screen window that records every real event it receives; `OFFLOAD_LIVE_SCREEN=1`): screenshots and OCR (the target's code read back), clicks landing within 3 points of where the screenshot said, a double click arriving as two clicks counted 1 and 2, typing of `hello 你好 wörld` arriving character for character, `cmd+a`, `shift+tab`, `return`, `escape` and `ctrl+opt+x` with the right modifiers, and scrolls on both axes with their direction and distance in a real scroll view, and clicks from screenshots scaled down by 1.5, 2 and 3; and then **Claude operating the target through the tool host** (it read the page as text, clicked BETA, typed a word, reported the code; every acting call re-checked that the target was on top first); **Claude seeing the screen** (target with its positions hidden: it took a screenshot through the bridge, clicked the green button within a point of its centre, and named the colour of another button, none of which any text on the screen says); the MCP client against a real, independent MCP server (`claude mcp serve`: handshake, discovery of 27 tools, and real calls to its `Read` and `ToolSearch` tools: a file read, string-to-integer repair of `offset`/`limit`, a server-reported error, schema rejection before sending, and an allow rule silencing the question; `OFFLOAD_LIVE_MCP=1`); the agent on the built-in on-device model through the new registry; live web fetch and search (`OFFLOAD_LIVE_WEB=1`); built-in on-device model; Apple embeddings; full `cycle → search → ask → draft → mcp`; **the real Claude subscription** (`ask` with and without raw excerpts, before the gate was removed); the app bundle launching with the notch shown, window level and frame confirmed from inside AppKit; a fresh install opening exactly one Welcome window and leaving no files, Keychain items or LaunchAgents outside its own folder; the icon, `.icns`, `Info.plist` and a verified DMG |
-| **Not tested** | native tool calling against the **real Anthropic and OpenAI endpoints**: no key was available. What was done instead: the request and reply shapes were checked against the current API documentation (which found and fixed real errors, see §14) and against a stubbed URL protocol; `LiveProviderTests` runs the real calls, including a cache-hit check, once you give it a key (`ANTHROPIC_API_KEY=... OFFLOAD_LIVE_ANTHROPIC=1 swift test --filter LiveProviderTests`); calls to MCP servers other than Claude Code's own (the official `@modelcontextprotocol/server-everything` was downloaded but not run, because the permission check blocked running it); the notch's checklist, plan, approval and question surfaces were rendered to images and read, and the model behind them is unit-tested, but they were not used live on a screen; the notch's *live* appearance and animation on a screen (no screen-recording permission here); click-through and the ⌘⇧Space / click-on-notch triggers; the double-⌘ hotkey and paste; the notch's Reply mode on a real screen (the screenshot without Offload's own windows, OCR of a real mail, and Insert's ⌘V landing in the right field after the notch closes); `MacComputerController`; real Gmail/Google Calendar beyond one hand-run (a Personal-mode OAuth client; 400 messages listed in about 90 s including quota back-off, 3 read; the first attempt, before back-off existed, failed on the per-minute quota); real Apple Notes / SiYuan / WhatsApp / iMessage databases (fixtures only) |
+| **Run for real** | **the computer-control tools on a real screen** (`offload-target`, a full-screen window that records every real event it receives; `OFFLOAD_LIVE_SCREEN=1`): screenshots and OCR (the target's code read back), clicks landing within 3 points of where the screenshot said, a double click arriving as two clicks counted 1 and 2, typing of `hello 你好 wörld` arriving character for character, `cmd+a`, `shift+tab`, `return`, `escape` and `ctrl+opt+x` with the right modifiers, and scrolls on both axes with their direction and distance in a real scroll view, and clicks from screenshots scaled down by 1.5, 2 and 3; and then **Claude operating the target through the tool host** (it read the page as text, clicked BETA, typed a word, reported the code; every acting call re-checked that the target was on top first); **Claude seeing the screen** (target with its positions hidden: it took a screenshot through the bridge, clicked the green button within a point of its centre, and named the colour of another button, none of which any text on the screen says); the MCP client against a real, independent MCP server (`claude mcp serve`: handshake, discovery of 27 tools, and real calls to its `Read` and `ToolSearch` tools: a file read, string-to-integer repair of `offset`/`limit`, a server-reported error, schema rejection before sending, and an allow rule silencing the question; `OFFLOAD_LIVE_MCP=1`); the agent on the built-in on-device model through the new registry; live web fetch and search (`OFFLOAD_LIVE_WEB=1`); built-in on-device model; Apple embeddings; full `cycle → search → ask → draft → mcp` (run while the knowledge base still existed); **the real Claude subscription** (`ask` with and without raw excerpts, before the gate was removed); the app bundle launching with the notch shown, window level and frame confirmed from inside AppKit; a fresh install opening exactly one Welcome window and leaving no files, Keychain items or LaunchAgents outside its own folder; the icon, `.icns`, `Info.plist` and a verified DMG |
+| **Not tested** | native tool calling against the **real Anthropic and OpenAI endpoints**: no key was available. What was done instead: the request and reply shapes were checked against the current API documentation (which found and fixed real errors, see §13) and against a stubbed URL protocol; `LiveProviderTests` runs the real calls, including a cache-hit check, once you give it a key (`ANTHROPIC_API_KEY=... OFFLOAD_LIVE_ANTHROPIC=1 swift test --filter LiveProviderTests`); calls to MCP servers other than Claude Code's own (the official `@modelcontextprotocol/server-everything` was downloaded but not run, because the permission check blocked running it); the notch's checklist, plan, approval and question surfaces were rendered to images and read, and the model behind them is unit-tested, but they were not used live on a screen; the notch's *live* appearance and animation on a screen (no screen-recording permission here); click-through and the ⌘⇧Space / click-on-notch triggers; the double-⌘ hotkey, its screen intent on a real screen, and paste; the notch's Reply mode on a real screen (the screenshot without Offload's own windows, OCR of a real mail, and Insert's ⌘V landing in the right field after the notch closes); `MacComputerController`; real Gmail/Google Calendar beyond one hand-run (a Personal-mode OAuth client; 400 messages listed in about 90 s including quota back-off, 3 read; the first attempt, before back-off existed, failed on the per-minute quota); real Apple Notes / SiYuan / WhatsApp / iMessage databases (fixtures only) |
 | **Open question** | the window server reports an on-screen window at 0.9× scale, anchored at its bottom-centre. It does the same for a trivial solid-colour panel in a separate test program, and AppKit reports the intended frame, so it looks like a property of the environment this was built in rather than of the panel; it could not be confirmed on a real display. |
 | **Unverified formats** | WhatsApp schema, Apple Notes store layout, SiYuan `.sy` node layout: from documentation, not from real data |
 
-## 13. Not implemented
+## 12. Not implemented
 
 * Voice input, the physical screen-tap gesture, a separate virtual cursor (the agent uses the real cursor),
   auto-update (Sparkle), notarization, localization (the interface is English only).
@@ -339,7 +373,7 @@ that counts the copies/fetches. The build is warning-free.
 * Native tool calling for the on-device model (the OS API does not offer it to this code), so it keeps the text protocol.
 * SiYuan through its HTTP API (files are read directly), and Gmail through hosted connectors (the REST API is used).
 
-## 14. The tool layer (`Tools/`, `MCP/`)
+## 13. The tool layer (`Tools/`, `MCP/`)
 
 Ideas taken from reading how claw-code (a Rust coding agent) structures its tools, adapted to this app's
 constraints (small on-device model, privacy first, no shell). Nothing was copied: the code is Swift, and several
@@ -359,12 +393,12 @@ permission → approval → run → post-hooks. A refusal is an ordinary tool re
 way. No tool runs without passing the permission step. `ToolEvent`s (name, tier, result, whether the user was asked, output
 *size*) go to `AppLog`; arguments and output text never do.
 
-**Permissions** (`Permissions.swift`). Tools have a tier: `read-only`, `write` (the user's notes), `act` (operate the Mac,
+**Permissions** (`Permissions.swift`). Tools have a tier: `read-only`, `write` (changes the user's own data; no built-in tool uses it since note editing was removed), `act` (operate the Mac,
 reach outside). The session has a mode: `read-only`, `write`, `act` (privilege tiers) or `prompt` (ask about everything) /
 `allow` (ask about nothing). Modes of asking are never ranked against tiers, which is how claw-code's ladder once let `prompt`
 auto-allow everything. Order, first match wins: disabled tool name → `deny` rule → hook deny/ask → `ask` rule → `allow` rule or a
 mode that covers the tier → ask (one step short) or refuse. Rules are `name`, `prefix*` or `name(arg-pattern*)`. A tool with
-`approval: .always` (third-party MCP tools, web access, note edits) asks even in `allow` mode unless a rule names it. The keyword
+`approval: .always` (third-party MCP tools, web access) asks even in `allow` mode unless a rule names it. The keyword
 backstop (`RiskClassifier`) and the model's own flag still only ever add a question, whatever the rules say. Default mode is `act`, which
 reproduces the previous behaviour exactly.
 
@@ -384,8 +418,8 @@ A tool counts as read-only only if the server says so (`readOnlyHint`) or the us
 When more than six MCP tools exist they are not all listed: the model finds them with `tool_search` (ranked search, `select:name`,
 `+required`), after which they are listed for the rest of the run. Servers that offer resources get `list_mcp_resources` / `read_mcp_resource`.
 
-**MCP server** (`MCP/MCPServer.swift`) now runs under a read-only policy through the same dispatcher, offers `read_item`, and offers the
-notes as resources (`resources/list`, `resources/read`, `offload://note/<path>`; traversal and other schemes are "not found").
+**MCP server** (`MCP/MCPServer.swift`, version 0.3.0) runs under a read-only policy through the same dispatcher and offers three tools:
+`get_profile`, `search_memory` and `read_item`. It no longer declares the resources capability (the knowledge-base notes used to be its resources).
 
 **What the real APIs require** (found by checking the code against the current Anthropic documentation, and for OpenAI against its API reference; neither could be called without a key):
 * Anthropic: current models, and every model on API version `2026-10-21`, answer **400 to `temperature`**, which the old `AnthropicModel` sent on every call (the agent's 0.2, the default of `complete(system:user:)`). It is no longer sent. Thinking is on by default and counts toward `max_tokens`, so a cap below 4,096 is raised to 4,096 (a cap never lengthens a reply). A reply starts with signed `thinking` blocks that must be sent back **unchanged**; they are kept as `providerBlocks` and replayed verbatim. They are valid only while everything before them is unchanged, so a native run freezes its system prompt and tool list (no `tool_search` there; the plan-first rule stays in the prompt after approval and the dispatcher enforces it), and a history rewrite (compaction, shortening) drops them once. A `refusal` stop ends the run as refused; a reply cut off at `max_tokens` runs no tool (its call may be incomplete) and is retried.
@@ -404,8 +438,6 @@ first part of the result) folded into the task message, the last two steps stay 
 call keeps its result), the digest is capped and drops its oldest lines first. No model call.
 
 **Tools added to the assistant.**
-* `propose_note_edit` goes through `VaultOps.apply` (the nightly builder's validation), is refused *before* the user is asked if invalid, shown
-  to the user, and written (and indexed) only if approved. `README.md` cannot be edited. On by default; `agent.noteEditing` turns it off.
 * `web_fetch` / `web_search` (off by default, `agent.webTools`): ask every time and show the exact address or query; refuse addresses or
   queries containing identifiers (also percent-encoded); refuse `localhost`, private, link-local, carrier-grade-NAT and multicast ranges in any
   spelling (`127.1`, `2130706433`, `0x7f000001`, IPv4-mapped IPv6), and names that resolve to them; no credentials in URLs; redirects are re-checked;
@@ -415,10 +447,28 @@ call keeps its result), the digest is capped and drops its oldest lines first. N
 
 **In the notch** (`NotchModel`, `NotchView`, wired in `OffloadApp/NotchAssistantBridge.swift`). The assistant's checklist shows under its steps (done struck through,
 the step in progress lit; a long list shows a window of five around the current step). An approval has three kinds: the original irreversible question, a
-"needs your OK" question that says *why* it is asked (a connected app, a note edit), and a plan shown as a numbered list with "Go ahead" / "Not this plan". `ask_user` is a
+"needs your OK" question that says *why* it is asked (a connected app, the web), and a plan shown as a numbered list with "Go ahead" / "Not this plan". `ask_user` is a
 question surface with up to four answer buttons and a text field, and "Skip"; before this, `ask_user` always answered "the user is not available" in the notch, because
 no `ask` callback was connected. A newer question replaces an unanswered one as a "no", and closing the notch, stopping, or an error answers every open question with
 "no" or nothing, so the assistant is never left waiting. The agent hands the app the full `ApprovalRequest` (`AgentOptions.approval`) instead of a sentence, which is how a plan is shown as a plan.
+
+**Live steps** (`AgentActivity`, `NotchModel.Step`; the design follows Sentient OS's Sidekick activity row, its code is not used). Every tool call becomes one
+step with plain words and an SF Symbol ("Opening Mail", "Searching your memory for “lease”", "Pressing ⇧⌘T"). The words come from the tool and its arguments, never
+from what the tool returned; text being typed is never shown; anything the model wrote that goes into a title is one line of at most 40 characters, and is dropped
+when the PII scan or a secret pattern matches it. Bookkeeping (`todo_write`, `tool_search`, `finish`) is not a step. The agent sends `.actionEnded(failed:)` after
+each observation (all three loops), so a step is *running*, *done* or *didn't work*. In the notch the step in progress is the caption (a blur replaces it when it
+changes; "Thinking…" between steps), and the three before it trail underneath, newest first and fainter with age, a failed one marked. The same step done again
+right away is one row counted ("Looking at the screen ×3"). A new step ends the one before even if its end has not arrived (events reach the main actor on
+separate tasks), and a step never takes the surface from an approval or a question.
+
+**The run log** (`Store/AgentRuns.swift`, `AgentRunRecorder`). Every run of the assistant, from the notch (`offload.assistant`)
+or `offload agent` (`offload.do`), is a row in `agent_runs` tied to the episode of its request (`instruction:…`, or the
+`notification:…` of an accepted offer), with when it started and ended, how it ended (`done`, `could_not`, `max_steps`,
+`cancelled`, `failed` with a redacted reason, or `running` if the app never saw the end), and its steps in `agent_steps`:
+the tool, the notch's words for it, `done` / `failed` (an error, or the user did not allow it) / `unfinished`, and how
+long it took. Steps are written as they happen. Arguments, typed text, tool output and the answer are not kept; the
+task is the episode's `action`. The latest 500 runs are kept. `offload episodes runs [--limit N]` and
+`offload episodes run <id>` print them; `episodes list` shows each notification's verdict, intent and predicted task.
 
 **Not taken from claw-code:** bash and file-editing tools, git/LSP/worker/team/task registries and its sandbox and policy engine (this is not a coding agent);
 its shell-command hooks (a desktop app should not run user shell snippets around tool calls; hooks here are Swift code); `Content-Length` MCP framing;
@@ -441,8 +491,7 @@ policy; so the tools stay in the app (or the `offload` command that started the 
   `ModelCapabilities.taskVision` is separate from `vision`, so an ordinary request, which `claude -p` cannot attach images to, still ignores them.
 * The limits of the normal loop still hold, because the host counts: a step limit, two declines, four errors in a row. A refused call is answered with a reason, so Claude can finish.
   Plan-first works: the dispatcher stays read-only until `exit_plan_mode` is approved, then the host lifts it. Stopping the task in the notch terminates the command.
-* Found by running it for real: without `get_structure` and `get_files`, a search that missed left Claude with nothing to try but asking the user, so models that can take a longer tool
-  list (native tool calling, or running their own loop) are offered them too. And an optional call (`onEvent?(…)`) does not evaluate its arguments when nobody listens, which had made
+* Found by running it for real: an optional call (`onEvent?(…)`) does not evaluate its arguments when nobody listens, which had made
   the step limit silently not count; it is counted on its own line now.
 
 **Accessibility tree first, screenshot as the fallback** (`Agents/UITree.swift`, `Agents/MacComputerController+Accessibility.swift`). `ui_tree` reads the front window's

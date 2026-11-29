@@ -2,10 +2,9 @@ import Foundation
 
 /// The one place where text leaves this Mac for a hosted provider.
 ///
-/// Ingestion already redacts chunks and rejects identifier-bearing summaries, but plenty of text
-/// reaches a model without ever passing through the index: the raw item handed to triage, notes
-/// (written by a model or edited by the user), the text on screen that a reply draft or an agent
-/// reads, search queries, and the note text a remote embedder receives. Rather than patch every
+/// Ingestion already redacts chunks, but plenty of text reaches a model without ever passing
+/// through the index: the profile the user wrote, the text on screen that a reply draft or an agent
+/// reads, search queries, and chunks indexed before a pattern was added. Rather than patch every
 /// call site, hosted models and remote embedders are wrapped so that everything they are sent goes
 /// through `PIIScan.redact` first. Local models are returned untouched.
 ///

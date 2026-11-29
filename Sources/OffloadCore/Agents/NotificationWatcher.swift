@@ -127,8 +127,10 @@ public final class NotificationWatcher: @unchecked Sendable {
 
     /// Writes down what a closer look made of a notification the rules let through: that there was nothing to help
     /// with, or what sort of help was offered. The category only, never what the notification said.
+    /// The kind of help and the predicted task also go in columns of their own (see `KnowledgeStore.setIntent`).
     public func recordIntent(_ intent: NotificationIntent, for handled: Handled) {
         note(intent.worthHelping ? "offer: \(intent.kind.rawValue)" : "skip: nothing to help with", for: handled)
+        try? store.setIntent(id: "notification:" + handled.notification.event.id, intent)
     }
 
     /// Writes down what was decided about a notification, in a few words: the verdict, never what was said.

@@ -312,7 +312,11 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertEqual(offered.intent.first??.summary, "Priya is waiting for the deck")
         let logged = await eventually { (try? store.episodes(origin: "notification").first?.proposed) == "offer: reply" }
         XCTAssertTrue(logged, "the kind of help is logged; what was said is not")
-        let everything = try store.db.query("SELECT group_concat(COALESCE(proposed,'')||COALESCE(action,'')||terms, ' ') FROM episodes") { $0.text(0) }.joined()
+        let e = try XCTUnwrap(store.episodes(origin: "notification").first)
+        XCTAssertEqual(e.verdict, "intervene", "what the rules said is kept beside it")
+        XCTAssertEqual(e.intent, "reply")
+        XCTAssertNil(e.predictedTask, "the model predicted no task")
+        let everything = try store.db.query("SELECT group_concat(COALESCE(proposed,'')||COALESCE(action,'')||terms||COALESCE(verdict,'')||COALESCE(intent,''), ' ') FROM episodes") { $0.text(0) }.joined()
         XCTAssertFalse(everything.contains("deck"))
     }
 

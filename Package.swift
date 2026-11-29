@@ -1,9 +1,9 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Offload: "on-device understanding -> readable knowledge base -> assistants that use it",
-// with a hybrid retrieval layer (BM25 + trigram + vector, fused with weighted RRF) on top of
-// the summaries.
+// Offload: your own files, mail, chats and calendar indexed on this Mac as they are (no model
+// reads them), a hybrid retrieval layer over them (BM25 + trigram + vector, fused with weighted
+// RRF), and assistants that use it together with the profile the user writes.
 let package = Package(
     name: "Offload",
     platforms: [.macOS("26.0")],

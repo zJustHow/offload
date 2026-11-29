@@ -8,7 +8,6 @@ enum Commands {
         let paths = AppPaths()
         out("Data directory : \(paths.support.path)")
         let cfg = try paths.loadConfig()
-        out("Knowledge base : \((cfg.vaultPath.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) } ?? paths.defaultVault).path)")
         out()
         let fm = AppleOnDeviceModel.availability
         out("\(fm.available ? "OK  " : "WARN") built-in on-device language model: \(fm.reason)")
@@ -24,16 +23,9 @@ enum Commands {
         out("\(fmgr.isReadableFile(atPath: IMessageConnector.defaultDatabase.path) ? "OK  " : "--  ") Messages database readable (needs Full Disk Access for this terminal/app)")
         out("\(fmgr.isReadableFile(atPath: MailConnector.defaultRoot.path) ? "OK  " : "--  ") Mail folder readable")
         out()
-        out("triage model    : \(describe(cfg.triage))")
-        out("knowledge model : \(describe(cfg.knowledge))")
         out("assistant model : \(describe(cfg.assistant))")
         out("embeddings      : \(cfg.embedding.kind.rawValue)")
-        if cfg.knowledge.provider == .apple {
-            out()
-            out("NOTE: the knowledge base is written by the built-in on-device model. It is fine for reading")
-            out("      items one by one but weak at merging many into coherent notes (it misfiles and duplicates).")
-            out("      For good notes, configure a stronger model:  offload config model knowledge --provider ...")
-        }
+        out("reading sources : no model (items are indexed as they are)")
         out()
         let claude = await ClaudeCLIModel.authStatus()
         out("\(claude.loggedIn ? "OK  " : "--  ") Claude subscription (`claude` CLI): \(claude.loggedIn ? "logged in via \(claude.method ?? "?")" : claude.detail)")
@@ -58,11 +50,10 @@ enum Commands {
         let rt = try Runtime()
         let c = try rt.store.counts()
         out("sources     : \(rt.config.folders.count) folder(s), \(rt.config.imessageChats.count) iMessage chat(s), \(rt.config.whatsappChats.count) WhatsApp chat(s), mail \(rt.config.mailEnabled ? "on" : "off"), calendar \(rt.config.calendarEnabled ? "on" : "off")")
-        out("read        : \(c["survivor"] ?? 0) kept, \(c["junk"] ?? 0) junk, \(c["sensitive"] ?? 0) sensitive (dropped), \(c["failed"] ?? 0) failed (will retry)")
-        out("indexed     : \(c["chunks"] ?? 0) chunks, \(c["vectors"] ?? 0) vectors, \(c["notes"] ?? 0) notes")
-        out("pending     : \(try rt.store.unmergedSurvivors().count) item(s) not yet in the knowledge base")
+        out("read        : \(c["survivor"] ?? 0) indexed, \(c["junk"] ?? 0) empty, \(c["failed"] ?? 0) failed (will retry)")
+        out("indexed     : \(c["chunks"] ?? 0) chunks, \(c["vectors"] ?? 0) vectors")
         out("suggestions : \(try rt.store.cards().count) ready")
-        out("knowledge   : \(rt.workspace.root.path)")
+        out("profile     : \(rt.config.profile.isEmpty ? "empty (fill it in under Settings > Profile)" : "filled in")")
     }
 
     static func config(_ a: Args) throws {
@@ -74,8 +65,9 @@ enum Commands {
             out(String(decoding: try enc.encode(cfg), as: UTF8.self))
             return
         case "model":
-            guard a.positional.count >= 2, let provider = a.flags["provider"] else { fail("usage: config model <triage|knowledge|assistant> --provider <apple|openai|anthropic> ...") }
+            guard a.positional.count >= 2, let provider = a.flags["provider"] else { fail("usage: config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> ...") }
             let role = a.positional[1]
+            guard role == "assistant" else { fail("the only model role is assistant: reading sources uses no model") }
             var profile: ModelProfile
             switch provider {
             case "apple": profile = .apple
@@ -88,7 +80,6 @@ enum Commands {
             case "claude-cli":
                 profile = ModelProfile(provider: .claudeCLI, model: a.flags["model"], vision: a.has("vision") ? true : nil, memoryTools: a.has("memory-tools") ? true : nil, agentTools: a.has("agent-tools") ? true : nil)
                 if a.has("vision"), !a.has("agent-tools") { fail("--vision for claude-cli lets Claude see screenshots while it carries out tasks, so it needs --agent-tools") }
-                if a.has("memory-tools") || a.has("agent-tools"), role != "assistant" { fail("--memory-tools and --agent-tools apply to the assistant role only: triage and knowledge read untrusted text and write notes, so they never get tools") }
             case "codex-cli": profile = ModelProfile(provider: .codexCLI, model: a.flags["model"])
             default: fail("unknown provider '\(provider)' (apple, openai, ollama, lmstudio, anthropic, claude-cli, codex-cli)")
             }
@@ -98,15 +89,7 @@ enum Commands {
                 try Keychain.set(key, account: account)
                 profile.keyAccount = account
             }
-            switch role {
-            case "triage": cfg.triage = profile
-            case "knowledge": cfg.knowledge = profile
-            case "assistant": cfg.assistant = profile
-            default: fail("role must be triage, knowledge or assistant")
-            }
-            if role == "triage", profile.provider != .apple, !(profile.baseURL ?? "").contains("localhost") {
-                err("Note: triage reads EVERY item. With a hosted model the text of all your files, mail and messages is sent to that provider. Keep triage on the built-in or a local model unless you intend that.")
-            }
+            cfg.assistant = profile
         case "embedding":
             guard let kind = a.flags["kind"] else { fail("usage: config embedding --kind <apple-contextual|apple-sentence|hashing|openai> ...") }
             switch kind {
@@ -121,9 +104,6 @@ enum Commands {
             default: fail("unknown embedding kind '\(kind)'")
             }
             out("Embedding changed. Existing vectors belong to the old embedder; run `offload reset --yes` and a new cycle to re-index.")
-        case "vault":
-            guard a.positional.count >= 2 else { fail("usage: config vault <path>") }
-            cfg.vaultPath = a.positional[1]
         default: fail("unknown config command")
         }
         try paths.save(cfg)
@@ -222,13 +202,11 @@ enum Commands {
         let quiet = a.has("quiet")
         let showProgress: @Sendable (CycleProgress) -> Void = { p in err("  ... \(p.message)" + (p.total > 0 ? " \(p.done)/\(p.total)" : "")) }
         let progress: (@Sendable (CycleProgress) -> Void)? = quiet ? nil : showProgress
-        let skipVault: Bool = ingestOnly || a.has("no-vault")
         let skipProactive: Bool = ingestOnly || a.has("no-proactive")
         let maxItems: Int? = a.flags["max"].flatMap { Int($0) }
-        let report = await rt.runCycle(skipVault: skipVault, skipProactive: skipProactive, maxItemsPerSource: maxItems, progress: progress)
+        let report = await rt.runCycle(skipProactive: skipProactive, maxItemsPerSource: maxItems, progress: progress)
         let i = report.ingest
-        out("read: \(i.listed) listed, \(i.skippedUpToDate) unchanged, \(i.survivors) kept, \(i.junk) junk, \(i.sensitive) sensitive, \(i.failed) failed, \(i.deleted) removed")
-        out("knowledge: \(report.vault.created) note(s) created, \(report.vault.changed) changed, \(report.vault.merged) item(s) merged, \(report.vault.deferred) deferred, \(report.vault.notesInVault) in total")
+        out("read: \(i.listed) listed, \(i.skippedUpToDate) unchanged, \(i.survivors) indexed, \(i.junk) empty, \(i.failed) failed, \(i.deleted) removed")
         out("suggestions: \(report.cards)")
         for w in report.warnings { err("warning: \(w)") }
     }
@@ -239,7 +217,7 @@ enum Commands {
         let rt = try Runtime()
         let quiet = a.flags["quiet-period"].flatMap(Double.init) ?? 5
         let sync = LiveSync(runtime: rt, quietPeriod: quiet) { r in
-            out("synced: \(r.survivors) kept, \(r.junk) junk, \(r.sensitive) sensitive, \(r.failed) failed, \(r.deleted) removed")
+            out("synced: \(r.survivors) indexed, \(r.junk) empty, \(r.failed) failed, \(r.deleted) removed")
             for (bucket, error) in r.sourceErrors { err("warning: \(bucket): \(error)") }
         }
         guard sync.start() else { fail("no folder to watch. Add one with: offload sources add-folder <path>") }
@@ -249,7 +227,7 @@ enum Commands {
 
     static func search(_ a: Args) async throws {
         let q = a.positional.joined(separator: " ")
-        guard !q.isEmpty else { fail("usage: search <query> [--mode hybrid|lexical|exact|vector] [--limit N] [--notes-only]") }
+        guard !q.isEmpty else { fail("usage: search <query> [--mode hybrid|lexical|exact|vector] [--limit N]") }
         let rt = try Runtime()
         var opts = SearchOptions()
         opts.limit = a.flags["limit"].flatMap(Int.init) ?? 8
@@ -260,20 +238,14 @@ enum Commands {
         case "vector": opts.mode = .vectorOnly
         default: fail("--mode must be hybrid, lexical, exact or vector")
         }
-        if a.has("notes-only") { opts.include = [.note] }
         let hits = try await rt.memory.search(q, options: opts)
         if hits.isEmpty { out("(no results)"); return }
         for (n, h) in hits.enumerated() {
             let sig = h.signals
             let how = [sig.lexicalRank.map { "bm25#\($0)" }, sig.exactRank.map { "exact#\($0)" }, sig.vectorRank.map { "vec#\($0)" }].compactMap { $0 }.joined(separator: " ")
-            switch h.kind {
-            case .note: out("\(n + 1). [note] \(h.notePath ?? h.title)  (\(how))")
-            case .chunk:
-                let kind: String = h.source?.kind.rawValue ?? "item"
-                let uri: String = h.source?.uri ?? ""
-                let cited: String = h.citedByNotes.isEmpty ? "" : "  <- " + h.citedByNotes.joined(separator: ", ")
-                out("\(n + 1). [\(kind)] \(h.title)  \(uri)  (\(how))\(cited)")
-            }
+            let kind: String = h.source?.kind.rawValue ?? "item"
+            let uri: String = h.source?.uri ?? ""
+            out("\(n + 1). [\(kind)] \(h.title)  \(uri)  (\(how))")
             out("   \(h.snippet)")
         }
     }
@@ -283,7 +255,7 @@ enum Commands {
         guard !q.isEmpty else { fail("usage: ask <question>") }
         let rt = try Runtime()
         _ = try? rt.store.recordInstruction(q, surface: "offload.ask")
-        let answer = try await MemoryQA(memory: rt.memory, model: rt.assistantModel).ask(q)
+        let answer = try await MemoryQA(memory: rt.memory, model: rt.assistantModel, profile: rt.config.profile).ask(q)
         out(answer.text)
         if !answer.sources.isEmpty { out("\nSources:"); for s in answer.sources { out("  - \(s)") } }
     }
@@ -300,11 +272,11 @@ enum Commands {
         } else {
             while let line = readLine(strippingNewline: false) { visible += line }
         }
-        let ws = rt.workspace
-        let drafter = ReplyDrafter(memory: rt.memory, model: rt.assistantModel, writingStyle: { WritingStyle.read(in: ws) })
+        let style = rt.paths.writingStyle
+        let drafter = ReplyDrafter(memory: rt.memory, model: rt.assistantModel, writingStyle: { WritingStyle.read(at: style) }, profile: rt.config.profile)
         let d = try await drafter.draft(visibleText: visible, screenshot: shot, instruction: a.flags["instruction"])
         out(d.text)
-        if !d.usedNotes.isEmpty || !d.usedItems.isEmpty { err("(used notes: \(d.usedNotes.joined(separator: ", ")); \(d.usedItems.count) source excerpt(s))") }
+        if !d.usedItems.isEmpty { err("(used \(d.usedItems.count) source excerpt(s))") }
     }
 
     static func agent(_ a: Args) async throws {
@@ -330,7 +302,7 @@ enum Commands {
         overrides.policy = policy
         if a.has("plan") { overrides.planFirst = true }
         overrides.useMCP = !a.has("no-mcp")
-        _ = try? rt.store.recordInstruction(task, surface: "offload.do")
+        let episodeID = try? rt.store.recordInstruction(task, surface: "offload.do")
         // A task about something that just arrived is a notification the assistant should have noticed.
         _ = try? rt.store.linkSelfTask(task)
 
@@ -344,7 +316,9 @@ enum Commands {
             ask: { q in err("\nThe assistant asks: \(q)"); return readLine() },
             overrides: overrides)
         if let notice { err("Note: \(notice)") }
+        let recorder = AgentRunRecorder(store: rt.store, surface: "offload.do", episodeID: episodeID)
         let result = await agent.run(task: task, maxSteps: a.flags["max-steps"].flatMap(Int.init) ?? 25) { event in
+            recorder.handle(event)
             switch event {
             case .step(let n): err("[step \(n)]")
             case .action(let act): err("  \(act.tool) \(act.args.summary(limit: 60))  — \(act.thought.prefix(120))")
@@ -360,7 +334,7 @@ enum Commands {
     /// Lists the tools an assistant would have, with the access each needs.
     static func tools(_ a: Args) async throws {
         let rt = try Runtime()
-        let registry = ToolRegistry([MemoryTools.searchMemory(rt.memory), MemoryTools.readNote(rt.memory), MemoryTools.readItem(rt.memory)])
+        let registry = ToolRegistry([MemoryTools.searchMemory(rt.memory), MemoryTools.readItem(rt.memory)])
         if a.has("computer") { ComputerTools.make(computer: MacComputerController(), memory: rt.memory, vision: false).forEach { registry.register($0) } }
         let extras = await rt.assistantExtras()
         extras.tools.forEach { registry.register($0) }
@@ -463,8 +437,8 @@ enum Commands {
             return
         }
         let rt = try Runtime()
-        err("offload mcp: serving the knowledge base at \(rt.workspace.root.path) on stdio")
-        await MCPServer(memory: rt.memory).runStdio()
+        err("offload mcp: serving the index at \(rt.paths.database.path) on stdio")
+        await MCPServer(memory: rt.memory, profile: rt.config.profile).runStdio()
     }
 
     static func eval() async throws {
@@ -504,9 +478,9 @@ enum Commands {
     }
 
     static func reset(_ a: Args) throws {
-        guard a.has("yes") else { fail("this deletes the search index and read-state (not your notes or source files). Re-run with --yes.") }
+        guard a.has("yes") else { fail("this deletes the search index and read-state (not your source files). Re-run with --yes.") }
         let paths = AppPaths()
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: paths.database.path + suffix) }
-        out("Index deleted. Your knowledge base folder and source files were not touched.")
+        out("Index deleted. Your source files were not touched.")
     }
 }

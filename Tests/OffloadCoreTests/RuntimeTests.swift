@@ -25,7 +25,7 @@ final class RuntimeTests: XCTestCase {
         let paths = AppPaths(support: home)
         var cfg = OffloadConfig()
         cfg.folders = ["~/Notes"]
-        cfg.knowledge = ModelProfile(provider: .anthropic, model: "claude-sonnet-5-5", keyAccount: "anthropic-main")
+        cfg.assistant = ModelProfile(provider: .anthropic, model: "claude-sonnet-5-5", keyAccount: "anthropic-main")
         try paths.save(cfg)
         XCTAssertEqual(try paths.loadConfig(), cfg)
         let attrs = try FileManager.default.attributesOfItem(atPath: paths.config.path)
@@ -43,18 +43,19 @@ final class RuntimeTests: XCTestCase {
             XCTAssertEqual(standard.support.path, expected, "the default data directory is Offload's own")
             XCTAssertTrue(standard.database.path.hasPrefix(expected))
         }
-        // An explicitly relocated installation keeps its vault inside itself: tests and dev runs
+        // An explicitly relocated installation keeps everything inside itself: tests and dev runs
         // must never write into the real home directory.
         let relocated = AppPaths(support: self.home)
-        XCTAssertTrue(relocated.defaultVault.path.hasPrefix(self.home.path))
+        XCTAssertTrue(relocated.writingStyle.path.hasPrefix(self.home.path))
         XCTAssertTrue(relocated.database.path.hasPrefix(self.home.path))
         XCTAssertEqual(LaunchAgent.label, "dev.offload.cycle")
     }
 
     func testConfigFromAnOlderVersionStillLoads() throws {
-        // Written before notes/SiYuan/Gmail existed: the newer keys are simply absent. The retired
-        // "egress" key is still present in such files and must be ignored, not rejected.
-        let old = ##"{"folders":["/Users/x/Notes"],"mailEnabled":true,"triage":{"provider":"apple"},"egress":{"rawSnippetsToHostedModels":true},"scheduleHour":4}"##
+        // Written before notes/SiYuan/Gmail existed: the newer keys are simply absent. Retired keys
+        // ("egress", and the "triage"/"knowledge" models and "vaultPath" of the knowledge base) are
+        // still present in such files and must be ignored, not rejected.
+        let old = ##"{"folders":["/Users/x/Notes"],"mailEnabled":true,"triage":{"provider":"apple"},"knowledge":{"provider":"claudeCLI"},"vaultPath":"~/Offload Knowledge","egress":{"rawSnippetsToHostedModels":true},"scheduleHour":4}"##
         let cfg = try JSONDecoder().decode(OffloadConfig.self, from: Data(old.utf8))
         XCTAssertEqual(cfg.folders, ["/Users/x/Notes"])
         XCTAssertTrue(cfg.mailEnabled)
@@ -87,14 +88,12 @@ final class RuntimeTests: XCTestCase {
 
     func testAnUnusableConfiguredModelFallsBackInsteadOfBreakingEverything() throws {
         var cfg = OffloadConfig()
-        cfg.knowledge = ModelProfile(provider: .openaiCompatible)      // no URL or model: cannot be built
         cfg.assistant = ModelProfile(provider: .anthropic, model: "m", keyAccount: "no-such-\(UUID().uuidString)")
-        cfg.embedding = EmbeddingProfile(kind: .openaiCompatible)
+        cfg.embedding = EmbeddingProfile(kind: .openaiCompatible)      // no URL or model: cannot be built
         let rt = try Runtime(paths: AppPaths(support: home), config: cfg)
-        XCTAssertEqual(rt.knowledgeModel.name, "apple.on-device")
         XCTAssertEqual(rt.assistantModel.name, "apple.on-device")
-        XCTAssertEqual(rt.fallbackNotes.count, 3, "\(rt.fallbackNotes)")
-        XCTAssertTrue(rt.fallbackNotes[0].hasPrefix("Knowledge model unavailable"))
+        XCTAssertEqual(rt.fallbackNotes.count, 2, "\(rt.fallbackNotes)")
+        XCTAssertTrue(rt.fallbackNotes[0].hasPrefix("Assistant model unavailable"))
         XCTAssertEqual(try Runtime(paths: AppPaths(support: home), config: OffloadConfig()).fallbackNotes, [])
     }
 
@@ -108,68 +107,64 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(remote?.capabilities.isLocal, false)
     }
 
-    /// The whole system, offline: a folder of notes goes in, a searchable knowledge base comes out.
-    func testFullCycleWithScriptedModels() async throws {
+    /// The whole system, offline: a folder goes in, everything with text comes out searchable, and no model reads it.
+    func testFullCycleIndexesEverythingWithoutAModel() async throws {
         let docs = home.appendingPathComponent("docs")
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try "# Lease\nSigned the Mission Street lease with Mr. Alvarez. Deposit reference LD-55821. Rent is $3,400.".write(to: docs.appendingPathComponent("lease.md"), atomically: true, encoding: .utf8)
         try "# Acme\nOrion Capital sent the Series A term sheet; legal reviews the liquidation preference.".write(to: docs.appendingPathComponent("acme.md"), atomically: true, encoding: .utf8)
-        try "BUY NOW limited offer JUNKME on everything in the shop this weekend only".write(to: docs.appendingPathComponent("promo.txt"), atomically: true, encoding: .utf8)
+        try "BUY NOW limited offer on everything in the shop this weekend only".write(to: docs.appendingPathComponent("promo.txt"), atomically: true, encoding: .utf8)
+        try "ok".write(to: docs.appendingPathComponent("empty.txt"), atomically: true, encoding: .utf8)
 
         var cfg = OffloadConfig()
         cfg.folders = [docs.path]
         cfg.embedding = EmbeddingProfile(kind: .hashing)
-        let paths = AppPaths(support: home)
-        let rt = try Runtime(paths: paths, config: cfg)
-        XCTAssertEqual(rt.workspace.root.path, paths.defaultVault.path)
-
-        // Replace the models with scripted ones; everything else is the real pipeline.
-        let triage = MockModel { req in
-            let t = req.messages.last!.text
-            if t.contains("JUNKME") { return ##"{"summary":"","title":"x","junk":true,"sensitive":false}"## }
-            if t.contains("Mission Street") { return ##"{"summary":"The user leases an apartment on Mission Street from Mr. Alvarez at $3,400 a month.","title":"Lease","junk":false,"sensitive":false}"## }
-            return ##"{"summary":"The user is raising a Series A; Orion Capital sent a term sheet.","title":"Acme Series A","junk":false,"sensitive":false}"##
-        }
-        let knowledge = MockModel(contextChars: 60_000) { req in
-            if req.messages[0].text.contains("opening portrait") { return "A founder who rents an apartment in San Francisco and is raising a Series A." }
-            let user = req.messages.last!.text
-            func n(_ title: String) -> Int { user.components(separatedBy: "\n").compactMap { l -> Int? in l.hasPrefix("#") && l.contains("· \(title)") ? Int(l.dropFirst().prefix { $0.isNumber }) : nil }.first ?? 1 }
-            return ##"{"operations":[{"op":"create","path":"Home/Apartment.md","content":"# Apartment\nLeases on Mission Street from Mr. Alvarez, $3,400 a month.","evidence":[\##(n("Lease"))]},{"op":"create","path":"Work/Acme.md","content":"# Acme\nRaising a Series A; Orion Capital sent a term sheet.","evidence":[\##(n("Acme Series A"))]}],"skipped":[]}"##
-        }
+        // The only model is the assistant's, which prepares suggestions; it must never be shown an item to judge or summarize.
         let assistant = MockModel { _ in ##"{"candidates":[]}"## }
-        let live = try RuntimeTestHarness.rewire(rt, triage: triage, knowledge: knowledge, assistant: assistant)
+        let live = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: assistant)
 
         let report = await live.runCycle()
         XCTAssertEqual(report.warnings, [])
-        XCTAssertEqual(report.ingest.survivors, 2)
-        XCTAssertEqual(report.ingest.junk, 1)
-        XCTAssertEqual(report.vault.created, 2)
+        XCTAssertEqual(report.ingest.survivors, 3, "a promotion is indexed like anything else")
+        XCTAssertEqual(report.ingest.junk, 1, "only an item without text is skipped")
         XCTAssertGreaterThan(try live.store.counts()["vectors"] ?? 0, 0)
-        XCTAssertEqual(try live.store.notesNeedingVectors().count, 0, "notes are embedded too")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: live.workspace.root.appendingPathComponent("README.md").path))
+        XCTAssertLessThanOrEqual(assistant.requests.count, 1, "at most the suggestions judge, once; never once per item")
 
-        // The point of the whole design: summaries for the big picture, raw text for the specifics.
         var opts = SearchOptions(); opts.limit = 5
         let hits = try await live.memory.search("LD-55821", options: opts)
-        let raw = try XCTUnwrap(hits.first { $0.kind == .chunk })
-        XCTAssertTrue(raw.text.contains("LD-55821"), "the exact reference lives only in the raw index; the note does not have it")
-        XCTAssertEqual(raw.citedByNotes, ["Home/Apartment.md"], "…and the raw hit points back to the note that summarizes it")
-        let noteHits = try await live.memory.search("Mr. Alvarez Mission Street rent", options: opts)
-        XCTAssertEqual(noteHits.first { $0.kind == .note }?.notePath, "Home/Apartment.md")
+        XCTAssertTrue(try XCTUnwrap(hits.first).text.contains("LD-55821"), "the exact reference is found in the raw text")
+        let paraphrase = try await live.memory.search("Mr. Alvarez Mission Street rent", options: opts)
+        XCTAssertEqual(paraphrase.first?.source?.title, "lease")
 
-        // A second cycle is a no-op: nothing new to read, nothing pending to merge.
-        let before = triage.requests.count
-        let again = await live.runCycle()
+        // A second cycle is a no-op: nothing new to read.
+        let again = await live.runCycle(skipProactive: true)
         XCTAssertEqual(again.ingest.survivors + again.ingest.junk, 0)
-        XCTAssertEqual(triage.requests.count, before)
-        XCTAssertEqual(again.vault.considered, 0)
     }
-}
 
-/// Builds a `Runtime`-like object with replacement models (the real `Runtime` constructs its
-/// models from configuration, which tests must not depend on).
-enum RuntimeTestHarness {
-    static func rewire(_ rt: Runtime, triage: LanguageModel, knowledge: LanguageModel, assistant: LanguageModel) throws -> Runtime {
-        try Runtime(paths: rt.paths, config: rt.config, models: (triage, knowledge, assistant))
+    /// A database written by the version with a knowledge base: its notes tables go, and what its model turned
+    /// away is read again.
+    func testADatabaseFromTheKnowledgeBaseVersionIsMigrated() throws {
+        // Everything else in the database is as this version leaves it; only what version 1 had on top is put back.
+        let db = try Database.inMemory()
+        _ = try KnowledgeStore(db: db)
+        try db.exec("""
+            CREATE INDEX items_pending ON items(verdict, merged_at);
+            CREATE TABLE notes(path TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, seg TEXT NOT NULL, hash TEXT NOT NULL, mtime REAL NOT NULL);
+            CREATE VIRTUAL TABLE note_fts USING fts5(seg, content='notes', content_rowid='rowid');
+            CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO note_fts(rowid, seg) VALUES (new.rowid, new.seg); END;
+            CREATE TABLE note_evidence(note_path TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(note_path, item_id));
+            INSERT INTO items VALUES('kept','b','file','/k','K',NULL,'1','a summary','survivor','kept','saved',0,0,NULL,0);
+            INSERT INTO items VALUES('promo','b','mail','/p','P',NULL,'1',NULL,'junk','modelJunk','correspondence',0,0,NULL,0);
+            INSERT INTO items VALUES('medical','b','file','/m','M',NULL,'1',NULL,'sensitive','modelSensitive','saved',0,0,NULL,0);
+            INSERT INTO items VALUES('blank','b','file','/e','E',NULL,'1',NULL,'junk','empty','saved',0,0,NULL,0);
+            INSERT INTO notes VALUES('Home/A.md','A','body','body','h',0);
+            PRAGMA user_version = 1;
+            """)
+        let store = try KnowledgeStore(db: db)
+        XCTAssertEqual(try db.scalarInt("PRAGMA user_version;"), 2)
+        XCTAssertEqual(try db.scalarInt("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'note%'"), 0, "the knowledge base tables are gone")
+        XCTAssertEqual(Set(try store.items(bucket: "b").map(\.id)), ["kept", "blank"], "what the model turned away will be read again")
+        XCTAssertTrue(try store.isUpToDate(id: "kept", fingerprint: "1"), "what was indexed is not read a second time")
+        XCTAssertEqual(try db.scalarInt("SELECT COUNT(*) FROM items WHERE summary IS NOT NULL"), 0, "no summary is kept")
     }
 }

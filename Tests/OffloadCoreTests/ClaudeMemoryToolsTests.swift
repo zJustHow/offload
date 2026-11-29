@@ -40,15 +40,14 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertEqual(config["mcpServers"]?.asObject?.count, 1, "no server but Offload's own")
 
         let allowed = try XCTUnwrap(args.firstIndex(of: "--allowedTools"))
-        XCTAssertEqual(args[allowed + 1], "mcp__offload__get_structure,mcp__offload__get_files,mcp__offload__search_memory,mcp__offload__read_item")
+        XCTAssertEqual(args[allowed + 1], "mcp__offload__get_profile,mcp__offload__search_memory,mcp__offload__read_item")
         XCTAssertEqual(Array(args.suffix(4)), ["--model", "sonnet", "--system-prompt", "SYS"])
     }
 
     func testTheAllowListIsExactlyWhatTheServerOffers() async throws {
         // If the server gains a tool, this fails until someone decides whether the Claude command may use it.
-        let ws = VaultWorkspace(root: dir.appendingPathComponent("vault"))
         let store = try T.store()
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         let registry = MCPServer(memory: memory).registry
         XCTAssertEqual(registry.specs.map(\.name), MCPServer.toolNames)
         XCTAssertTrue(registry.specs.allSatisfy { $0.tier == .readOnly }, "everything the command may call only reads")
@@ -72,11 +71,11 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         _ = try await withServer.complete(CompletionRequest(messages: [.user("who is my landlord?")], lookups: true))
         let asked = try String(contentsOfFile: argLog, encoding: .utf8)
         XCTAssertTrue(asked.contains("--mcp-config"))
-        XCTAssertTrue(asked.contains("mcp__offload__get_files"))
+        XCTAssertTrue(asked.contains("mcp__offload__search_memory"))
         XCTAssertTrue(asked.contains("--tools\n\n"), "still no built-in tools")
         XCTAssertTrue(asked.contains("--strict-mcp-config"))
 
-        // Reading untrusted items, writing notes, and the agent's own turns never set `lookups`.
+        // Anything but a question (the agent's own turns, suggestions, drafts) never sets `lookups`.
         _ = try await withServer.complete(CompletionRequest(messages: [.user("triage this email")]))
         let plain = try String(contentsOfFile: argLog, encoding: .utf8)
         XCTAssertFalse(plain.contains("--mcp-config"), "no tools unless the request asks for lookups")
@@ -139,11 +138,11 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertFalse(try ClaudeCLIModel(executable: fake, taskVision: true).capabilities.taskVision, "the option means nothing without tasks")
         XCTAssertFalse(try ClaudeCLIModel(executable: fake, taskServer: server, taskVision: true).capabilities.vision, "an ordinary request still ignores images")
 
-        let task = DelegatedTask(system: "SYS", task: "THE TASK: add a note", endpoint: .init(socketPath: "/tmp/x/s", token: "t0k"), tools: ["propose_note_edit"])
+        let task = DelegatedTask(system: "SYS", task: "THE TASK: add a note", endpoint: .init(socketPath: "/tmp/x/s", token: "t0k"), tools: ["search_memory"])
         let reply = try await model.runTask(task)
         XCTAssertEqual(reply, "Created the note.")
         let seen = try String(contentsOfFile: log, encoding: .utf8)
-        XCTAssertTrue(seen.contains("mcp__offload__propose_note_edit"))
+        XCTAssertTrue(seen.contains("mcp__offload__search_memory"))
         XCTAssertTrue(seen.contains("stdin=THE TASK: add a note"), "the task is read from stdin, not argv")
         XCTAssertTrue(seen.contains("key=unset"), "the subscription is used, not an API key")
         XCTAssertFalse(seen.contains("t0k"), "the token is not on the command line")
@@ -200,9 +199,8 @@ final class ClaudeMemoryToolsTests: XCTestCase {
     // MARK: Answering
 
     func testAnsweringOffersTheToolsOnlyToAModelThatCanUseThem() async throws {
-        let ws = VaultWorkspace(root: dir.appendingPathComponent("vault"))
         let store = try T.store()
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)   // an empty index
+        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))   // an empty index
 
         // A model that can look things up gets to try even when the first search found nothing.
         let capable = MockModel(canLookUp: true) { _ in "Mr. Alvarez (Home/Apartment.md)\nUSED: none" }
@@ -222,17 +220,17 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertTrue(plain.requests.isEmpty)
 
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        try await indexer.indexNote(path: "Home/Apartment.md", body: "# Apartment\nLandlord is Mr. Alvarez.\n")
+        try await T.indexNote("Home/Apartment.md", "# Apartment\nLandlord is Mr. Alvarez.\n", into: indexer)
         let plain2 = MockModel { _ in "Mr. Alvarez\nUSED: 1" }
         _ = try await MemoryQA(memory: memory, model: plain2).ask("Who is my landlord?")
         XCTAssertFalse(plain2.requests[0].lookups)
-        XCTAssertFalse(plain2.requests[0].messages[0].text.contains("get_files"))
+        XCTAssertFalse(plain2.requests[0].messages[0].text.contains("read_item"))
     }
 
     // MARK: The real thing (opt-in; spends a few tokens of the user's subscription)
 
-    /// Runs the real `claude` command against the real `offload mcp` built in this checkout, over a notes
-    /// folder that no index knows about, so the only way to answer is to call the tools.
+    /// Runs the real `claude` command against the real `offload mcp` built in this checkout, with an empty index and a
+    /// profile that holds the answer, so the only way to answer is to call `get_profile`.
     func testLiveClaudeLooksThingsUpThroughOffloadsOwnServer() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 to call the real claude CLI")
         let status = await ClaudeCLIModel.authStatus()
@@ -241,19 +239,19 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: built.path), "run `swift build` first so .build/debug/offload exists")
 
         let home = dir.appendingPathComponent("home")
-        let vault = home.appendingPathComponent("vault/Home")
-        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
-        try "# About\n\nA founder.\n".write(to: home.appendingPathComponent("vault/README.md"), atomically: true, encoding: .utf8)
-        try "# Apartment\nThe landlord is Mr. Zephyrine Quillon; rent is $3,400.\n".write(to: vault.appendingPathComponent("Apartment.md"), atomically: true, encoding: .utf8)
+        var cfg = OffloadConfig()
+        cfg.embedding = EmbeddingProfile(kind: .hashing)
+        cfg.profile = UserProfile(name: "Zephyrine Quillon")
+        try AppPaths(support: home).save(cfg)
 
         let model = try ClaudeCLIModel(memoryServer: ClaudeCLIModel.MemoryServer(executable: built, home: home))
         let out = try await model.complete(CompletionRequest(
-            messages: [.system("Answer using your tools to read the user's notes. Reply with just the name."), .user("What is my landlord's surname?")], lookups: true))
-        XCTAssertTrue(out.contains("Quillon"), "the answer only exists in a note Claude had to fetch itself: \(out)")
+            messages: [.system("Answer using your tools. Reply with just the name."), .user("What is my surname?")], lookups: true))
+        XCTAssertTrue(out.contains("Quillon"), "the answer only exists in the profile Claude had to fetch itself: \(out)")
     }
 
-    /// A whole task by the real `claude` command, with every tool call coming back into this process: it must read a
-    /// note, ask for approval, and write a new note, all through `ToolHost` and the real `offload mcp --host` bridge.
+    /// A whole task by the real `claude` command, with every tool call coming back into this process through
+    /// `ToolHost` and the real `offload mcp --host` bridge.
     func testLiveClaudeCarriesOutATaskThroughTheToolHost() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 to call the real claude CLI")
         let status = await ClaudeCLIModel.authStatus()
@@ -261,27 +259,18 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         let built = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/offload")
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: built.path), "run `swift build` first so .build/debug/offload exists")
 
-        let ws = VaultWorkspace(root: dir.appendingPathComponent("vault"))
         let store = try T.store()
-        let staging = try ws.makeStaging()
-        let notes = ["README.md": "# About\nA founder.", "Home/Apartment.md": "# Apartment\nThe landlord is Mr. Zephyrine Quillon.\n"]
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)   // no index: browsing is the only way
-        var options = AgentOptions()
-        options.extraTools = [NoteTools.proposeEdit(memory: memory, editor: VaultEditor(workspace: ws, store: store, indexer: indexer))]
-        let asked = Box<[String]>([])
+        try await T.indexNote("Home/Apartment.md", "# Apartment\nThe landlord is Mr. Zephyrine Quillon.\n", into: indexer)
+        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         let steps = Box<[String]>([])
         let helper = ClaudeCLIModel.MemoryServer(executable: built, home: dir)
-        let agent = Agent(model: try ClaudeCLIModel(taskServer: helper), memory: memory, computer: nil, confirm: { asked.append($0); return true }, options: options)
-        let result = await agent.run(task: "Read my notes to find my landlord's surname, then create the note Home/Landlord.md that records it. Reply in one sentence.", maxSteps: 12) { e in
+        let agent = Agent(model: try ClaudeCLIModel(taskServer: helper), memory: memory, computer: nil, confirm: { _ in true })
+        let result = await agent.run(task: "Search my files for my landlord's surname. Reply with just the surname.", maxSteps: 12) { e in
             if case .action(let a) = e { steps.append(a.tool) }
         }
         XCTAssertEqual(result.status, .done, result.summary)
-        XCTAssertTrue(steps.value.contains("propose_note_edit"), "\(steps.value)")
-        XCTAssertEqual(asked.value.count, 1, "the write asked once, inside this process: \(asked.value)")
-        let note = try XCTUnwrap(try memory.note(path: "Home/Landlord.md"), "the note was written by the approved edit")
-        XCTAssertTrue(note.contains("Quillon"), note)
+        XCTAssertTrue(steps.value.contains("search_memory"), "\(steps.value)")
+        XCTAssertTrue(result.summary.contains("Quillon"), result.summary)
     }
 }

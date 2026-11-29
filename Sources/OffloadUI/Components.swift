@@ -35,6 +35,24 @@ public struct AppBackground: View {
     public var body: some View { Theme.canvas.ignoresSafeArea() }
 }
 
+/// Frosted glass that blurs whatever is behind the window (the desktop, other apps), for a window's
+/// main area. `underWindowBackground` is the dark one: lighter materials turn pale gray over a bright
+/// desktop and wash out white text. It stays frosted while the window is in the background too,
+/// rather than turning into flat gray. `ImageRenderer` cannot draw it, so still renders use
+/// `AppBackground` instead.
+public struct FrostedGlass: NSViewRepresentable {
+    public init() {}
+    public func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.blendingMode = .behindWindow
+        v.material = .underWindowBackground
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+    public func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
 public extension View {
     /// A raised, borderless card: ChatGPT's way of grouping things on the canvas.
     func surfaceCard(cornerRadius: CGFloat = Theme.radius) -> some View {

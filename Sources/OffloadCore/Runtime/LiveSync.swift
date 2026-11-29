@@ -77,7 +77,7 @@ public final class LiveSync: @unchecked Sendable {
     private func drain() async {
         while !Task.isCancelled, let batch = takeBatch() {
             let report = await runtime.syncChanged(paths: batch)
-            let touched = report.survivors + report.junk + report.sensitive + report.failed + report.deleted
+            let touched = report.survivors + report.junk + report.failed + report.deleted
             if touched > 0 || !report.sourceErrors.isEmpty { onSynced?(report) }
         }
     }

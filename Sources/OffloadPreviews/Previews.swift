@@ -76,7 +76,11 @@ struct Previews {
         save(scene(thinking, glowPhase: 5.1), "notch-thinking-b")
 
         let working = NotchModel(); working.present(); working.input = "reply"; working.submit()
-        for s in ["Searching your notes for the landlord", "Opening Mail", "Clicking the reply field", "Typing the draft"] { working.addStep(s) }
+        for (s, symbol, failed) in [("Searching your memory for “landlord”", "magnifyingglass", false), ("Opening Mail", "macwindow", false),
+                                    ("Clicking", "cursorarrow.click", true), ("Looking at the screen", "eye", false), ("Looking at the screen", "eye", false)] {
+            working.beginStep(s, symbol: symbol); working.endStep(failed: failed)
+        }
+        working.beginStep("Typing", symbol: "keyboard")
         save(scene(working), "notch-working")
 
         let confirm = NotchModel(); confirm.present(); confirm.input = "x"; confirm.submit(); confirm.addStep("Sending")
@@ -85,7 +89,7 @@ struct Previews {
         save(scene(confirm), "notch-confirm")
 
         let checklist = NotchModel(); checklist.present(); checklist.input = "reply"; checklist.submit()
-        for s in ["Searching your notes for the landlord", "Opening Mail"] { checklist.addStep(s) }
+        for s in ["Searching your memory for “landlord”", "Opening Mail"] { checklist.addStep(s) }
         checklist.setChecklist([.init("Find the lease", .done), .init("Open the email from Mr. Alvarez", .done), .init("Write the reply", .active), .init("Check the deposit reference", .pending), .init("Show you the draft", .pending)])
         save(scene(checklist), "notch-working-checklist")
 

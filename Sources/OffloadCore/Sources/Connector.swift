@@ -17,6 +17,13 @@ public struct WorkItemRef: Sendable {
     }
 }
 
+/// Who a chat slice is with.
+public struct ConversationInfo: Sendable {
+    public var name: String
+    public var isGroup: Bool
+    public init(name: String, isGroup: Bool) { self.name = name; self.isGroup = isGroup }
+}
+
 public enum ItemContent: Sendable {
     case text(String)
     /// `Name: message` lines in time order; the user's own lines are labelled "Me".

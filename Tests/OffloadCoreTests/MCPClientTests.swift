@@ -8,27 +8,25 @@ final class MCPClientTests: XCTestCase {
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("offload-mcpc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
         let store = try T.store()
         let notes = ["README.md": "# About\n\nA founder.\n", "Home/Apartment.md": "# Apartment\nLandlord is Mr. Alvarez.\n"]
-        let staging = try ws.makeStaging()
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        try store.upsertItem(ItemRecord(id: "lease", bucket: "b", kind: .file, uri: "/docs/lease.md", title: "Lease", itemDate: nil, fingerprint: "1", summary: "Lease summary", verdict: .survivor, trust: .authored))
+        for (p, b) in notes { try await T.indexNote(p, b, into: indexer) }
+        try store.upsertItem(ItemRecord(id: "lease", bucket: "b", kind: .file, uri: "/docs/lease.md", title: "Lease", itemDate: nil, fingerprint: "1", verdict: .survivor, trust: .authored))
         try await indexer.indexChunks(itemID: "lease", texts: ["Deposit reference LD-55821 paid 3 March."])
-        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 
     /// A manager wired straight to this app's own MCP server, no process involved.
-    func loopbackManager(name: String = "kb", timeout: Double = 5, extra: [MCPServerConfig] = []) -> (MCPClientManager, Box<[MCPLoopbackTransport]>) {
+    func loopbackManager(name: String = "kb", timeout: Double = 5, extra: [MCPServerConfig] = [], documents: Bool = false) -> (MCPClientManager, Box<[MCPLoopbackTransport]>) {
         let server = MCPServer(memory: memory)
+        let handler: @Sendable (String) async -> String?
+        if documents { handler = Self.withDocuments(server) } else { handler = { line in await server.handle(line) } }
         let made = Box<[MCPLoopbackTransport]>([])
         let manager = MCPClientManager(configs: [MCPServerConfig(name: name, command: "unused", timeoutSeconds: timeout)] + extra, transportFactory: { config in
             guard config.command == "unused" else { return try MCPProcessTransport(config: config) }
-            let t = MCPLoopbackTransport(handler: { await server.handle($0) })
+            let t = MCPLoopbackTransport(handler: handler)
             made.mutate { $0.append(t) }
             return t
         })
@@ -43,29 +41,47 @@ final class MCPClientTests: XCTestCase {
         XCTAssertEqual(report.working, ["kb"])
         XCTAssertTrue(report.failed.isEmpty)
         XCTAssertNil(report.summary)
-        XCTAssertEqual(Set(report.tools.map(\.name)), ["mcp__kb__get_structure", "mcp__kb__get_files", "mcp__kb__search_memory", "mcp__kb__read_item"])
+        XCTAssertEqual(Set(report.tools.map(\.name)), ["mcp__kb__get_profile", "mcp__kb__search_memory", "mcp__kb__read_item"])
         XCTAssertTrue(report.tools.allSatisfy { $0.tier == .readOnly && $0.untrusted }, "the server marks its tools read-only, so they need no approval")
-        XCTAssertEqual(report.resourceServers, ["kb"])
+        XCTAssertEqual(report.resourceServers, [], "this app's server offers no documents")
 
         let registry = ToolRegistry(await manager.tools())
         let dispatcher = ToolDispatcher(registry: registry, policy: PermissionPolicy(mode: .act), hooks: [UntrustedContentHook()])
         let found = await dispatcher.dispatch(ToolCall(name: "mcp__kb__search_memory", arguments: ["query": "landlord"]))
         XCTAssertEqual(found.outcome, .ran)
-        XCTAssertTrue(found.output.text.contains("NOTE Home/Apartment.md"), found.output.text)
+        XCTAssertTrue(found.output.text.contains("Mr. Alvarez"), found.output.text)
         XCTAssertTrue(found.output.text.contains("external source"))
-        let invalid = await dispatcher.dispatch(ToolCall(name: "mcp__kb__get_files", arguments: [:]))
+        let invalid = await dispatcher.dispatch(ToolCall(name: "mcp__kb__read_item", arguments: [:]))
         XCTAssertEqual(invalid.outcome, .invalid, "the server's own schema is enforced before anything is sent")
         await manager.shutdown()
     }
 
+    /// A server that offers documents as well as tools (this app's own server offers none any more).
+    static func withDocuments(_ server: MCPServer) -> @Sendable (String) async -> String? {
+        { line in
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let method = obj["method"] as? String, let id = obj["id"]
+            else { return await server.handle(line) }
+            func reply(_ result: [String: Any]) -> String {
+                String(decoding: (try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "result": result])) ?? Data(), as: UTF8.self)
+            }
+            switch method {
+            case "initialize": return reply(["protocolVersion": "2025-03-26", "capabilities": ["tools": [String: Any](), "resources": [String: Any]()], "serverInfo": ["name": "docs", "version": "1"]])
+            case "resources/list": return reply(["resources": [["uri": "docs://lease", "name": "Lease"]]])
+            case "resources/read": return reply(["contents": [["uri": "docs://lease", "mimeType": "text/plain", "text": "Landlord is Mr. Alvarez."]]])
+            default: return await server.handle(line)
+            }
+        }
+    }
+
     func testResourceToolsListAndReadTheServersDocuments() async throws {
-        let (manager, _) = loopbackManager()
-        _ = await manager.connectAll()
+        let (manager, _) = loopbackManager(documents: true)
+        let report = await manager.connectAll()
+        XCTAssertEqual(report.resourceServers, ["kb"])
         let registry = ToolRegistry(await manager.tools())
         let d = ToolDispatcher(registry: registry, policy: PermissionPolicy(mode: .act))
         let list = await d.dispatch(ToolCall(name: "list_mcp_resources"))
-        XCTAssertTrue(list.output.text.contains("[kb] offload://note/Home/Apartment.md"), list.output.text)
-        let read = await d.dispatch(ToolCall(name: "read_mcp_resource", arguments: ["server": "kb", "uri": "offload://note/Home/Apartment.md"]))
+        XCTAssertTrue(list.output.text.contains("[kb] docs://lease"), list.output.text)
+        let read = await d.dispatch(ToolCall(name: "read_mcp_resource", arguments: ["server": "kb", "uri": "docs://lease"]))
         XCTAssertTrue(read.output.text.contains("Mr. Alvarez"), read.output.text)
         let missing = await d.dispatch(ToolCall(name: "read_mcp_resource", arguments: ["server": "nope", "uri": "x"]))
         XCTAssertTrue(missing.output.isError)
@@ -256,7 +272,7 @@ final class MCPClientTests: XCTestCase {
 
     // MARK: Our server's new surface
 
-    func testTheServerOffersReadItemAndNotesAsResources() async throws {
+    func testTheServerOffersReadItemAndNoDocuments() async throws {
         let s = MCPServer(memory: memory)
         func call(_ json: String) async throws -> [String: Any] {
             let maybe = await s.handle(json)
@@ -267,22 +283,13 @@ final class MCPClientTests: XCTestCase {
         let itemText = (((item["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         XCTAssertTrue(itemText.contains("LD-55821"))
 
+        // The notes of the knowledge base used to be resources; there is no knowledge base, so there are none.
         let list = try await call(#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
-        let resources = ((list["result"] as? [String: Any])?["resources"] as? [[String: Any]]) ?? []
-        XCTAssertEqual(resources.compactMap { $0["name"] as? String }.sorted(), ["Home/Apartment.md", "README.md"])
-        XCTAssertEqual(resources.first { $0["name"] as? String == "Home/Apartment.md" }?["uri"] as? String, "offload://note/Home/Apartment.md")
-
-        let read = try await call(#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"offload://note/Home/Apartment.md"}}"#)
-        let contents = (((read["result"] as? [String: Any])?["contents"] as? [[String: Any]])?.first)
-        XCTAssertTrue((contents?["text"] as? String)?.contains("Mr. Alvarez") == true)
-        XCTAssertEqual(contents?["mimeType"] as? String, "text/markdown")
-
-        for uri in ["offload://note/../../etc/passwd", "file:///etc/passwd", "offload://note/Home/Missing.md"] {
-            let bad = try await call(#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"\#(uri)"}}"#)
-            XCTAssertEqual((bad["error"] as? [String: Any])?["code"] as? Int, -32002, uri)
-        }
+        XCTAssertEqual((list["error"] as? [String: Any])?["code"] as? Int, -32601)
         let initialize = try await call(#"{"jsonrpc":"2.0","id":5,"method":"initialize","params":{}}"#)
-        XCTAssertNotNil((((initialize["result"] as? [String: Any])?["capabilities"]) as? [String: Any])?["resources"])
+        let capabilities = try XCTUnwrap(((initialize["result"] as? [String: Any])?["capabilities"]) as? [String: Any])
+        XCTAssertNil(capabilities["resources"])
+        XCTAssertNotNil(capabilities["tools"])
     }
 
     func testTheServerRefusesAnythingThatIsNotReadOnlyAndAnnouncesIt() async throws {

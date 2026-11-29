@@ -58,8 +58,6 @@ public struct AnalysisState: Equatable, Sendable {
     public var currentTitle: String?
     public var kept = 0
     public var skipped = 0
-    public var sensitive = 0
-    public var notes = 0
     public var warnings: [String] = []
     public var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
     public init() {}
@@ -70,7 +68,7 @@ public struct AnalysisState: Equatable, Sendable {
 /// carries out the actions through the callbacks.
 @MainActor
 public final class OnboardingModel: ObservableObject {
-    public enum Step: Int, CaseIterable, Sendable { case welcome, sources, permissions, models, privacy, analyze, done }
+    public enum Step: Int, CaseIterable, Sendable { case welcome, sources, permissions, models, aboutYou, privacy, analyze, done }
 
     @Published public private(set) var step: Step
     @Published public var sources: [SourceOption] = []
@@ -78,6 +76,8 @@ public final class OnboardingModel: ObservableObject {
     @Published public var models: [ModelOption] = []
     @Published public var selectedModel = "builtin"
     @Published public var analysis = AnalysisState()
+    /// What ChatGPT or Claude remember about the user, pasted in on the About you step. Saved when the user leaves it.
+    @Published public var summary = ""
     @Published public private(set) var goingForward = true
 
     public var onToggleSource: ((String, Bool) -> Void)?
@@ -88,7 +88,10 @@ public final class OnboardingModel: ObservableObject {
     public var onStartAnalysis: (() -> Void)?
     public var onStopAnalysis: (() -> Void)?
     public var onStepChanged: ((Step) -> Void)?
-    public var onFinish: ((Bool) -> Void)?   // true = open the knowledge base
+    public var onFinish: (() -> Void)?
+    /// Opens "chatgpt" or "claude" with the question that gets it to write down what it remembers about the user.
+    public var onAskForMemory: ((String) -> Void)?
+    public var onSaveSummary: ((String) -> Void)?
 
     public init(startAt step: Step = .welcome) { self.step = step }
 
@@ -111,6 +114,7 @@ public final class OnboardingModel: ObservableObject {
         switch step {
         case .welcome: return "Get started"
         case .sources, .models, .privacy: return "Continue"
+        case .aboutYou: return summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Not now" : "Continue"
         case .permissions: return missingRequired.isEmpty ? "Continue" : "Continue anyway"
         case .analyze:
             switch analysis.phase {
@@ -129,7 +133,7 @@ public final class OnboardingModel: ObservableObject {
         guard primaryEnabled else { return }
         switch step {
         case .analyze where analysis.phase == .idle: onStartAnalysis?()
-        case .done: onFinish?(true)
+        case .done: onFinish?()
         default: go(to: Step(rawValue: step.rawValue + 1))
         }
     }
@@ -140,12 +144,16 @@ public final class OnboardingModel: ObservableObject {
     }
 
     /// Leaves the guide from any step (the work done so far is kept).
-    public func skipAll() { onFinish?(false) }
+    public func skipAll() {
+        if step == .aboutYou { onSaveSummary?(summary) }
+        onFinish?()
+    }
 
     public func jump(to step: Step) { go(to: step, forward: step.rawValue >= self.step.rawValue) }
 
     private func go(to next: Step?, forward: Bool = true) {
         guard let next else { return }
+        if step == .aboutYou, next != .aboutYou { onSaveSummary?(summary) }
         goingForward = forward
         step = next
         onStepChanged?(next)

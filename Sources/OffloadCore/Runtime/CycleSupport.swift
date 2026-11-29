@@ -2,7 +2,7 @@ import Foundation
 
 /// Structured progress for a cycle, so a UI can show real numbers instead of a sentence.
 public struct CycleProgress: Sendable, Equatable {
-    public enum Stage: String, Sendable { case starting, reading, embedding, knowledge, suggestions, finished }
+    public enum Stage: String, Sendable { case starting, reading, embedding, suggestions, finished }
     public var stage: Stage = .starting
     public var message = ""
     /// The source being read, in plain words ("Apple Mail", "Folder “Notes”").
@@ -13,7 +13,6 @@ public struct CycleProgress: Sendable, Equatable {
     /// Running totals across every source in this run.
     public var kept = 0
     public var skipped = 0
-    public var sensitive = 0
 
     public var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
 }
@@ -43,10 +42,7 @@ public struct CycleRecord: Codable, Sendable, Identifiable, Equatable {
     public var seconds: Double
     public var kept: Int
     public var skipped: Int
-    public var sensitive: Int
     public var failed: Int
-    public var notesCreated: Int
-    public var notesChanged: Int
     public var suggestions: Int
     public var warnings: [String]
     public var cancelled: Bool

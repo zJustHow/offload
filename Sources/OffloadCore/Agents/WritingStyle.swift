@@ -1,15 +1,11 @@
 import Foundation
 
-/// A one-time snapshot of how the user writes, taken from messages they sent. Stored as a hidden
-/// file next to the notes (so it is editable, never shown as a note, never indexed or shared as
-/// knowledge) and used only by the reply drafter.
+/// A one-time snapshot of how the user writes: lines they sent, copied as they are from their own
+/// chats (no model is involved). Stored as a plain file in the support folder (`AppPaths.writingStyle`),
+/// so it is editable, never indexed, and used only by the reply drafter.
 public enum WritingStyle {
-    static let fileName = ".writingstyle.md"
-
-    public static func url(in workspace: VaultWorkspace) -> URL { workspace.root.appendingPathComponent(fileName) }
-
-    public static func read(in workspace: VaultWorkspace) -> String? {
-        guard let s = try? String(contentsOf: url(in: workspace), encoding: .utf8) else { return nil }
+    public static func read(at url: URL) -> String? {
+        guard let s = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
@@ -45,13 +41,14 @@ public enum WritingStyle {
     /// Writes the snapshot once. An existing file (including one the user emptied on purpose) is
     /// never overwritten. Returns true when a file was written.
     @discardableResult
-    public static func createIfNeeded(workspace: VaultWorkspace, store: KnowledgeStore) throws -> Bool {
-        let target = url(in: workspace)
+    public static func createIfNeeded(at target: URL, store: KnowledgeStore) throws -> Bool {
         if FileManager.default.fileExists(atPath: target.path) { return false }
         guard let samples = try samples(from: store) else { return false }
-        try FileManager.default.createDirectory(at: workspace.root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let body = "# Writing examples\n\nMessages you sent, used to match your voice when drafting replies. Edit freely.\n\n" + samples.map { "- \($0)" }.joined(separator: "\n") + "\n"
         try body.write(to: target, atomically: true, encoding: .utf8)
+        // The user's own messages: readable by them only, like the database next to it.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
         return true
     }
 }

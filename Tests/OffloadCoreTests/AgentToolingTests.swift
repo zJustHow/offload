@@ -8,17 +8,13 @@ final class AgentToolingTests: XCTestCase {
 
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("offload-tooling-\(UUID().uuidString)")
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
         let store = try T.store()
-        let staging = try ws.makeStaging()
         let notes = ["README.md": "# About\nA founder.", "Home/Apartment.md": "# Apartment\nLandlord is Mr. Alvarez; rent $3,400.\n"]
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        try store.upsertItem(ItemRecord(id: "lease", bucket: "b", kind: .file, uri: "/docs/lease.md", title: "Lease", itemDate: nil, fingerprint: "1", summary: "Lease summary", verdict: .survivor, trust: .authored))
+        for (p, b) in notes { try await T.indexNote(p, b, into: indexer) }
+        try store.upsertItem(ItemRecord(id: "lease", bucket: "b", kind: .file, uri: "/docs/lease.md", title: "Lease", itemDate: nil, fingerprint: "1", verdict: .survivor, trust: .authored))
         try await indexer.indexChunks(itemID: "lease", texts: ["Deposit reference LD-55821 paid 3 March."])
-        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 

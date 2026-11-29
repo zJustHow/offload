@@ -101,86 +101,10 @@ final class AssistantToolsTests: XCTestCase {
         XCTAssertTrue(DuckDuckGoSearch.parse("<html>layout changed</html>").isEmpty)
     }
 
-    // MARK: Note editing
-
-    func makeVault() async throws -> (MemoryService, VaultEditor, VaultWorkspace) {
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
-        let store = try T.store()
-        let staging = try ws.makeStaging()
-        let notes = ["README.md": "# About\n\nA founder.\n", "Home/Apartment.md": "# Apartment\nLandlord is Mr. Alvarez.\n\nRent is due on the 1st.\n"]
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
-        let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
-        return (memory, VaultEditor(workspace: ws, store: store, indexer: indexer), ws)
-    }
-
-    func testAnApprovedNoteEditIsValidatedWrittenAndIndexed() async throws {
-        let (memory, editor, ws) = try await makeVault()
-        let asked = Box<[String]>([])
-        let d = ToolDispatcher(registry: ToolRegistry([NoteTools.proposeEdit(memory: memory, editor: editor)]), policy: PermissionPolicy(mode: .allow), approver: { asked.append($0.description); return true })
-
-        let appended = await d.dispatch(ToolCall(name: "propose_note_edit", arguments: ["path": "Home/Apartment.md", "operation": "append", "content": "Parking spot is number 14."]))
-        XCTAssertEqual(appended.outcome, .ran, appended.output.text)
-        XCTAssertTrue(appended.output.text.contains("added to"))
-        XCTAssertTrue(asked.value[0].contains("Home/Apartment.md") && asked.value[0].contains("Parking spot"), "the user sees what will be written")
-        let body = try XCTUnwrap(try memory.note(path: "Home/Apartment.md"))
-        XCTAssertTrue(body.contains("Mr. Alvarez") && body.contains("Parking spot is number 14."), "an append keeps what was there")
-        XCTAssertNotNil(try? ws.readAll()["Home/Apartment.md"])
-
-        let created = await d.dispatch(ToolCall(name: "propose_note_edit", arguments: ["path": "Travel/Lisbon.md", "operation": "create", "content": "Flight lands at 9am."]))
-        XCTAssertEqual(created.outcome, .ran, created.output.text)
-        let note = try XCTUnwrap(try memory.note(path: "Travel/Lisbon.md"))
-        XCTAssertTrue(note.hasPrefix("# Lisbon"), "a heading is added from the file name")
-
-        var opts = SearchOptions(); opts.limit = 3
-        let found = try await memory.search("parking spot number", options: opts)
-        XCTAssertTrue(found.contains { $0.notePath == "Home/Apartment.md" }, "the edited note is searchable straight away")
-    }
-
-    func testDisallowedEditsAreRefusedBeforeAnyoneIsAskedAndNothingIsWritten() async throws {
-        let (memory, editor, ws) = try await makeVault()
-        let asked = Box<[String]>([])
-        let d = ToolDispatcher(registry: ToolRegistry([NoteTools.proposeEdit(memory: memory, editor: editor)]), policy: PermissionPolicy(mode: .allow), approver: { asked.append($0.description); return true })
-        let before = try ws.readAll()
-        let cases: [(JSONObject, String)] = [
-            (["path": "README.md", "operation": "rewrite", "content": "# Hacked"], "README.md"),
-            (["path": "../../escape.md", "operation": "create", "content": "x"], "path"),
-            (["path": "/etc/passwd", "operation": "create", "content": "x"], "path"),
-            (["path": "TopLevel.md", "operation": "create", "content": "x"], "inside a folder"),
-            (["path": "Home/Apartment.md", "operation": "rewrite", "content": "tiny"], "rewrite may not remove"),
-            (["path": "Home/Apartment.md", "operation": "append", "content": "Landlord is Mr. Alvarez."], "nothing new"),
-            (["path": "Home/Other.md", "operation": "create", "content": "# Apartment\nsame title"], "title"),
-            (["path": "Home/Secret.md", "operation": "create", "content": "Card [REDACTED:card] is here"], "REDACTED"),
-            (["path": "Home/X.md", "operation": "delete", "content": "x"], "must be one of"),
-        ]
-        for (args, expected) in cases {
-            let r = await d.dispatch(ToolCall(name: "propose_note_edit", arguments: args))
-            XCTAssertEqual(r.outcome, .invalid, "\(args): \(r.output.text)")
-            XCTAssertTrue(r.output.text.contains(expected), "\(args): \(r.output.text)")
-        }
-        XCTAssertTrue(asked.value.isEmpty)
-        XCTAssertEqual(try ws.readAll(), before)
-    }
-
-    func testADeclinedEditWritesNothingAndANoteEditNeedsWriteAccessOrApproval() async throws {
-        let (memory, editor, ws) = try await makeVault()
-        let tool = NoteTools.proposeEdit(memory: memory, editor: editor)
-        let before = try ws.readAll()
-        let args: JSONObject = ["path": "Home/Apartment.md", "operation": "append", "content": "New fact."]
-        let declined = await ToolDispatcher(registry: ToolRegistry([tool]), policy: PermissionPolicy(mode: .act), approver: { _ in false }).dispatch(ToolCall(name: "propose_note_edit", arguments: args))
-        XCTAssertEqual(declined.outcome, .declined)
-        let readOnly = await ToolDispatcher(registry: ToolRegistry([tool]), policy: .readOnly, approver: { _ in true }).dispatch(ToolCall(name: "propose_note_edit", arguments: args))
-        if case .ask = PermissionPolicy.readOnly.decide(ToolCall(name: "propose_note_edit", arguments: args), spec: tool.spec, tier: .write) {} else { XCTFail("read-only is one step short of write") }
-        XCTAssertEqual(readOnly.outcome, .ran, "asked, and the user said yes")
-        XCTAssertNotEqual(try ws.readAll(), before)
-    }
-
     // MARK: Assembly from the user's settings
 
     func runtime(_ cfg: OffloadConfig, model: LanguageModel) throws -> Runtime {
-        try Runtime(paths: AppPaths(support: base.appendingPathComponent("home")), config: cfg, models: (model, model, model))
+        try Runtime(paths: AppPaths(support: base.appendingPathComponent("home")), config: cfg, assistant: model)
     }
 
     func testTheAssistantIsBuiltFromTheConfiguredPolicyAndTools() async throws {
@@ -195,24 +119,21 @@ final class AssistantToolsTests: XCTestCase {
         XCTAssertNil(notice)
         _ = await agent.run(task: "t")
         let prompt = replies.requests[0].messages[0].text
-        XCTAssertTrue(prompt.contains("propose_note_edit"), "note editing is on by default")
+        XCTAssertFalse(prompt.contains("propose_note_edit"), "there are no notes to edit")
         XCTAssertTrue(prompt.contains("web_fetch") && prompt.contains("web_search"), "web tools appear once the user turns them on")
         XCTAssertTrue(replies.requests[1].messages.last!.text.contains("denied:"), "the configured read-only policy applied")
         XCTAssertTrue(computer.log.isEmpty)
 
-        var off = OffloadConfig()
-        off.agent.noteEditing = false
         let r2 = Replies([#"{"thought":"x","tool":"finish","args":{"status":"DONE","summary":"ok"}}"#])
-        let rt2 = try Runtime(paths: AppPaths(support: base.appendingPathComponent("home2")), config: off, models: (MockModel { r2.next($0) }, MockModel { r2.next($0) }, MockModel { r2.next($0) }))
+        let rt2 = try Runtime(paths: AppPaths(support: base.appendingPathComponent("home2")), config: OffloadConfig(), assistant: MockModel { r2.next($0) })
         _ = await rt2.makeAgent(computer: nil, confirm: { _ in true }).agent.run(task: "t")
-        XCTAssertFalse(r2.requests[0].messages[0].text.contains("propose_note_edit") || r2.requests[0].messages[0].text.contains("web_fetch"))
+        XCTAssertFalse(r2.requests[0].messages[0].text.contains("web_fetch"), "web tools are off by default")
     }
 
     func testConfiguredAppsBecomeToolsAndAFailingOneIsReportedNotFatal() async throws {
         let script = try writeStubMCPServer(into: base)
         var cfg = OffloadConfig()
         cfg.mcpServers = [MCPServerConfig(name: "stub", command: script, readOnly: true), MCPServerConfig(name: "ghost", command: "/nonexistent/server")]
-        cfg.agent.noteEditing = false
         let replies = Replies([#"{"thought":"x","tool":"mcp__stub__echo","args":{"text":"hi 4111 1111 1111 1111"}}"#, #"{"thought":"x","tool":"finish","args":{"status":"DONE","summary":"ok"}}"#])
         let rt = try runtime(cfg, model: MockModel { replies.next($0) })
         let (agent, notice) = await rt.makeAgent(computer: nil, confirm: { _ in XCTFail("a read-only app needs no approval"); return false })
@@ -235,7 +156,7 @@ final class AssistantToolsTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(OffloadConfig.self, from: Data("{}".utf8)).agent, AgentSettings())
         let partial = try JSONDecoder().decode(OffloadConfig.self, from: Data(#"{"agent":{"webTools":true,"permissions":{"mode":"write","deny":["open_url"]}}}"#.utf8))
         XCTAssertTrue(partial.agent.webTools)
-        XCTAssertTrue(partial.agent.noteEditing, "an unset key keeps its default")
+        XCTAssertFalse(partial.agent.planFirst, "an unset key keeps its default")
         XCTAssertEqual(partial.agent.permissions.mode, .write)
         XCTAssertEqual(partial.agent.permissions.deny.map(\.raw), ["open_url"])
         let saved = AppPaths(support: base.appendingPathComponent("cfg"))

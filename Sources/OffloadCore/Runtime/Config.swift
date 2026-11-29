@@ -14,11 +14,11 @@ public struct ModelProfile: Codable, Equatable, Sendable {
     /// Use the provider's native tool calling for the assistant. On by default for Anthropic; off
     /// for OpenAI-compatible servers, where support depends on the model (set it when yours has it).
     public var nativeTools: Bool?
-    /// Claude subscription only, and only used for answering questions: Claude may search and read the
-    /// knowledge base itself, through Offload's read-only MCP server, instead of only being handed excerpts.
+    /// Claude subscription only, and only used for answering questions: Claude may search and read what
+    /// Offload indexed itself, through Offload's read-only MCP server, instead of only being handed excerpts.
     public var memoryTools: Bool?
     /// Claude subscription only, assistant role: Claude carries out the assistant's tasks itself, calling the same
-    /// tools the assistant has (notes, web, connected apps, operating the Mac) back in the app, which still decides
+    /// tools the assistant has (search, web, connected apps, operating the Mac) back in the app, which still decides
     /// what runs, asks for approval and shows progress in the notch.
     public var agentTools: Bool?
 
@@ -40,8 +40,6 @@ public struct AgentSettings: Codable, Equatable, Sendable {
     public var webTools = false
     public var webAllowedDomains: [String] = []
     public var webBlockedDomains: [String] = []
-    /// Lets the assistant propose changes to notes (each one needs the user's approval).
-    public var noteEditing = true
 
     public init() {}
 
@@ -53,7 +51,85 @@ public struct AgentSettings: Codable, Equatable, Sendable {
         webTools = try c.decodeIfPresent(Bool.self, forKey: .webTools) ?? d.webTools
         webAllowedDomains = try c.decodeIfPresent([String].self, forKey: .webAllowedDomains) ?? d.webAllowedDomains
         webBlockedDomains = try c.decodeIfPresent([String].self, forKey: .webBlockedDomains) ?? d.webBlockedDomains
-        noteEditing = try c.decodeIfPresent(Bool.self, forKey: .noteEditing) ?? d.noteEditing
+    }
+}
+
+/// What the user tells Offload about themselves on the Profile page. The assistant is given it with every request,
+/// so it can address them by name, sign a reply, or fill in a form with their address without searching notes for it.
+/// Every field is optional; an empty profile adds nothing to any prompt.
+public struct UserProfile: Codable, Equatable, Sendable {
+    public var name = ""
+    /// What they like to be called, when that differs from the name.
+    public var preferredName = ""
+    public var email = ""
+    public var phone = ""
+    public var address = ""
+    /// Job and where they work or study.
+    public var occupation = ""
+    /// The languages they write in, in order of preference.
+    public var languages = ""
+    /// Anything else the assistant should always know.
+    public var notes = ""
+    /// A longer portrait of the user, usually what ChatGPT or Claude remember about them, pasted in (see `memoryQuestion`).
+    public var summary = ""
+
+    public init(name: String = "", preferredName: String = "", email: String = "", phone: String = "", address: String = "",
+                occupation: String = "", languages: String = "", notes: String = "", summary: String = "") {
+        self.name = name; self.preferredName = preferredName; self.email = email; self.phone = phone; self.address = address
+        self.occupation = occupation; self.languages = languages; self.notes = notes; self.summary = summary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func field(_ key: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: key) ?? "" }
+        name = try field(.name); preferredName = try field(.preferredName); email = try field(.email); phone = try field(.phone)
+        address = try field(.address); occupation = try field(.occupation); languages = try field(.languages); notes = try field(.notes)
+        summary = try field(.summary)
+    }
+
+    /// Each filled-in field with its label, in the order the Profile page shows them.
+    public var entries: [(label: String, value: String)] {
+        [("Name", name), ("Preferred name", preferredName), ("Email", email), ("Phone", phone), ("Address", address),
+         ("Occupation", occupation), ("Languages", languages), ("Other things to know", notes), ("Personal summary", summary)]
+            .map { ($0.0, $0.1.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.1.isEmpty }
+    }
+
+    public var isEmpty: Bool { entries.isEmpty }
+
+    /// The profile as a section of a prompt, or nil when nothing is filled in. Long free text is capped so a pasted
+    /// essay cannot crowd out the task.
+    public var promptSection: String? {
+        let lines = entries.map { entry -> String in
+            let value = String(entry.value.prefix(Self.promptLimit[entry.label] ?? 300))
+            return "- \(entry.label): " + value.replacingOccurrences(of: "\n", with: "\n  ")
+        }
+        guard !lines.isEmpty else { return nil }
+        return "The user's profile (they wrote this themselves; use it when it helps, e.g. their name, how to sign, their address for a form):\n"
+            + lines.joined(separator: "\n")
+    }
+
+    /// How much of a free-text field goes into a prompt. Other fields get 300 characters.
+    static let promptLimit = ["Other things to know": 1_500, "Personal summary": 6_000]
+    /// How long a personal summary can be and still reach the assistant whole.
+    public static var summaryLimit: Int { promptLimit["Personal summary"]! }
+
+    /// The question the user asks ChatGPT or Claude, whose answer they paste in as their personal summary.
+    public static let memoryQuestion = """
+        Please write a summary of everything you know and remember about me, from your memory and our past \
+        conversations: who I am, where I live, my work or studies, the people in my life, my interests and \
+        preferences, how I like to write, and what I am working on or planning. Use short plain bullet points, in \
+        the language I usually write to you in. Leave out passwords, card numbers and ID numbers.
+        """
+
+    /// Where to ask it, with the question already filled in where the site allows that.
+    public static func memoryQuestionURL(for assistant: String) -> URL? {
+        let q = memoryQuestion.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        switch assistant {
+        case "chatgpt": return URL(string: "https://chatgpt.com/?q=\(q)")
+        case "claude": return URL(string: "https://claude.ai/new?q=\(q)")
+        default: return nil
+        }
     }
 }
 
@@ -70,7 +146,6 @@ public struct EmbeddingProfile: Codable, Equatable, Sendable {
 }
 
 public struct OffloadConfig: Codable, Equatable, Sendable {
-    public var vaultPath: String?
     public var folders: [String] = []
     public var imessageChats: [String] = []
     public var whatsappChats: [String] = []
@@ -81,17 +156,13 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     public var siyuanPath: String?
     public var gmailEnabled = false
     public var googleCalendarEnabled = false
-    /// Reads every item: must be cheap and private, so it defaults to the built-in on-device model.
-    public var triage: ModelProfile = .apple
-    /// Writes the knowledge base. Merging many items into notes needs a much stronger model than
-    /// the built-in one (see docs/ARCHITECTURE.md); configure one for good results.
-    public var knowledge: ModelProfile = .apple
-    /// Answers questions, drafts replies and runs the agent.
+    /// Answers questions, drafts replies, prepares suggestions and runs the agent. Reading sources
+    /// uses no model at all.
     public var assistant: ModelProfile = .apple
     public var embedding: EmbeddingProfile = .default
     public var scheduleHour = 3
     /// Keep the index following the chosen folders while the app runs (see `LiveSync`). Files are
-    /// read and triaged as they change, but only in folders that have already been read once.
+    /// read and indexed as they change, but only in folders that have already been read once.
     public var liveSync = true
     /// The first-run guide: where the user is, and whether they have finished (or skipped) it.
     public var onboardingStep = 0
@@ -99,15 +170,17 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     /// Apps (MCP servers) the assistant can use. See `MCPServerConfig`.
     public var mcpServers: [MCPServerConfig] = []
     public var agent = AgentSettings()
+    /// What the user wrote about themselves on the Profile page.
+    public var profile = UserProfile()
 
     public init() {}
 
     /// Tolerant decoding: a config written by an older version simply lacks the newer keys, and the
-    /// compiler-generated decoder would reject it instead of using the defaults above.
+    /// compiler-generated decoder would reject it instead of using the defaults above. Keys this
+    /// version no longer has (`vaultPath`, `triage`, `knowledge`) are ignored.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = OffloadConfig()
-        vaultPath = try c.decodeIfPresent(String.self, forKey: .vaultPath)
         folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? d.folders
         imessageChats = try c.decodeIfPresent([String].self, forKey: .imessageChats) ?? d.imessageChats
         whatsappChats = try c.decodeIfPresent([String].self, forKey: .whatsappChats) ?? d.whatsappChats
@@ -117,8 +190,6 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
         siyuanPath = try c.decodeIfPresent(String.self, forKey: .siyuanPath)
         gmailEnabled = try c.decodeIfPresent(Bool.self, forKey: .gmailEnabled) ?? d.gmailEnabled
         googleCalendarEnabled = try c.decodeIfPresent(Bool.self, forKey: .googleCalendarEnabled) ?? d.googleCalendarEnabled
-        triage = try c.decodeIfPresent(ModelProfile.self, forKey: .triage) ?? d.triage
-        knowledge = try c.decodeIfPresent(ModelProfile.self, forKey: .knowledge) ?? d.knowledge
         assistant = try c.decodeIfPresent(ModelProfile.self, forKey: .assistant) ?? d.assistant
         embedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .embedding) ?? d.embedding
         scheduleHour = try c.decodeIfPresent(Int.self, forKey: .scheduleHour) ?? d.scheduleHour
@@ -127,38 +198,34 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? d.onboardingCompleted
         mcpServers = try c.decodeIfPresent([MCPServerConfig].self, forKey: .mcpServers) ?? d.mcpServers
         agent = try c.decodeIfPresent(AgentSettings.self, forKey: .agent) ?? d.agent
+        profile = try c.decodeIfPresent(UserProfile.self, forKey: .profile) ?? d.profile
     }
 }
 
 /// Where everything lives.
 ///
 /// The default directory is `~/Library/Application Support/Offload`. `OFFLOAD_HOME` (or an
-/// explicit `support`) relocates the whole installation — database, config and the default vault —
+/// explicit `support`) relocates the whole installation — database, config and logs —
 /// which is how development and tests run without touching real user data.
 public struct AppPaths: Sendable {
     public static let defaultDirectoryName = "Offload"
     public let support: URL
-    private let isCustomLocation: Bool
 
     public init(support: URL? = nil) {
-        if let support { self.support = support; isCustomLocation = true; return }
+        if let support { self.support = support; return }
         if let env = ProcessInfo.processInfo.environment["OFFLOAD_HOME"], !env.isEmpty {
             self.support = URL(fileURLWithPath: (env as NSString).expandingTildeInPath, isDirectory: true)
-            isCustomLocation = true
         } else {
             self.support = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/\(Self.defaultDirectoryName)", isDirectory: true)
-            isCustomLocation = false
         }
     }
 
     public var database: URL { support.appendingPathComponent("offload.sqlite") }
     public var config: URL { support.appendingPathComponent("config.json") }
     public var logs: URL { support.appendingPathComponent("logs", isDirectory: true) }
-    /// Inside the installation when it was relocated; `~/Offload Knowledge` only for the standard one.
-    public var defaultVault: URL {
-        isCustomLocation ? support.appendingPathComponent("vault", isDirectory: true) : VaultWorkspace.defaultRoot()
-    }
+    /// Examples of how the user writes, for reply drafts (see `WritingStyle`).
+    public var writingStyle: URL { support.appendingPathComponent("writing-style.md") }
 
     public func loadConfig() throws -> OffloadConfig {
         guard let data = try? Data(contentsOf: config) else { return OffloadConfig() }

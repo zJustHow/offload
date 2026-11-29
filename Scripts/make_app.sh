@@ -44,9 +44,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>Everything stays on your Mac unless you choose a hosted model.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Offload reads your calendar to understand your plans and prepare suggestions. Events are summarized on this Mac.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Offload reads folders you choose to build your knowledge base.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>Offload reads folders you choose to build your knowledge base.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Offload reads folders you choose to build your knowledge base.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Offload reads folders you choose so you can search them.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Offload reads folders you choose so you can search them.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Offload reads folders you choose so you can search them.</string>
 </dict></plist>
 PLIST
 

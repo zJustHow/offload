@@ -67,14 +67,32 @@ extension AppModel {
         m.onStartAnalysis = { [weak self] in self?.startCycle() }
         m.onStopAnalysis = { [weak self] in self?.stopCycle() }
         m.onStepChanged = { [weak self] step in self?.update { $0.onboardingStep = step.rawValue } }
-        m.onFinish = { [weak self] openKnowledge in self?.finishOnboarding(openKnowledge: openKnowledge) }
+        m.onFinish = { [weak self] in self?.finishOnboarding() }
+        m.summary = config.profile.summary
+        m.onAskForMemory = { [weak self] assistant in self?.askForMemory(from: assistant) }
+        m.onSaveSummary = { [weak self] text in self?.saveSummary(text) }
         return m
     }
 
-    private func finishOnboarding(openKnowledge: Bool) {
+    /// Opens ChatGPT or Claude with the question that gets them to write down what they remember about the user,
+    /// for the user to paste back as their personal summary. The question also goes on the clipboard, in case the
+    /// site does not fill it in.
+    func askForMemory(from assistant: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents(); pb.setString(UserProfile.memoryQuestion, forType: .string)
+        if let url = UserProfile.memoryQuestionURL(for: assistant) { openURL(url) }
+    }
+
+    /// Adds the personal summary written during the first-run guide to the profile.
+    func saveSummary(_ text: String) {
+        let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        update { $0.profile.summary = summary }
+    }
+
+    private func finishOnboarding() {
         update { $0.onboardingCompleted = true; $0.onboardingStep = OnboardingModel.Step.done.rawValue }
         windows.close("onboarding")
-        if openKnowledge { showKnowledge() } else { showHome() }
+        showHome()
     }
 
     // MARK: Data for the screens
@@ -123,12 +141,12 @@ extension AppModel {
         let builtin = AppleOnDeviceModel.availability
         let current = currentModelChoice()
         var options = [
-            ModelOption(id: "builtin", title: "Built in", subtitle: "Runs on this Mac and works offline. Good for reading and searching; the notes it writes are less polished.",
+            ModelOption(id: "builtin", title: "Built in", subtitle: "Runs on this Mac and works offline. Fine for quick questions; weaker at longer tasks.",
                         readiness: builtin.available ? .ready : .unavailable, statusText: builtin.available ? "Ready" : "Unavailable: \(builtin.reason). Turn on Apple Intelligence in System Settings."),
-            ModelOption(id: "claude", title: "My Claude subscription", subtitle: "Writes much better notes. A short summary of each item (not the original files) is sent to Anthropic.",
+            ModelOption(id: "claude", title: "My Claude subscription", subtitle: "Much better answers and tasks. The excerpts a request needs (not your files) and your profile are sent to Anthropic.",
                         badge: cl.loggedIn ? "Recommended" : nil, readiness: cl.loggedIn ? .ready : .needsSetup,
                         statusText: cl.loggedIn ? "Logged in via \(cl.method ?? "claude")" : cl.detail),
-            ModelOption(id: "chatgpt", title: "My ChatGPT subscription", subtitle: "Uses the Codex command-line tool. A short summary of each item is sent to OpenAI.",
+            ModelOption(id: "chatgpt", title: "My ChatGPT subscription", subtitle: "Uses the Codex command-line tool. The excerpts a request needs and your profile are sent to OpenAI.",
                         badge: (!cl.loggedIn && cx.loggedIn) ? "Recommended" : nil, readiness: cx.loggedIn ? .ready : .needsSetup,
                         statusText: cx.loggedIn ? "Logged in" : cx.detail),
             ModelOption(id: "local", title: "A model on this Mac (Ollama)", subtitle: "Private and strong, if you already run a large local model.",
@@ -142,7 +160,7 @@ extension AppModel {
 
     /// Which option the saved configuration corresponds to.
     func currentModelChoice() -> String {
-        switch config.knowledge.provider {
+        switch config.assistant.provider {
         case .claudeCLI: return "claude"
         case .codexCLI: return "chatgpt"
         case .openaiCompatible: return "local"
@@ -158,8 +176,8 @@ extension AppModel {
         case "local": profile = ModelProfile(provider: .openaiCompatible, baseURL: "http://localhost:11434/v1", model: ollamaModels.first ?? "")
         default: profile = .apple
         }
-        // Reading every item always stays on the built-in model; only writing notes and answering move.
-        update { $0.knowledge = profile; $0.assistant = profile }
+        // Reading uses no model; this is the model that answers and acts.
+        update { $0.assistant = profile }
     }
 
     static func detectOllama() async -> [String] {

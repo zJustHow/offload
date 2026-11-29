@@ -1,18 +1,34 @@
 import Foundation
 
-/// Schema creation and versioning. Version 1 is the first and only shape so far; later versions
-/// append `if version < N { ... }` blocks.
+/// Schema creation and versioning. Each version is a block that runs once, in order, on a
+/// database older than it.
 enum Schema {
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     static func apply(to db: Database) throws {
         let version = Int(try db.scalarInt("PRAGMA user_version;") ?? 0)
         if version >= currentVersion { return }
         try db.transaction {
-            try db.exec(v1)
+            if version < 1 { try db.exec(v1) }
+            if version < 2 { try db.exec(v2) }
             try db.exec("PRAGMA user_version = \(currentVersion);")
         }
     }
+
+    /// Version 2 removed the knowledge base and the model that read every item. Its tables go, and
+    /// so do the items that model had turned away (as junk or sensitive), so that the next read
+    /// indexes them like everything else; items set aside because they were empty stay set aside.
+    private static let v2 = """
+    DROP TRIGGER IF EXISTS notes_ai;
+    DROP TRIGGER IF EXISTS notes_ad;
+    DROP TABLE IF EXISTS note_evidence;
+    DROP TABLE IF EXISTS note_vec;
+    DROP TABLE IF EXISTS note_fts;
+    DROP TABLE IF EXISTS notes;
+    DROP INDEX IF EXISTS items_pending;
+    DELETE FROM items WHERE verdict IN ('junk', 'sensitive') AND (reason IS NULL OR reason != 'empty');
+    UPDATE items SET summary = NULL WHERE summary IS NOT NULL;
+    """
 
     private static let v1 = """
     CREATE TABLE IF NOT EXISTS meta(
@@ -39,7 +55,6 @@ enum Schema {
         merge_attempts INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS items_bucket ON items(bucket);
-    CREATE INDEX IF NOT EXISTS items_pending ON items(verdict, merged_at);
 
     -- Raw, privacy-filtered text pieces of survivor items.
     CREATE TABLE IF NOT EXISTS chunks(
@@ -74,39 +89,6 @@ enum Schema {
         vec      BLOB NOT NULL
     );
     CREATE INDEX IF NOT EXISTS chunk_vec_space ON chunk_vec(space);
-
-    -- The knowledge base mirror: every note in the vault folder, indexed the same way.
-    CREATE TABLE IF NOT EXISTS notes(
-        path   TEXT PRIMARY KEY,
-        title  TEXT NOT NULL,
-        body   TEXT NOT NULL,
-        seg    TEXT NOT NULL,
-        hash   TEXT NOT NULL,
-        mtime  REAL NOT NULL
-    );
-    CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
-        seg, content='notes', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'
-    );
-    CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
-        INSERT INTO note_fts(rowid, seg) VALUES (new.rowid, new.seg);
-    END;
-    CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
-        INSERT INTO note_fts(note_fts, rowid, seg) VALUES ('delete', old.rowid, old.seg);
-    END;
-    CREATE TABLE IF NOT EXISTS note_vec(
-        path  TEXT PRIMARY KEY REFERENCES notes(path) ON DELETE CASCADE,
-        space TEXT NOT NULL,
-        dim   INTEGER NOT NULL,
-        vec   BLOB NOT NULL
-    );
-
-    -- Which source items support which note (the "zoom in" link from summary to original).
-    CREATE TABLE IF NOT EXISTS note_evidence(
-        note_path TEXT NOT NULL,
-        item_id   TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-        PRIMARY KEY(note_path, item_id)
-    );
-    CREATE INDEX IF NOT EXISTS note_evidence_item ON note_evidence(item_id);
 
     -- Suggestions prepared overnight, and assistant conversation memory.
     CREATE TABLE IF NOT EXISTS cards(

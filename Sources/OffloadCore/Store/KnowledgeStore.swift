@@ -1,7 +1,7 @@
 import Foundation
 
-/// The single persistence facade: items, raw chunks (with lexical + vector indexes), vault notes
-/// and the provenance links between them. All index maintenance happens here so that callers
+/// The single persistence facade: items and their raw chunks (with lexical + vector indexes). All
+/// index maintenance happens here so that callers
 /// cannot leave the lexical tables out of sync with the content tables.
 public final class KnowledgeStore: @unchecked Sendable {
     public let db: Database
@@ -31,6 +31,8 @@ public final class KnowledgeStore: @unchecked Sendable {
             try db.run("INSERT INTO meta(key,value) VALUES('migrate.read-markers', '1')")
         }
         try ensureEpisodeTables()
+        try ensureIntentColumns()
+        try ensureRunTables()
     }
 
     public convenience init(path: String) throws { try self.init(db: Database(path: path)) }
@@ -59,24 +61,20 @@ public final class KnowledgeStore: @unchecked Sendable {
     public func upsertItem(_ it: ItemRecord) throws {
         try db.run(
             """
-            INSERT INTO items(id,bucket,kind,uri,title,item_date,fingerprint,summary,verdict,reason,trust,created_at,updated_at,merged_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO items(id,bucket,kind,uri,title,item_date,fingerprint,verdict,reason,trust,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
               bucket=excluded.bucket, kind=excluded.kind, uri=excluded.uri, title=excluded.title,
-              item_date=excluded.item_date, fingerprint=excluded.fingerprint, summary=excluded.summary,
+              item_date=excluded.item_date, fingerprint=excluded.fingerprint,
               verdict=excluded.verdict, reason=excluded.reason, trust=excluded.trust,
               updated_at=CASE WHEN excluded.fingerprint = items.fingerprint AND excluded.verdict = items.verdict
-                              THEN items.updated_at ELSE excluded.updated_at END,
-              merged_at=CASE WHEN excluded.fingerprint = items.fingerprint AND excluded.verdict = items.verdict
-                             THEN items.merged_at ELSE NULL END,
-              merge_attempts=CASE WHEN excluded.fingerprint = items.fingerprint AND excluded.verdict = items.verdict
-                                  THEN items.merge_attempts ELSE 0 END
+                              THEN items.updated_at ELSE excluded.updated_at END
             """,
             [
                 .text(it.id), .text(it.bucket), .text(it.kind.rawValue), .text(it.uri), .text(it.title),
-                .opt(it.itemDate.map(Clock.epoch)), .text(it.fingerprint), .opt(it.summary),
+                .opt(it.itemDate.map(Clock.epoch)), .text(it.fingerprint),
                 .text(it.verdict.rawValue), .opt(it.reason), .text(it.trust.rawValue),
-                .double(Clock.epoch(it.createdAt)), .double(Clock.epoch(it.updatedAt)), .opt(it.mergedAt.map(Clock.epoch)),
+                .double(Clock.epoch(it.createdAt)), .double(Clock.epoch(it.updatedAt)),
             ])
     }
 
@@ -104,40 +102,6 @@ public final class KnowledgeStore: @unchecked Sendable {
         return r.0 == fingerprint && r.1 != Verdict.failed.rawValue
     }
 
-    /// Survivor items whose summary has not been merged into the vault yet (or changed since).
-    public func unmergedSurvivors(limit: Int = 100_000) throws -> [ItemRecord] {
-        try db.query(
-            Self.itemSelect + " WHERE verdict = 'survivor' AND (merged_at IS NULL OR merged_at < updated_at) ORDER BY item_date DESC LIMIT ?",
-            [.int(limit)], Self.readItem)
-    }
-
-    public func markMerged(ids: [String], at date: Date = Date()) throws {
-        try db.transaction {
-            for id in ids {
-                try db.run("UPDATE items SET merged_at = ? WHERE id = ?", [.double(Clock.epoch(date)), .text(id)])
-            }
-        }
-    }
-
-    /// Records that these items were offered to the knowledge builder but not accounted for.
-    /// After `giveUpAfter` attempts an item is considered merged so that a model that keeps
-    /// ignoring it cannot make the pipeline retry forever. Returns (still pending, given up).
-    @discardableResult
-    public func recordMergeAttempt(ids: [String], giveUpAfter: Int = 3, at date: Date = Date()) throws -> (retry: Int, gaveUp: Int) {
-        try db.transaction {
-            var retry = 0, gaveUp = 0
-            for id in ids {
-                try db.run("UPDATE items SET merge_attempts = merge_attempts + 1 WHERE id = ?", [.text(id)])
-                let attempts = try db.scalarInt("SELECT merge_attempts FROM items WHERE id = ?", [.text(id)]) ?? 0
-                if attempts >= giveUpAfter {
-                    try db.run("UPDATE items SET merged_at = ? WHERE id = ?", [.double(Clock.epoch(date)), .text(id)])
-                    gaveUp += 1
-                } else { retry += 1 }
-            }
-            return (retry, gaveUp)
-        }
-    }
-
     /// Survivor items per source, for the dashboard.
     public func survivorCountsByBucket() throws -> [String: Int] {
         Dictionary(uniqueKeysWithValues: try db.query("SELECT bucket, COUNT(*) FROM items WHERE verdict = 'survivor' GROUP BY bucket", []) { ($0.text(0), Int($0.int(1))) })
@@ -148,20 +112,19 @@ public final class KnowledgeStore: @unchecked Sendable {
         for (k, n) in try db.query("SELECT verdict, COUNT(*) FROM items GROUP BY verdict", [], { ($0.text(0), Int($0.int(1))) }) { out[k] = n }
         out["chunks"] = Int(try db.scalarInt("SELECT COUNT(*) FROM chunks") ?? 0)
         out["vectors"] = Int(try db.scalarInt("SELECT COUNT(*) FROM chunk_vec") ?? 0)
-        out["notes"] = Int(try db.scalarInt("SELECT COUNT(*) FROM notes") ?? 0)
         return out
     }
 
     private static let itemSelect =
-        "SELECT id,bucket,kind,uri,title,item_date,fingerprint,summary,verdict,reason,trust,created_at,updated_at,merged_at FROM items"
+        "SELECT id,bucket,kind,uri,title,item_date,fingerprint,verdict,reason,trust,created_at,updated_at FROM items"
 
     private static let readItem: (Row) throws -> ItemRecord = { r in
         ItemRecord(
             id: r.text(0), bucket: r.text(1), kind: SourceKind(rawValue: r.text(2)) ?? .file, uri: r.text(3),
             title: r.text(4), itemDate: r.optDouble(5).map(Clock.date), fingerprint: r.text(6),
-            summary: r.optText(7), verdict: Verdict(rawValue: r.text(8)) ?? .failed, reason: r.optText(9),
-            trust: Trust(rawValue: r.text(10)) ?? .saved, createdAt: Clock.date(r.double(11)),
-            updatedAt: Clock.date(r.double(12)), mergedAt: r.optDouble(13).map(Clock.date))
+            verdict: Verdict(rawValue: r.text(7)) ?? .failed, reason: r.optText(8),
+            trust: Trust(rawValue: r.text(9)) ?? .saved, createdAt: Clock.date(r.double(10)),
+            updatedAt: Clock.date(r.double(11)))
     }
 
     /// Saves the item row and its chunks atomically. A crash can therefore never leave an item
@@ -236,87 +199,5 @@ public final class KnowledgeStore: @unchecked Sendable {
 
     public func chunkVectorSpaces() throws -> [String] {
         try db.query("SELECT DISTINCT space FROM chunk_vec", []) { $0.text(0) }
-    }
-
-    // MARK: - Notes
-
-    public func upsertNote(_ n: NoteRecord) throws {
-        try db.transaction {
-            let existing = try db.query("SELECT hash FROM notes WHERE path = ?", [.text(n.path)]) { $0.text(0) }.first
-            if existing == n.hash {
-                try db.run("UPDATE notes SET mtime = ? WHERE path = ?", [.double(Clock.epoch(n.mtime)), .text(n.path)])
-                return
-            }
-            try db.run("DELETE FROM notes WHERE path = ?", [.text(n.path)])
-            try db.run(
-                "INSERT INTO notes(path,title,body,seg,hash,mtime) VALUES(?,?,?,?,?,?)",
-                [.text(n.path), .text(n.title), .text(n.body), .text(tokenizer.indexText(n.title + "\n" + n.body)), .text(n.hash), .double(Clock.epoch(n.mtime))])
-        }
-        bumpGeneration()
-    }
-
-    public func deleteNote(path: String) throws {
-        try db.run("DELETE FROM notes WHERE path = ?", [.text(path)])
-        try db.run("DELETE FROM note_evidence WHERE note_path = ?", [.text(path)])
-        bumpGeneration()
-    }
-
-    public func note(path: String) throws -> NoteRecord? {
-        try db.query("SELECT path,title,body,hash,mtime FROM notes WHERE path = ?", [.text(path)], Self.readNote).first
-    }
-
-    public func allNotes() throws -> [NoteRecord] {
-        try db.query("SELECT path,title,body,hash,mtime FROM notes ORDER BY path", [], Self.readNote)
-    }
-
-    public func notePaths() throws -> [String] { try db.query("SELECT path FROM notes ORDER BY path", []) { $0.text(0) } }
-
-    private static let readNote: (Row) throws -> NoteRecord = {
-        NoteRecord(path: $0.text(0), title: $0.text(1), body: $0.text(2), hash: $0.text(3), mtime: Clock.date($0.double(4)))
-    }
-
-    public func saveNoteVector(path: String, vector: EmbeddedVector) throws {
-        try db.run(
-            "INSERT OR REPLACE INTO note_vec(path,space,dim,vec) VALUES(?,?,?,?)",
-            [.text(path), .text(vector.space), .int(vector.values.count), .blob(vector.values.asData)])
-        bumpGeneration()
-    }
-
-    public func notesNeedingVectors() throws -> [NoteRecord] {
-        try db.query(
-            """
-            SELECT n.path,n.title,n.body,n.hash,n.mtime FROM notes n
-            LEFT JOIN note_vec v ON v.path = n.path WHERE v.path IS NULL
-            """, [], Self.readNote)
-    }
-
-    public func allNoteVectors(space: String) throws -> [(path: String, values: [Float])] {
-        try db.query("SELECT path, vec FROM note_vec WHERE space = ?", [.text(space)]) { ($0.text(0), $0.blob(1).asFloats) }
-    }
-
-    public func noteVectorSpaces() throws -> [String] {
-        try db.query("SELECT DISTINCT space FROM note_vec", []) { $0.text(0) }
-    }
-
-    // MARK: - Provenance
-
-    public func addEvidence(notePath: String, itemIDs: [String]) throws {
-        try db.transaction {
-            for id in Set(itemIDs) {
-                try db.run(
-                    "INSERT OR IGNORE INTO note_evidence(note_path,item_id) SELECT ?, id FROM items WHERE id = ?",
-                    [.text(notePath), .text(id)])
-            }
-        }
-    }
-
-    public func evidenceItems(notePath: String) throws -> [ItemRecord] {
-        try db.query(
-            Self.itemSelect + " WHERE id IN (SELECT item_id FROM note_evidence WHERE note_path = ?) ORDER BY item_date DESC",
-            [.text(notePath)], Self.readItem)
-    }
-
-    public func notesCiting(itemID: String) throws -> [String] {
-        try db.query("SELECT note_path FROM note_evidence WHERE item_id = ?", [.text(itemID)]) { $0.text(0) }
     }
 }

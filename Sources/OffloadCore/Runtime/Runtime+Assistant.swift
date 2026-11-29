@@ -28,15 +28,12 @@ public struct AssistantOverrides: Sendable {
 }
 
 public extension Runtime {
-    /// The tools beyond the built-in ones that the user's settings give the assistant (note editing,
-    /// web access, MCP apps), the hooks they need, and a sentence about anything that could not be set up.
+    /// The tools beyond the built-in ones that the user's settings give the assistant (web access,
+    /// MCP apps), the hooks they need, and a sentence about anything that could not be set up.
     func assistantExtras(useMCP: Bool = true) async -> (tools: [Tool], hooks: [ToolHook], notice: String?) {
         let settings = config.agent
         var tools: [Tool] = []
         var hooks: [ToolHook] = []
-        if settings.noteEditing {
-            tools.append(NoteTools.proposeEdit(memory: memory, editor: VaultEditor(workspace: workspace, store: store, indexer: indexer)))
-        }
         if settings.webTools {
             tools += WebTools.make(policy: WebPolicy(allowedDomains: settings.webAllowedDomains, blockedDomains: settings.webBlockedDomains))
         }
@@ -60,7 +57,7 @@ public extension Runtime {
     }
 
     /// The assistant, configured the way the user set it up: their permission rules, the MCP servers
-    /// they added, note editing and (if they turned it on) web access. `notice` is a sentence about
+    /// they added and (if they turned it on) web access. `notice` is a sentence about
     /// anything that could not be set up (an app that did not start), or nil.
     func makeAgent(
         computer: ComputerController?, confirm: @escaping @Sendable (String) async -> Bool,
@@ -74,6 +71,7 @@ public extension Runtime {
         options.observer = ToolAudit.logger()
         options.approval = approval
         options.askChoice = askChoice
+        options.profile = config.profile
         let extras = await assistantExtras(useMCP: overrides.useMCP)
         options.extraTools = extras.tools
         options.hooks = extras.hooks

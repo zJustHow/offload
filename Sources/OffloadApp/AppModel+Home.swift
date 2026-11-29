@@ -6,7 +6,6 @@ extension AppModel {
     func wireHome() {
         home.onAnalyze = { [weak self] in self?.startCycle() }
         home.onStop = { [weak self] in self?.stopCycle() }
-        home.onOpenKnowledge = { [weak self] in self?.showKnowledge() }
         home.onOpenSuggestions = { [weak self] in self?.showSuggestions() }
         home.onOpenSettings = { [weak self] in self?.openSettings() }
         home.onOpenAssistant = { [weak self] in self?.openAssistant() }
@@ -29,7 +28,6 @@ extension AppModel {
             var d = HomeData()
             let survivors = (try? rt.store.counts()) ?? [:]
             d.itemsRead = survivors["survivor"] ?? 0
-            d.notes = ((try? rt.store.notePaths()) ?? []).filter { $0 != "README.md" }.count
             d.suggestions = cards.count
             d.analysis = running
             let byBucket = (try? rt.store.survivorCountsByBucket()) ?? [:]
@@ -43,9 +41,6 @@ extension AppModel {
                 let action = h.id == "google" ? ("Open Settings", URL(string: "offload://settings/sources")) : ("Open Settings", h.settingsURL)
                 d.attention.append(HomeAttention(id: h.id, title: "Allow \(h.title)", detail: h.detail, actionTitle: action.0, url: action.1))
                 if h.id == "google" { d.attention[d.attention.count - 1].title = "Sign in to Google" }
-            }
-            if cfg.knowledge.provider == .apple, d.itemsRead >= 10 {
-                d.attention.append(HomeAttention(id: "weak-model", title: "Notes are written by the built-in model", detail: "A stronger model makes noticeably better notes.", actionTitle: "Choose a model", url: URL(string: "offload://settings/models")))
             }
             for note in rt.fallbackNotes {
                 d.attention.append(HomeAttention(id: "fallback-\(note.prefix(12))", title: "A model isn't available", detail: note, actionTitle: "Open Settings", url: URL(string: "offload://settings/models")))

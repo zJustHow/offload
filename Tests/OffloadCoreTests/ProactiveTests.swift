@@ -9,21 +9,17 @@ final class ProactiveTests: XCTestCase {
 
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("offload-pro-\(UUID().uuidString)")
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
         store = try T.store()
-        let notes = ["README.md": "# About\nA founder.", "Work/Acme.md": "# Acme\nTerm sheet from Orion Capital sent; waiting on the liquidation preference review by legal.\n"]
-        let staging = try ws.makeStaging()
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
+        let notes = ["Work/Acme.md": "# Acme\nTerm sheet from Orion Capital sent; waiting on the liquidation preference review by legal.\n"]
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        func item(_ id: String, _ kind: SourceKind, _ title: String, _ summary: String, daysAgo: Double) throws {
-            try store.upsertItem(ItemRecord(id: id, bucket: "b", kind: kind, uri: id, title: title, itemDate: now.addingTimeInterval(-daysAgo * 86_400), fingerprint: id, summary: summary, verdict: .survivor, trust: .correspondence))
+        for (p, b) in notes { try await T.indexNote(p, b, into: indexer) }
+        func item(_ id: String, _ kind: SourceKind, _ title: String, _ text: String, daysAgo: Double) throws {
+            try store.commitItem(ItemRecord(id: id, bucket: "b", kind: kind, uri: id, title: title, itemDate: now.addingTimeInterval(-daysAgo * 86_400), fingerprint: id, verdict: .survivor, trust: .correspondence), chunkTexts: [text, "A later part of \(title) that the judge is not shown."])
         }
         try item("m1", .mail, "Orion follow-up", "Orion Capital asked the user to confirm the term sheet by Friday.", daysAgo: 1)
         try item("old", .mail, "Ancient mail", "Something from last year.", daysAgo: 400)
         try item("cal", .calendar, "Board call", "Board call scheduled next week.", daysAgo: -5)
-        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 
@@ -52,13 +48,16 @@ final class ProactiveTests: XCTestCase {
         XCTAssertEqual(c.status, "ready")
         XCTAssertTrue(c.preparedContent.contains("[confirm date]"), "missing details stay placeholders")
         XCTAssertEqual(c.confidence, .high)
-        XCTAssertEqual(c.sources, ["Work/Acme.md"], "sources are the evidence it was grounded in")
+        XCTAssertEqual(c.sources.count, 1)
+        XCTAssertTrue(["/notes/Work/Acme.md", "m1"].contains(c.sources[0]), "sources are the evidence it was grounded in: \(c.sources)")
         XCTAssertEqual(try store.cards().map(\.title), ["Confirm term sheet with Orion"])
 
         let judgeInput = prompts.value[0]
         XCTAssertTrue(judgeInput.contains("Orion follow-up") && judgeInput.contains("Board call"))
+        XCTAssertTrue(judgeInput.contains("confirm the term sheet by Friday"), "the judge reads the opening of each item, as it was written")
+        XCTAssertFalse(judgeInput.contains("that the judge is not shown"), "only the first chunk of each")
         XCTAssertFalse(judgeInput.contains("Ancient mail"), "only recent and upcoming items go to the judge")
-        XCTAssertTrue(prompts.value[1].contains("liquidation preference"), "preparation sees retrieved evidence, not just summaries")
+        XCTAssertTrue(prompts.value[1].contains("liquidation preference"), "preparation sees retrieved evidence")
     }
 
     func testUngroundedOrUnverifiedCardsAreNeverConfident() async throws {
@@ -89,10 +88,21 @@ final class ProactiveTests: XCTestCase {
         let empty = try T.store()
         let calls = Box<[String]>([])
         let m = MockModel { req in calls.append("call"); return "{}" }
-        let ws = VaultWorkspace(root: base.appendingPathComponent("empty-vault"))
-        let mem = MemoryService(store: empty, searcher: HybridSearcher(store: empty, embedder: nil), workspace: ws)
+        let mem = MemoryService(store: empty, searcher: HybridSearcher(store: empty, embedder: nil))
         let cards = try await ProactivePlanner(store: empty, memory: mem, model: m).run(now: now)
         XCTAssertTrue(cards.isEmpty)
         XCTAssertTrue(calls.value.isEmpty)
+    }
+
+    /// Who the user is comes from what they wrote on the Profile page; there is no knowledge base to take it from.
+    func testTheJudgeKnowsTheUserFromTheirProfile() async throws {
+        let prompts = Box<[String]>([])
+        let m = model(judge: ##"{"candidates":[]}"##, prepare: { _ in "" }, prompts: prompts)
+        _ = try await ProactivePlanner(store: store, memory: memory, model: m, profile: UserProfile(name: "Lin Zhou", occupation: "Founder of Acme")).run(now: now)
+        XCTAssertTrue(prompts.value[0].contains("Lin Zhou") && prompts.value[0].contains("Founder of Acme"), prompts.value[0])
+
+        let without = Box<[String]>([])
+        _ = try await ProactivePlanner(store: store, memory: memory, model: model(judge: ##"{"candidates":[]}"##, prepare: { _ in "" }, prompts: without)).run(now: now)
+        XCTAssertFalse(without.value[0].contains("profile ("), "no profile, no section")
     }
 }

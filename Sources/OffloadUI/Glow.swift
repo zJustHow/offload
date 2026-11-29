@@ -44,8 +44,9 @@ public struct AnimatedGlow<S: InsettableShape>: View {
     }
 }
 
-/// ChatGPT's "working on it" mark: a small solid white dot that breathes. It is the only animated
-/// ornament the interface has, besides the shimmering status text.
+/// ChatGPT's "working on it" mark: a small solid white dot that breathes, in the caret's light
+/// (`Lumen`): its glow swells and fades with the breath. It is the only animated ornament the
+/// interface has, besides the shimmering status text.
 public struct ThinkingDot: View {
     var size: CGFloat
     var phase: Double?
@@ -62,23 +63,26 @@ public struct ThinkingDot: View {
             .frame(width: size, height: size)
             .scaleEffect(0.82 + 0.18 * b)
             .opacity(0.7 + 0.3 * b)
+            .lumenGlow(radius: size * 0.55, intensity: 0.45 + 0.55 * b)
             .frame(width: size, height: size)
     }
 }
 
-/// Offload's mark: a white disc with a dark sparkle, for the welcome and done screens.
+/// Offload's mark: a white disc with a dark sparkle and a soft, steady halo of the caret's light
+/// (`Lumen`), for the sidebar and the welcome and done screens.
 public struct AppMark: View {
     var size: CGFloat
     public init(size: CGFloat = 56) { self.size = size }
     public var body: some View {
         Image(systemName: "sparkle").font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(Color.black)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.white.opacity(0.95)))
+            .background(Circle().fill(Color.white.opacity(0.95)).lumenGlow(radius: size * 0.2, intensity: 0.7))
             .accessibilityHidden(true)
     }
 }
 
-/// Text with a band of light sweeping across it — Apple's "working on it" treatment.
+/// Text with a band of light sweeping across it — Apple's "working on it" treatment. The letters the
+/// band lights up glow with the caret's light (`Lumen`), so the light seems to pass through the text.
 public struct ShimmerText: View {
     var text: String
     var font: Font
@@ -95,6 +99,7 @@ public struct ShimmerText: View {
                     .init(color: .clear, location: sweep - 0.22), .init(color: .white, location: sweep), .init(color: .clear, location: sweep + 0.22),
                 ], startPoint: .leading, endPoint: .trailing)
                 .mask(Text(text).font(font))
+                .lumenGlow(radius: 5, intensity: 0.9)
             }
     }
 }

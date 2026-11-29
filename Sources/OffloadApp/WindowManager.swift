@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import OffloadUI
 
 /// Creates and tracks the app's windows. A menu-bar app has no Dock icon; while any of its windows
 /// is open it becomes an ordinary app (so it shows in the Dock and Cmd-Tab and can take focus), and
@@ -7,6 +8,8 @@ import SwiftUI
 @MainActor
 final class WindowManager: NSObject, NSWindowDelegate {
     private var windows: [String: NSWindow] = [:]
+    /// Each window's glowing caret (the one the notch uses), for its text fields and editors.
+    private var carets: [String: GlowCaret] = [:]
     var onClose: ((String) -> Void)?
 
     func isOpen(_ id: String) -> Bool { windows[id]?.isVisible == true }
@@ -21,7 +24,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         w.title = title
         w.appearance = NSAppearance(named: .darkAqua)   // the app is dark, so native controls and menus must be too
         w.isReleasedWhenClosed = false
-        w.contentView = NSHostingView(rootView: content())
+        w.contentView = GlowCaretHostView(content: NSHostingView(rootView: content()))
         w.setContentSize(size)
         if let minSize { w.contentMinSize = minSize }
         if immersive {
@@ -34,6 +37,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         w.delegate = self
         w.center()
         windows[id] = w
+        carets[id] = GlowCaret(window: w)
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
         activate()
@@ -46,6 +50,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, let id = windows.first(where: { $0.value === closing })?.key else { return }
         windows[id] = nil
+        carets[id]?.invalidate(); carets[id] = nil
         onClose?(id)
         if windows.isEmpty { NSApp.setActivationPolicy(.accessory) }
     }

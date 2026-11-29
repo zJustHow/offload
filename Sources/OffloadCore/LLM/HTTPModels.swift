@@ -15,7 +15,7 @@ public struct OpenAICompatibleModel: LanguageModel {
     let modernParameters: Bool
 
     /// `isLocal` should be true only for servers on this machine; it marks the model as hosted
-    /// otherwise (which triggers the "triage sends every item to a provider" warning).
+    /// otherwise (so that what it is sent is redacted first).
     /// `nativeTools`: the server and model support the `tools` parameter. Many local models do not,
     /// so it is opt-in; without it the assistant uses its JSON text protocol, which works everywhere.
     public init(

@@ -563,12 +563,14 @@ final class NotchRenderTests: XCTestCase {
         colorfulness(img, rows: [y], xRange: xRange, step: 1)
     }
 
-    /// The same over several rows, sampling every `step`-th column.
-    func colorfulness<Rows: Sequence>(_ img: NSBitmapImageRep, rows: Rows, xRange: ClosedRange<Int>, step: Int) -> CGFloat where Rows.Element == Int {
+    /// The same over several rows, sampling every `step`-th column. With `allowingLumen`, pixels tinted
+    /// by the caret's light (`Lumen`'s gold and cool blue) do not count: only a stray color does.
+    func colorfulness<Rows: Sequence>(_ img: NSBitmapImageRep, rows: Rows, xRange: ClosedRange<Int>, step: Int, allowingLumen: Bool = false) -> CGFloat where Rows.Element == Int {
         var best: CGFloat = 0
         for y in rows {
             for x in stride(from: xRange.lowerBound, through: xRange.upperBound, by: step) {
                 guard let c = img.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if allowingLumen, Lumen.allows(r: c.redComponent, g: c.greenComponent, b: c.blueComponent) { continue }
                 let mx = max(c.redComponent, c.greenComponent, c.blueComponent), mn = min(c.redComponent, c.greenComponent, c.blueComponent)
                 best = max(best, (mx - mn) * mx)
             }
@@ -576,8 +578,9 @@ final class NotchRenderTests: XCTestCase {
         return best
     }
 
-    /// Every state, drawn for real: nothing on screen may carry a hue. The notch is black, white and
-    /// gray only (no colored glow around the edge, no accent colors on buttons or icons).
+    /// Every state, drawn for real: nothing on screen may carry a hue but the caret's light. The notch is
+    /// black, white and gray (no colored glow around the edge, no accent colors on buttons or icons);
+    /// the breathing dot and the lit letters of the status glow in `Lumen`'s pale gold and blue.
     func testEveryStateIsBlackWhiteAndGrayOnly() throws {
         let w = Int(NotchView.canvas.width), h = Int(NotchView.canvas.height)
         func model(_ setup: (NotchModel) -> Void) -> NotchModel { let m = NotchModel(); setup(m); return m }
@@ -595,8 +598,8 @@ final class NotchRenderTests: XCTestCase {
         for (name, m) in states {
             let img = try XCTUnwrap(render(m), name)
             // A coarse grid is enough: a colored glow or button covers hundreds of pixels.
-            let worst = colorfulness(img, rows: stride(from: 0, to: h, by: 3), xRange: 0...(w - 1), step: 3)
-            XCTAssertLessThan(worst, 0.02, "\(name): no colored pixels anywhere")
+            let worst = colorfulness(img, rows: stride(from: 0, to: h, by: 3), xRange: 0...(w - 1), step: 3, allowingLumen: true)
+            XCTAssertLessThan(worst, 0.02, "\(name): no colored pixels anywhere, besides the caret's light")
         }
     }
 
@@ -825,6 +828,40 @@ final class GlowCaretTests: XCTestCase {
         XCTAssertEqual((a.values?.first as? NSNumber)?.doubleValue, 1, "lit first")
         let litFor = GlowCaretView.blinkPeriod * (a.keyTimes?[1].doubleValue ?? 0)
         XCTAssertEqual(litFor, 0.53, accuracy: 0.05, "first dims about half a second in, as the system caret does")
+    }
+
+    func testTheBarNeverCoversALetter() {
+        // An empty field or the start of the text: the bar sits before the insertion point, as in
+        // Spotlight, so it does not cover the placeholder's first letter.
+        XCTAssertEqual(GlowCaretView.Side(text: "", location: 0), .before)
+        XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 0), .before)
+        XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 5), .after)
+        XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 2), .between)
+        // In a multi-line editor, each line's start and end count too.
+        XCTAssertEqual(GlowCaretView.Side(text: "one\ntwo", location: 4), .before, "start of the second line")
+        XCTAssertEqual(GlowCaretView.Side(text: "one\ntwo", location: 3), .after, "end of the first line")
+        let x: CGFloat = 100, w = GlowCaretView.width
+        XCTAssertEqual(GlowCaretView.barMinX(insertionX: x, side: .before) + w, x, "ends right at the first letter, no gap, as in Spotlight")
+        XCTAssertGreaterThanOrEqual(GlowCaretView.barMinX(insertionX: x, side: .after), x, "clear of the last letter")
+        XCTAssertEqual(GlowCaretView.barMinX(insertionX: x, side: .between) + w / 2, x, accuracy: 0.5)
+    }
+
+    func testAMultiLineEditorPutsTheEmptyCaretOnTheFirstLine() throws {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSView(frame: w.contentLayoutRect); w.contentView = host
+        let tv = NSTextView(frame: NSRect(x: 20, y: 20, width: 300, height: 200))
+        tv.font = .systemFont(ofSize: 14); tv.textContainerInset = NSSize(width: 4, height: 6)
+        host.addSubview(tv)
+        let r = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        let local = tv.convert(r, from: host)
+        XCTAssertEqual(local.minY, 6, accuracy: 0.5, "at the top, not in the middle of the editor")
+    }
+
+    func testTheHostViewKeepsItsContentFillingIt() {
+        let content = NSView()
+        let host = GlowCaretHostView(content: content)
+        host.setFrameSize(NSSize(width: 300, height: 200)); host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.frame, host.bounds)
     }
 
     func testTheCaretIsClickThrough() {

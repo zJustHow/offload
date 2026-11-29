@@ -191,9 +191,8 @@ final class ComputerControlLiveTests: XCTestCase {
         let seen = try OCR.recognize(imageData: try await MacComputerController().screenshot())
         guard seen.contains(code) else { throw StopTest("the target is not what the screenshot shows; Claude was not started") }
 
-        let ws = VaultWorkspace(root: dir.appendingPathComponent("vault"))
         let store = try T.store()
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         var options = AgentOptions()
         // One step short of acting freely, so every acting call asks first: and this process uses the question to
         // check, each time, that the target is still on top and holds the keyboard before it says yes.
@@ -243,9 +242,8 @@ final class ComputerControlLiveTests: XCTestCase {
         guard text.contains(code) else { throw StopTest("the target is not what the screenshot shows; Claude was not started") }
         XCTAssertFalse(text.contains("x=330"), "the positions really are hidden from a text reading of the screen")
 
-        let ws = VaultWorkspace(root: dir.appendingPathComponent("vault"))
         let store = try T.store()
-        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         var options = AgentOptions()
         options.policy = PermissionPolicy(mode: .write)      // acting calls ask; this process checks the target is on top before saying yes
         let refused = Box<[String]>([])

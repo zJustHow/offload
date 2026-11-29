@@ -8,7 +8,7 @@ struct SettingsView: View {
     static let size = CGSize(width: 800, height: 600)
 
     private static let tabs: [(tab: SettingsTab, title: String, symbol: String)] = [
-        (.general, "General", "gearshape"), (.sources, "Sources", "tray.full"), (.models, "Models", "cpu"),
+        (.general, "General", "gearshape"), (.profile, "Profile", "person.crop.circle"), (.sources, "Sources", "tray.full"), (.models, "Models", "cpu"),
         (.privacy, "Privacy", "hand.raised"), (.schedule, "Nightly", "moon.stars"), (.advanced, "Advanced", "wrench.and.screwdriver"),
     ]
 
@@ -48,6 +48,7 @@ struct SettingsView: View {
     @ViewBuilder private var content: some View {
         switch model.settingsTab {
         case .general: GeneralTab(model: model)
+        case .profile: ProfileTab(model: model)
         case .sources: SourcesTab(model: model)
         case .models: ModelsTab(model: model)
         case .privacy: PrivacyTab(model: model)
@@ -73,7 +74,7 @@ private struct GeneralTab: View {
         Form {
             Section {
                 Toggle("Open Offload when I log in", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
-                Toggle("Draft replies with a double-tap of the right ⌘ key", isOn: $model.doubleTapEnabled)
+                Toggle("Help with what is on screen with a double-tap of the right ⌘ key", isOn: $model.doubleTapEnabled)
                 note("Reads the message on your screen and pastes an unsent draft in your voice. Needs Screen Recording and Accessibility.")
             }
             Section("Ask from anywhere") {
@@ -89,6 +90,78 @@ private struct GeneralTab: View {
         }
         .formStyle(.grouped)
     }
+}
+
+// MARK: Profile
+
+/// What the user tells the assistant about themselves. Edited as a draft and saved together: saving the
+/// configuration rebuilds the runtime, which should not happen on every keystroke. Leaving the page saves too.
+private struct ProfileTab: View {
+    @ObservedObject var model: AppModel
+    @State private var draft = UserProfile()
+    @State private var loaded = false
+
+    var body: some View {
+        Form {
+            Section("Personal summary") {
+                if draft.summary.isEmpty {
+                    note("ChatGPT and Claude may already remember a lot about you. Ask one of them to write it down, then paste the answer here: the assistant starts out knowing you instead of from nothing.")
+                }
+                HStack {
+                    Button("Ask ChatGPT") { model.askForMemory(from: "chatgpt") }
+                    Button("Ask Claude") { model.askForMemory(from: "claude") }
+                    Spacer()
+                    Button("Copy the question") {
+                        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(UserProfile.memoryQuestion, forType: .string)
+                    }.buttonStyle(PlainLinkButtonStyle())
+                }
+                TextField("Summary", text: $draft.summary, prompt: Text("Paste what ChatGPT or Claude wrote about you"), axis: .vertical)
+                    .labelsHidden().lineLimit(5...12)
+                if draft.summary.count > UserProfile.summaryLimit {
+                    Text("Only the first \(UserProfile.summaryLimit) characters reach the assistant; this is \(draft.summary.count). Shorten it to what matters most.")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                } else if draft.summary.isEmpty {
+                    note("The question opens in your browser, and is also copied, in case the page does not fill it in. Read the answer before you paste it: what you keep here is given to the assistant with every request.")
+                }
+            }
+            Section {
+                TextField("Name", text: $draft.name, prompt: Text("Your full name"))
+                TextField("Preferred name", text: $draft.preferredName, prompt: Text("What you like to be called"))
+                TextField("Email", text: $draft.email, prompt: Text("name@example.com"))
+                TextField("Phone", text: $draft.phone)
+                TextField("Address", text: $draft.address, prompt: Text("Street, city, postcode, country"), axis: .vertical).lineLimit(2...4)
+            }
+            Section {
+                TextField("Occupation", text: $draft.occupation, prompt: Text("e.g. PhD student at …"))
+                TextField("Languages", text: $draft.languages, prompt: Text("e.g. Chinese, English"))
+                TextField("Anything else", text: $draft.notes, prompt: Text("Things the assistant should always know about you"), axis: .vertical).lineLimit(3...6)
+            }
+            Section {
+                HStack {
+                    Button("Save") { save() }.disabled(draft == model.config.profile)
+                    if draft != model.config.profile { Button("Discard changes") { draft = model.config.profile }.buttonStyle(PlainLinkButtonStyle()) }
+                    Spacer()
+                }
+                note(model.assistantIsLocal
+                     ? "The assistant is given this with every request, so it can address you by name, sign your replies and fill in forms. It stays on this Mac."
+                     : "The assistant is given this with every request, so it can address you by name, sign your replies and fill in forms. Your assistant's model is not on this Mac, so what you fill in here is sent to that provider each time you ask it something. Leave out anything you would not want sent.")
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { if !loaded { draft = model.config.profile; loaded = true } }
+        .onDisappear { save() }
+    }
+
+    private func save() {
+        let trimmed = UserProfile(
+            name: clean(draft.name), preferredName: clean(draft.preferredName), email: clean(draft.email), phone: clean(draft.phone),
+            address: clean(draft.address), occupation: clean(draft.occupation), languages: clean(draft.languages), notes: clean(draft.notes),
+            summary: clean(draft.summary))
+        draft = trimmed
+        model.update { $0.profile = trimmed }
+    }
+
+    private func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 // MARK: Sources
@@ -197,6 +270,10 @@ private struct NotificationAppRows: View {
             note("The notch asks whether you want a hand: \"Help me\" opens the assistant with the notification as the task, for you to change before you send it; \"Not now\" closes it. What you choose teaches Offload which senders are worth asking about.")
             Toggle("Decide for me when it is sure (experimental)", isOn: Binding(get: { model.notificationLearned }, set: { model.setNotificationLearned($0) }))
             note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure and leaves the rest to the model; a few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
+            Toggle("Use what I asked for before", isOn: Binding(get: { model.notificationHistory }, set: { model.setNotificationHistory($0) }))
+            note(model.assistantIsLocal
+                 ? "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words. It then words the task the way you would. It all stays on this Mac."
+                 : "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words (with card numbers and the like removed). Your assistant's model is not on this Mac, so this is off unless you switch it on: those words would be sent to the provider with each notification.")
             if !model.assistantIsLocal && !model.notificationLiveApps.isEmpty {
                 Text("Your assistant uses a model that is not on this Mac, so the text of notifications from the apps you switched on (with card numbers, passwords and the like removed) is sent to that provider to be read. Switch the assistant to the built-in model in Models to keep it here.")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -241,20 +318,13 @@ private struct ModelsTab: View {
     var body: some View {
         Form {
             Section {
-                ModelPicker(title: "Writes your notes (use a strong model)", profile: config(model, \.knowledge))
                 ModelPicker(title: "Answers, drafts and acts", profile: config(model, \.assistant), offersLookups: true)
-                ModelPicker(title: "Reads every item (keep this local)", profile: config(model, \.triage))
-                if model.config.knowledge.provider == .apple {
-                    Label("The built-in model is weak at merging many items into notes. A stronger model makes noticeably better notes.", systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-                }
-                if model.config.triage.provider != .apple {
-                    Label("Reading covers every item, so a hosted model here receives the text of all your files, mail and messages.", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
-                }
+                note("Reading your sources uses no model: files, mail and messages are indexed on this Mac as they are.")
                 ForEach(model.runtime?.fallbackNotes ?? [], id: \.self) { Label($0, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary) }
             }
             Section("API key") {
                 SecureField("Key for an API model (saved in your Keychain)", text: $apiKey)
-                Button("Save key for the API models above") { saveKey() }.disabled(apiKey.isEmpty)
+                Button("Save key for the API model above") { saveKey() }.disabled(apiKey.isEmpty)
                 note("Only needed for “Anthropic API key” and “OpenAI-compatible” models. Subscriptions use the tool's own login.")
             }
         }
@@ -262,12 +332,10 @@ private struct ModelsTab: View {
     }
 
     private func saveKey() {
-        for role in ["triage", "knowledge", "assistant"] {
-            let kp: WritableKeyPath<OffloadConfig, ModelProfile> = role == "triage" ? \.triage : role == "knowledge" ? \.knowledge : \.assistant
-            guard model.config[keyPath: kp].provider == .anthropic || model.config[keyPath: kp].provider == .openaiCompatible else { continue }
-            let account = "\(role)-app"
+        if model.config.assistant.provider == .anthropic || model.config.assistant.provider == .openaiCompatible {
+            let account = "assistant-app"
             try? Keychain.set(apiKey, account: account)
-            model.update { $0[keyPath: kp].keyAccount = account }
+            model.update { $0.assistant.keyAccount = account }
         }
         apiKey = ""
     }
@@ -301,11 +369,11 @@ private struct ModelPicker: View {
                 Text(status.isEmpty ? "Checking…" : status).font(.caption).foregroundStyle(status.hasPrefix("Logged in") ? Color.primary : Color.secondary)
                 TextField("Model (optional, e.g. sonnet)", text: Binding(get: { profile.model ?? "" }, set: { profile.model = $0.isEmpty ? nil : $0 }))
                 if offersLookups, profile.provider == .claudeCLI {
-                    Toggle("Let Claude look things up in your notes itself", isOn: Binding(get: { profile.memoryTools == true }, set: { profile.memoryTools = $0 ? true : nil }))
-                    Text("When you ask a question, Claude may search and read your notes through Offload's read-only helper, instead of only seeing the excerpts Offload picked. It has no other tools, and what it reads is cleaned of card numbers and passwords first.")
+                    Toggle("Let Claude look things up itself", isOn: Binding(get: { profile.memoryTools == true }, set: { profile.memoryTools = $0 ? true : nil }))
+                    Text("When you ask a question, Claude may search what Offload indexed and read your profile through Offload's read-only helper, instead of only seeing the excerpts Offload picked. It has no other tools, and what it reads is cleaned of card numbers and passwords first.")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("Let Claude carry out “Do” tasks itself", isOn: Binding(get: { profile.agentTools == true }, set: { profile.agentTools = $0 ? true : nil }))
-                    Text("Claude plans and calls the same tools Offload's own assistant has (notes, the web if you turned it on, connected apps, operating your Mac). Every call still runs inside Offload, which asks you before anything risky, shows progress in the notch, and cleans what Claude reads.")
+                    Text("Claude plans and calls the same tools Offload's own assistant has (search, the web if you turned it on, connected apps, operating your Mac). Every call still runs inside Offload, which asks you before anything risky, shows progress in the notch, and cleans what Claude reads.")
                         .font(.caption).foregroundStyle(.secondary)
                     if profile.agentTools == true {
                         Toggle("Let Claude see screenshots", isOn: Binding(get: { profile.vision == true }, set: { profile.vision = $0 ? true : nil }))
@@ -339,16 +407,16 @@ private struct PrivacyTab: View {
     var body: some View {
         Form {
             Section("Cloud models") {
-                note("A cloud model (a subscription or an API) can read your notes and excerpts from your files and messages, with card numbers, ID numbers, passports and passwords already removed. Those excerpts are sent to the provider when they are used to answer, draft or act. Models on this Mac send nothing anywhere.")
+                note("A cloud model (a subscription or an API) can read excerpts from your files and messages, with card numbers, ID numbers, passports and passwords already removed. Those excerpts are sent to the provider when they are used to answer, draft or act. Models on this Mac send nothing anywhere.")
+                note("What you wrote on the Profile page is sent with every request to the assistant's model, as you wrote it.")
             }
             Section("Where your data lives") {
                 row("Search index and settings", model.paths.support)
-                row("Knowledge base (plain Markdown)", model.runtime?.workspace.root)
                 note("The index is excluded from Time Machine and Spotlight. API keys and the Google sign-in are in your Keychain.")
                 note("What you ask the assistant, and a draft you edit before sending it, are also kept there, with card numbers, passwords and the like removed, so Offload can learn how you work. If you hand a notification to the assistant, what you send it is kept like any other request.")
             }
             Section("What is never kept") {
-                note("Medical, financial and other very private items are skipped entirely. Card numbers, ID numbers, passports and passwords are removed from text before it is stored.")
+                note("Card numbers, ID numbers, passports and passwords are removed from text before it is stored. No model reads your items to judge or summarize them, so everything else in the sources you chose is indexed as it is: leave out folders and chats you do not want searchable.")
                 note("Notifications: a few fixed rules read the text on this Mac. For the apps you switch on, a model then reads it to see whether to offer help (Models says where that model runs). The text is dropped afterwards; only who it came from, as a code only this Mac can read, and what you then did about it are kept. A small model on this Mac learns from those answers (codes for words, senders and apps); it never sees what was said.")
             }
         }
@@ -384,10 +452,10 @@ private struct ScheduleTab: View {
             }
             Section("While the app is open") {
                 Toggle("Keep search up to date as files change", isOn: config(model, \.liveSync))
-                note("New, edited, moved and deleted files are reflected in search within seconds, and changes made while the app was closed are caught up when it starts. Only folders you have already read in full are followed; a read you stopped halfway is not resumed on its own. Files are read and summarized with your triage model as they change, so a hosted triage model receives them as they change rather than once a night. Your notes are still updated by the nightly run.")
+                note("New, edited, moved and deleted files are reflected in search within seconds, and changes made while the app was closed are caught up when it starts. Only folders you have already read in full are followed; a read you stopped halfway is not resumed on its own. No model is involved.")
             }
             Section("Good to know") {
-                note("It reads what's new, updates your notes and prepares suggestions, while your Mac is awake and plugged in. A sleeping Mac is not woken: to also wake it each night, run this once in Terminal (it asks for your password):")
+                note("It reads what's new and prepares suggestions, while your Mac is awake and plugged in. A sleeping Mac is not woken: to also wake it each night, run this once in Terminal (it asks for your password):")
                 Text(LaunchAgent.wakeCommand(hour: model.config.scheduleHour)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }
@@ -431,16 +499,16 @@ private struct AdvancedTab: View {
             }
             Section("Reset") {
                 Button("Rebuild the search index…") { confirming = [.index] }
-                note("Deletes what was read and indexed; the next run reads everything again. Your notes and original files are untouched.")
+                note("Deletes what was read and indexed; the next run reads everything again. Your original files are untouched.")
                 Button("Remove all Offload data…", role: .destructive) { confirming = .everything }
-                note("Removes the index, settings, keys and the nightly schedule, and moves the knowledge base to the Trash. Your original files are never touched.")
+                note("Removes the index, settings, keys and the nightly schedule. Your original files are never touched.")
             }
             Section("Troubleshooting") {
                 Button("Show log files") {
                     try? FileManager.default.createDirectory(at: model.paths.logs, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(model.paths.logs)
                 }
-                note("Logs hold events and error messages, never the contents of your notes or messages.")
+                note("Logs hold events and error messages, never the contents of your files or messages.")
             }
         }
         .formStyle(.grouped)
@@ -451,17 +519,17 @@ private struct AdvancedTab: View {
         .confirmationDialog(confirming == .everything ? "Remove all Offload data?" : "Rebuild the search index?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
             Button(confirming == .everything ? "Remove everything" : "Rebuild", role: .destructive) { perform() }
         } message: {
-            Text(confirming == .everything ? "Your knowledge base goes to the Trash. This can't be undone from inside Offload." : "The next run will read everything again.")
+            Text(confirming == .everything ? "Your settings and profile go too. This can't be undone from inside Offload." : "The next run will read everything again.")
         }
     }
 
     private func load() async { health = await SystemHealth.check(config: model.config) }
 
     private func perform() {
-        guard let options = confirming, let rt = model.runtime else { return }
+        guard let options = confirming else { return }
         confirming = nil
         do {
-            try Reset.perform(options, paths: model.paths, vault: rt.workspace.root)
+            try Reset.perform(options, paths: model.paths)
             model.reload()
             if options == .everything { model.showOnboarding(restart: true) }
             model.refreshHome()

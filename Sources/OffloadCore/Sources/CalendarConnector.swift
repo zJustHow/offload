@@ -44,8 +44,7 @@ public struct EventKitSource: CalendarEventSource {
 
 /// One item per event in a window around today. Calendars change in ways a "newest item" pointer
 /// cannot track (reschedules, deletions), so the whole window is re-listed every time and the
-/// pipeline reconciles it by fingerprint; events that drop out of the window leave the raw index
-/// (their durable facts live on in the knowledge base).
+/// pipeline reconciles it by fingerprint; events that drop out of the window leave the index.
 public struct CalendarConnector: Connector {
     public let source: CalendarEventSource
     public let kind: SourceKind = .calendar

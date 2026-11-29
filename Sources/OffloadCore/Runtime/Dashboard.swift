@@ -32,37 +32,13 @@ public enum Dashboard {
         var s: String
         if r.cancelled { s = "Stopped early after reading \(plural(r.kept, "item"))." }
         else if r.kept == 0 { s = "Checked for new items; nothing new." }
-        else { s = "Read \(plural(r.kept, "new item"))" + (r.notesChanged > 0 ? " and updated \(plural(r.notesChanged, "note"))." : ".") }
+        else { s = "Read \(plural(r.kept, "new item"))." }
         if let w = r.warnings.first { s += " " + String(w.prefix(90)) }
         return s
     }
 
-    /// What an agent step looks like to a person.
-    public static func stepDescription(_ a: AgentAction) -> String {
-        func arg(_ k: String) -> String { a.args.string(k) ?? "" }
-        switch a.tool {
-        case "search_memory": return "Searching your memory for “\(arg("query"))”"
-        case "read_note": return "Reading \(arg("path"))"
-        case "read_item", "open_source": return "Looking at the original"
-        case "screenshot", "screen_text", "ui_tree": return "Looking at the screen"
-        case "click", "press": return "Clicking"
-        case "set_value": return "Typing"
-        case "type": return "Typing"
-        case "key": return "Pressing \(arg("combo"))"
-        case "scroll": return "Scrolling"
-        case "open_app": return "Opening \(arg("name"))"
-        case "open_url": return "Opening a web page"
-        case "ask_user": return "Asking you a question"
-        case "web_fetch": return "Reading a web page"
-        case "web_search": return "Searching the web for “\(arg("query"))”"
-        case "propose_note_edit": return "Proposing a change to \(arg("path"))"
-        case "todo_write": return "Updating its checklist"
-        case "exit_plan_mode": return "Showing you its plan"
-        case "tool_search": return "Looking for a tool"
-        case "list_mcp_resources", "read_mcp_resource": return "Reading from a connected app"
-        default: return a.thought.isEmpty ? a.tool : String(a.thought.prefix(60))
-        }
-    }
+    /// What an agent step looks like to a person (see `AgentActivity`).
+    public static func stepDescription(_ a: AgentAction) -> String { AgentActivity.title(a) }
 }
 
 public enum ErrorText {

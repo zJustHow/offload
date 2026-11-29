@@ -9,15 +9,11 @@ final class AgentDelegationTests: XCTestCase {
 
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.appendingPathComponent("offload-deleg-\(UUID().uuidString)")
-        let ws = VaultWorkspace(root: base.appendingPathComponent("vault"))
         let store = try T.store()
-        let staging = try ws.makeStaging()
         let notes = ["README.md": "# About\nA founder.", "Home/Apartment.md": "# Apartment\nLandlord is Mr. Alvarez; rent $3,400.\n"]
-        try ws.write(notes, paths: Array(notes.keys), into: staging)
-        try ws.swap(staging: staging)
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
-        for (p, b) in notes { try await indexer.indexNote(path: p, body: b) }
-        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()), workspace: ws)
+        for (p, b) in notes { try await T.indexNote(p, b, into: indexer) }
+        memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 
@@ -30,15 +26,15 @@ final class AgentDelegationTests: XCTestCase {
 
     func testTheWholeRegistryIsOfferedExceptTheLoopsOwnControls() async throws {
         let (mcpTool, _) = probeTool("mcp__notes__add", tier: .act, approval: .always, origin: .mcp(server: "notes"), untrusted: true)
-        var options = AgentOptions(); options.extraTools = [mcpTool, NoteTools.proposeEdit(memory: memory, editor: VaultEditor(workspace: memory.workspace, store: memory.store, indexer: Indexer(store: memory.store, embedder: HashingEmbedder())))]
+        var options = AgentOptions(); options.extraTools = [mcpTool]
         let model = DelegatingMockModel { _, _ in "All done." }
         let result = await agent(model, options: options).run(task: "tidy up")
         XCTAssertEqual(result.status, .done)
         XCTAssertEqual(result.summary, "All done.")
         let task = try XCTUnwrap(model.tasks.first)
         let offered = Set(task.tools)
-        for expected in ["search_memory", "read_note", "read_item", "click", "type", "key", "scroll", "open_app", "open_url", "open_source", "screenshot", "screen_text", "ui_tree", "press", "set_value",
-                         "propose_note_edit", "mcp__notes__add", "ask_user", "todo_write"] {
+        for expected in ["search_memory", "read_item", "click", "type", "key", "scroll", "open_app", "open_url", "open_source", "screenshot", "screen_text", "ui_tree", "press", "set_value",
+                         "mcp__notes__add", "ask_user", "todo_write"] {
             XCTAssertTrue(offered.contains(expected), "\(expected) is offered; got \(offered.sorted())")
         }
         XCTAssertFalse(offered.contains("finish"), "Claude ends its own loop")
@@ -171,7 +167,7 @@ final class AgentDelegationTests: XCTestCase {
         XCTAssertTrue(computer.log.isEmpty)
 
         let errorModel = DelegatingMockModel { _, client in
-            for _ in 0..<6 { _ = try client.call("read_note", arguments: ["path": "Nope/Missing.md"]) }
+            for _ in 0..<6 { _ = try client.call("read_item", arguments: ["id": "no-such-item"]) }
             return "gave up"
         }
         let failed = await agent(errorModel, computer: nil).run(task: "t")

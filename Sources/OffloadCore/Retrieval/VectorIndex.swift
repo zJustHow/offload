@@ -5,12 +5,9 @@ import Foundation
 /// embedding space. At personal-data scale (tens to a few hundred thousand chunks) this is a few
 /// milliseconds with Accelerate and avoids the recall loss, build time and tuning of an ANN index.
 public final class VectorIndex: @unchecked Sendable {
-    public enum Target: Sendable { case chunks, notes }
-
     private struct Matrix {
         let dim: Int
         var chunkKeys: [Int64] = []
-        var noteKeys: [String] = []
         var data: [Float] = []
         var rows: Int { dim == 0 ? 0 : data.count / dim }
     }
@@ -19,7 +16,6 @@ public final class VectorIndex: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = -1
     private var chunkMatrices: [String: Matrix] = [:]
-    private var noteMatrices: [String: Matrix] = [:]
 
     public init(store: KnowledgeStore) { self.store = store }
 
@@ -30,13 +26,6 @@ public final class VectorIndex: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard let m = chunkMatrices[query.space], m.dim == query.values.count else { return [] }
         return topK(m, query.values, k).map { (m.chunkKeys[$0.row], $0.score) }
-    }
-
-    public func searchNotes(_ query: EmbeddedVector, k: Int) throws -> [(path: String, score: Float)] {
-        try refreshIfNeeded()
-        lock.lock(); defer { lock.unlock() }
-        guard let m = noteMatrices[query.space], m.dim == query.values.count else { return [] }
-        return topK(m, query.values, k).map { (m.noteKeys[$0.row], $0.score) }
     }
 
     private func refreshIfNeeded() throws {
@@ -55,16 +44,8 @@ public final class VectorIndex: @unchecked Sendable {
             for r in rows where r.values.count == dim { m.chunkKeys.append(r.id); m.data.append(contentsOf: r.values) }
             newChunks[space] = m
         }
-        var newNotes: [String: Matrix] = [:]
-        for space in try store.noteVectorSpaces() {
-            let rows = try store.allNoteVectors(space: space)
-            guard let dim = rows.first?.values.count, dim > 0 else { continue }
-            var m = Matrix(dim: dim)
-            for r in rows where r.values.count == dim { m.noteKeys.append(r.path); m.data.append(contentsOf: r.values) }
-            newNotes[space] = m
-        }
         lock.lock()
-        chunkMatrices = newChunks; noteMatrices = newNotes; generation = current
+        chunkMatrices = newChunks; generation = current
         lock.unlock()
     }
 

@@ -30,12 +30,11 @@ final class LiveSyncTests: XCTestCase {
 
     func remove(_ name: String) throws { try FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
 
-    func model() -> MockModel {
-        MockModel { _ in #"{"summary":"The user keeps notes about their rental and travel plans.","title":"Notes","junk":false,"sensitive":false}"# }
-    }
+    /// The assistant's model: reading never calls it, so any request it receives is a failure.
+    func model() -> MockModel { MockModel { _ in "" } }
 
-    func pipeline(_ model: LanguageModel, store: KnowledgeStore) -> IngestPipeline {
-        IngestPipeline(store: store, triager: Triager(model: model), indexer: Indexer(store: store, embedder: HashingEmbedder()))
+    func pipeline(store: KnowledgeStore) -> IngestPipeline {
+        IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
     }
 
     /// Polls until `condition` holds (real file-system events arrive on their own schedule).
@@ -52,12 +51,12 @@ final class LiveSyncTests: XCTestCase {
         var cfg = OffloadConfig()
         cfg.folders = [dir.path]
         cfg.embedding = EmbeddingProfile(kind: .hashing)
-        return try Runtime(paths: AppPaths(support: home), config: cfg, models: (m, m, m))
+        return try Runtime(paths: AppPaths(support: home), config: cfg, assistant: m)
     }
 
     /// What the first cycle (or onboarding) does for a folder.
-    func firstRead(_ rt: Runtime, _ m: LanguageModel) async throws -> IngestReport {
-        try await IngestPipeline(store: rt.store, triager: Triager(model: m), indexer: rt.indexer).run(connectors: rt.connectors())
+    func firstRead(_ rt: Runtime) async throws -> IngestReport {
+        try await IngestPipeline(store: rt.store, indexer: rt.indexer).run(connectors: rt.connectors())
     }
 
     // MARK: - Scoped reads
@@ -118,11 +117,10 @@ final class LiveSyncTests: XCTestCase {
         try write("b.md", "Bravo note with enough text to pass the empty check easily.")
         try write("e.md", "Echo note with enough text to pass the empty check easily.")
         let store = try T.store()
-        let m = model()
-        let p = pipeline(m, store: store)
+        let p = pipeline(store: store)
         let connector = FilesConnector(root: dir)
         _ = try await p.run(connectors: [connector])
-        XCTAssertEqual(m.requests.count, 3)
+        XCTAssertEqual(try store.items(bucket: connector.bucket).count, 3)
         let generation = store.vectorGeneration
 
         try write("a.md", "Alpha note, now edited and quite a bit longer than before so the size differs.")
@@ -133,11 +131,10 @@ final class LiveSyncTests: XCTestCase {
         let report = try await p.sync(paths: [path("a.md"), path("b.md"), path("c.md")], connector: connector)
         XCTAssertEqual(report.deleted, 1, "b is gone")
         XCTAssertEqual(report.survivors, 2, "a was edited and c is new")
-        XCTAssertEqual(m.requests.count, 5, "e was not named, so it was not read")
         XCTAssertGreaterThan(store.vectorGeneration, generation, "the vector index must notice")
 
         let items = try store.items(bucket: connector.bucket)
-        XCTAssertEqual(Set(items.map(\.title)), ["Notes"], "all three are survivors")
+        XCTAssertEqual(Set(items.map(\.verdict)), [.survivor], "all three are indexed")
         XCTAssertEqual(items.count, 3, "a, c and the stale e")
         let texts = try items.flatMap { try store.chunks(itemID: $0.id).map(\.text) }.joined(separator: "\n")
         XCTAssertTrue(texts.contains("now edited"))
@@ -153,7 +150,6 @@ final class LiveSyncTests: XCTestCase {
         let again = try await p.sync(paths: [path("a.md"), path("b.md"), path("c.md")], connector: connector)
         XCTAssertEqual(again.skippedUpToDate, 2)
         XCTAssertEqual(again.deleted + again.survivors, 0)
-        XCTAssertEqual(m.requests.count, 5)
     }
 
     func testDeletingAFolderRemovesEverythingBeneathIt() async throws {
@@ -162,7 +158,7 @@ final class LiveSyncTests: XCTestCase {
         try write("sub/deeper/y.md", "Yankee note with enough text to pass the empty check easily.")
         let store = try T.store()
         let connector = FilesConnector(root: dir)
-        let p = pipeline(model(), store: store)
+        let p = pipeline(store: store)
         _ = try await p.run(connectors: [connector])
         XCTAssertEqual(try store.items(bucket: connector.bucket).count, 3)
 
@@ -177,8 +173,7 @@ final class LiveSyncTests: XCTestCase {
     func testAFolderMovedInIsIndexedAsAWhole() async throws {
         let store = try T.store()
         let connector = FilesConnector(root: dir)
-        let m = model()
-        let p = pipeline(m, store: store)
+        let p = pipeline(store: store)
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("offload-moved-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try "Zulu note with enough text to pass the empty check easily.".write(to: outside.appendingPathComponent("z.md"), atomically: true, encoding: .utf8)
@@ -193,7 +188,7 @@ final class LiveSyncTests: XCTestCase {
         try write("a.md", "Alpha note with enough text to pass the empty check easily.")
         let store = try T.store()
         let connector = FilesConnector(root: dir)
-        let p = pipeline(model(), store: store)
+        let p = pipeline(store: store)
         _ = try await p.run(connectors: [connector])
 
         // The whole folder disappears (unmounted drive): every event looks like a deletion.
@@ -298,8 +293,8 @@ final class LiveSyncTests: XCTestCase {
         cfg.folders = [dir.path]
         cfg.embedding = EmbeddingProfile(kind: .hashing)
         let m = model()
-        let rt = try Runtime(paths: AppPaths(support: home), config: cfg, models: (m, m, m))
-        _ = try await firstRead(rt, m)   // an empty folder: read once, and so followed from now on
+        let rt = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: m)
+        _ = try await firstRead(rt)   // an empty folder: read once, and so followed from now on
         let sync = LiveSync(runtime: rt, quietPeriod: 0.3)
         XCTAssertTrue(sync.start())
         defer { sync.stop() }
@@ -343,7 +338,7 @@ final class LiveSyncTests: XCTestCase {
         try write("b.md", "Bravo note with enough text to pass the empty check easily.")
         let store = try T.store()
         let connector = FilesConnector(root: dir)
-        let p = pipeline(model(), store: store)
+        let p = pipeline(store: store)
         XCTAssertFalse(try store.hasBeenRead(bucket: connector.bucket), "never read")
 
         // A read cut short does not count, even though it already stored one of the two files.
@@ -369,17 +364,15 @@ final class LiveSyncTests: XCTestCase {
         let m = model()
         let rt = try runtime(m)
         let bucket = FilesConnector(root: dir).bucket
-        _ = try await IngestPipeline(store: rt.store, triager: Triager(model: m), indexer: rt.indexer)
+        _ = try await IngestPipeline(store: rt.store, indexer: rt.indexer)
             .run(connectors: rt.connectors(), maxItemsPerSource: 1)   // the user pressed Stop after one file
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 1)
-        let requests = m.requests.count
 
         let sync = LiveSync(runtime: rt, quietPeriod: 0.3)   // the next launch: watcher plus catch-up
         XCTAssertTrue(sync.start())
         defer { sync.stop() }
         try await Task.sleep(nanoseconds: 2_000_000_000)
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 1, "the unread file stays unread")
-        XCTAssertEqual(m.requests.count, requests)
     }
 
     func testDatabasesFromBeforeReadMarkersCountWhatTheyHoldAsReadExactlyOnce() throws {
@@ -399,7 +392,7 @@ final class LiveSyncTests: XCTestCase {
         // After that, content alone proves nothing.
         try reopened.upsertItem(ItemRecord(
             id: "y", bucket: "later", kind: .file, uri: "/tmp/y.txt", title: "y", itemDate: nil, fingerprint: "fp",
-            summary: "s", verdict: .survivor, trust: .saved))
+            verdict: .survivor, trust: .saved))
         XCTAssertFalse(try reopened.hasBeenRead(bucket: "later"))
         let again = try KnowledgeStore(path: path)
         XCTAssertFalse(try again.hasBeenRead(bucket: "later"), "the migration does not run a second time")
@@ -410,7 +403,7 @@ final class LiveSyncTests: XCTestCase {
         try write("b.md", "Bravo note with enough text to pass the empty check easily.")
         let m = model()
         let rt = try runtime(m)
-        _ = try await firstRead(rt, m)
+        _ = try await firstRead(rt)
         let bucket = FilesConnector(root: dir).bucket
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 2)
 
@@ -438,7 +431,7 @@ final class LiveSyncTests: XCTestCase {
         try write("a.md", "Alpha note with enough text to pass the empty check easily.")
         let m = model()
         let rt = try runtime(m)
-        _ = try await firstRead(rt, m)
+        _ = try await firstRead(rt)
         try remove("a.md")
         try await Task.sleep(nanoseconds: 1_000_000_000)
 
@@ -460,11 +453,11 @@ final class LiveSyncTests: XCTestCase {
         try await Task.sleep(nanoseconds: 500_000_000)
         try write("b.md", "Bravo note with enough text to pass the empty check easily.")
         try await Task.sleep(nanoseconds: 2_500_000_000)
-        XCTAssertEqual(m.requests.count, 0, "no file was sent to the model")
+        XCTAssertEqual(m.requests.count, 0, "reading never involves a model")
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 0)
 
         // The user's first read (onboarding, or a cycle) switches following on for that folder.
-        _ = try await firstRead(rt, m)
+        _ = try await firstRead(rt)
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 2)
         try write("c.md", "Charlie is a brand new note with enough text to pass the empty check.")
         let followed = try await eventually { try rt.store.items(bucket: bucket).count == 3 }

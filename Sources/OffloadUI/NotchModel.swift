@@ -52,10 +52,28 @@ public final class NotchModel: ObservableObject {
         public init(_ text: String, _ state: State) { self.text = text; self.state = state }
     }
 
+    /// One thing the assistant did while working, as shown in the notch: opening an app, searching, clicking.
+    public struct Step: Equatable, Sendable, Identifiable {
+        public enum State: Equatable, Sendable { case running, done, failed }
+        public var id: Int
+        public var title: String
+        /// An SF Symbol for the kind of step.
+        public var symbol: String
+        public var state: State
+        /// How many times in a row it was done: looking at the screen three times is one step, "×3".
+        public var count: Int
+        public init(id: Int, title: String, symbol: String, state: State, count: Int = 1) {
+            self.id = id; self.title = title; self.symbol = symbol; self.state = state; self.count = count
+        }
+    }
+
     @Published public private(set) var phase: Phase = .hidden
     @Published public var input = ""
     @Published public private(set) var status = ""
-    @Published public private(set) var steps: [String] = []
+    /// The task's steps so far, oldest first (the last few of them).
+    @Published public private(set) var activity: [Step] = []
+    /// The steps' titles.
+    public var steps: [String] { activity.map(\.title) }
     @Published public private(set) var answer = ""
     /// True when `answer` is a drafted reply (offered with Copy and Insert) rather than an answer.
     @Published public private(set) var isDraft = false
@@ -92,6 +110,9 @@ public final class NotchModel: ObservableObject {
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var answerContinuation: CheckedContinuation<String?, Never>?
     public static let maxSteps = 6
+    /// Earlier steps drawn under the current one.
+    public nonisolated static let maxTrailRows = 3
+    private var nextStepID = 0
     public nonisolated static let maxOptions = 4
     public nonisolated static let maxChecklistRows = 5
     public nonisolated static let maxPlanLines = 8
@@ -114,7 +135,7 @@ public final class NotchModel: ObservableObject {
         guard phase == .input, !text.isEmpty else { return }
         input = ""
         status = "Thinking…"
-        steps = []; checklist = []
+        activity = []; checklist = []
         set(.thinking)
         onSubmit?(text)
     }
@@ -126,12 +147,45 @@ public final class NotchModel: ObservableObject {
         set(.compact)
     }
 
-    public func addStep(_ text: String) {
-        guard phase == .thinking || phase == .working else { return }
-        steps.append(text)
-        if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
-        status = text
-        set(.working)
+    public func addStep(_ text: String) { beginStep(text) }
+
+    /// The assistant started a step. Whatever it was doing before is over (it does one thing at a time), and
+    /// doing the same thing again right after is the same step, counted. While it waits on an approval or a
+    /// question the step is kept but the surface stays on what the user is being asked.
+    public func beginStep(_ title: String, symbol: String = "circle.fill") {
+        guard isWorking else { return }
+        settleRunningSteps()
+        if var last = activity.last, last.title == title, last.state == .done {
+            last.state = .running; last.count += 1
+            activity[activity.count - 1] = last
+        } else {
+            nextStepID += 1
+            activity.append(Step(id: nextStepID, title: title, symbol: symbol, state: .running))
+            if activity.count > Self.maxSteps { activity.removeFirst(activity.count - Self.maxSteps) }
+        }
+        status = title
+        if phase == .thinking { set(.working) }
+    }
+
+    /// The step in progress is over: done, or it did not work.
+    public func endStep(failed: Bool = false) {
+        guard isWorking, let i = activity.firstIndex(where: { $0.state == .running }) else { return }
+        activity[i].state = failed ? .failed : .done
+    }
+
+    /// The step being done now, if there is one; between steps the assistant is thinking.
+    public var currentStep: Step? { activity.last.flatMap { $0.state == .running ? $0 : nil } }
+
+    /// The steps drawn under the current one, newest first: the ones before it, or every step when none is running.
+    public var trail: [Step] {
+        let earlier = currentStep == nil ? activity : Array(activity.dropLast())
+        return Array(earlier.suffix(Self.maxTrailRows).reversed())
+    }
+
+    private var isWorking: Bool { phase == .thinking || phase == .working || phase == .confirm || phase == .question }
+
+    private func settleRunningSteps() {
+        for i in activity.indices where activity[i].state == .running { activity[i].state = .done }
     }
 
     /// Asks the user to approve something irreversible. Resolves when they choose, or `false` if the
@@ -345,7 +399,7 @@ public final class NotchModel: ObservableObject {
     }
 
     private func resetOutput() {
-        status = ""; steps = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""; isDraft = false; copied = false
+        status = ""; activity = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""; isDraft = false; copied = false
         checklist = []; question = ""; options = []; answerInput = ""
     }
 }

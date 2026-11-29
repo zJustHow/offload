@@ -111,8 +111,7 @@ final class NotesSiYuanTests: XCTestCase {
     func testAppleNotesEditChangesFingerprintAndFlowsThroughThePipeline() async throws {
         let url = try await makeNotesDB()
         let store = try T.store()
-        let model = MockModel { _ in #"{"summary":"The user keeps notes.","title":"Notes","junk":false,"sensitive":false}"# }
-        let pipeline = IngestPipeline(store: store, triager: Triager(model: model), indexer: Indexer(store: store, embedder: HashingEmbedder()))
+        let pipeline = IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
         let c = AppleNotesConnector(databaseURL: url)
         let first = try await pipeline.run(connectors: [c])
         XCTAssertEqual(first.survivors, 2)

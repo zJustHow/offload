@@ -53,9 +53,9 @@ public struct CompletionRequest: Sendable {
     public var maxTokens: Int?
     /// Ask the provider for a JSON object where it has a native mode; callers still validate.
     public var jsonMode: Bool
-    /// The model may look things up in the user's knowledge base itself while it answers, when the
-    /// backend can do that (`capabilities.canLookUp`); every other backend ignores this. Only the
-    /// question-answering path sets it: reading untrusted items and writing notes never do.
+    /// The model may look things up in what Offload indexed (and the user's profile) itself while it
+    /// answers, when the backend can do that (`capabilities.canLookUp`); every other backend ignores
+    /// this. Only the question-answering path sets it.
     public var lookups: Bool
 
     public init(messages: [ChatMessage], temperature: Double? = nil, maxTokens: Int? = nil, jsonMode: Bool = false, lookups: Bool = false) {
@@ -72,7 +72,7 @@ public struct ModelCapabilities: Sendable {
     /// The provider takes tool definitions and returns structured tool calls (`completeWithTools`).
     /// Off for models that only produce text: the agent then uses its JSON text protocol.
     public var nativeTools: Bool
-    /// The backend can search and read the knowledge base on its own during a request
+    /// The backend can search what Offload indexed on its own during a request
     /// (a subscription command-line tool wired to Offload's read-only MCP server).
     public var canLookUp: Bool
     /// The backend can carry out a whole task itself, calling the assistant's tools back in this process

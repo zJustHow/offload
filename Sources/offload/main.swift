@@ -27,8 +27,9 @@ func err(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 func fail(_ s: String) -> Never { err("error: " + s); exit(1) }
 
 let usage = """
-offload: a personal knowledge base built from your own files, mail, chats and calendar,
-with hybrid (keyword + vector) retrieval. All data stays on this Mac unless you configure a hosted model.
+offload: hybrid (keyword + vector) search over your own files, mail, chats and calendar, indexed
+as they are (no model reads them), plus an assistant that uses it. All data stays on this Mac
+unless you configure a hosted assistant model.
 
 USAGE: offload <command> [options]
 
@@ -36,9 +37,8 @@ SETUP
   doctor                                   check models, permissions and storage
   status                                   what has been read, indexed and prepared
   config show
-  config model <triage|knowledge|assistant> --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--base-url U] [--key-stdin] [--vision] [--memory-tools] [--agent-tools]
+  config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--base-url U] [--key-stdin] [--vision] [--memory-tools] [--agent-tools]
   config embedding --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
-  config vault <path>
   sources add-folder <path> | remove-folder <path> | list
   sources chats <imessage|whatsapp>        list chats you could opt into
   sources select <imessage|whatsapp> <chat-id>...
@@ -47,9 +47,9 @@ SETUP
   sources google <login|logout|status>   sign in with your own Google OAuth client
 
 USE
-  cycle [--max N] [--no-vault] [--no-proactive] [--quiet] [--require-ac]   read, update knowledge, prepare suggestions
+  cycle [--max N] [--no-proactive] [--quiet] [--require-ac]   read and index what is new, prepare suggestions
   watch [--quiet-period SECONDS]           keep the index following your folders as files change (Ctrl-C to stop)
-  search <query> [--mode hybrid|lexical|exact|vector] [--limit N] [--notes-only] [--local]
+  search <query> [--mode hybrid|lexical|exact|vector] [--limit N] [--local]
   ask <question>                           answer from your memory, with sources
   draft [--instruction T] [--screen]       draft a reply to text on stdin (or the screen)
   agent <task> [--computer] [--yes] [--max-steps N] [--mode read-only|write|act|prompt|allow] [--plan] [--no-mcp]
@@ -62,10 +62,11 @@ USE
   notifications [--db FILE] [status | probe | model | learn <on|off> | poll [--dry] [--backfill HOURS] | watch [--interval S] | ignore <app>... | unignore <app>...]
                                            read the Mac's notification centre (needs Full Disk Access) and log what would be done; nothing is shown
   episodes [stats | list [--limit N]]      the decision log the assistant learns your preferences from
+  episodes runs [--limit N] | run <id>     what the assistant did on each task, step by step
   mcp                                     MCP server on stdio for Claude Desktop / Claude Code
   eval                                     compare retrieval strategies on the bundled corpus
   schedule <install|uninstall|status>      run the cycle nightly through launchd
-  reset --yes                              delete the index (not your notes or source files)
+  reset --yes                              delete the index (not your source files)
 """
 
 let argv = Array(CommandLine.arguments.dropFirst())
