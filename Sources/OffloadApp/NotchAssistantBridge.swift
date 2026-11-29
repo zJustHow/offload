@@ -1,8 +1,8 @@
 import OffloadCore
 import OffloadUI
 
-/// How the assistant's questions and checklist appear in the notch. The UI target knows nothing about
-/// the core, so the translation lives here.
+/// Maps core approval requests and todos to notch types. OffloadUI does not depend on OffloadCore, so the mapping
+/// lives in the app.
 extension NotchModel.Approval {
     init(_ request: ApprovalRequest) {
         if request.spec.name == "exit_plan_mode" {

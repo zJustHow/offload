@@ -1,10 +1,9 @@
 import Foundation
 import os
 
-/// A small diagnostic log: every line goes to the unified system log (Console.app, subsystem
-/// `dev.offload`) and to `logs/app.log`, which "Show log files" opens. It records events,
-/// counts and error text, never note contents or message excerpts. The file stays under ~1 MB by
-/// rotating once to `app.log.1`.
+/// Diagnostic log written to the unified system log (subsystem `dev.offload`) and to `app.log` in the configured
+/// directory. Callers log events, counts and error text, never note contents or message excerpts. Past `maxBytes`
+/// the file rotates once to `app.log.1`, so the pair stays around 1 MB.
 public final class AppLog: @unchecked Sendable {
     public enum Level: String, Sendable { case info = "INFO", warning = "WARN", error = "ERROR" }
 
@@ -20,14 +19,14 @@ public final class AppLog: @unchecked Sendable {
 
     public init() {}
 
-    /// Where `app.log` lives. Until this is called, lines go only to the system log.
+    /// Sets the directory for `app.log`. Until called, lines go only to the system log.
     public func configure(directory: URL) { queue.sync { self.directory = directory } }
 
     public func info(_ message: String) { write(.info, message) }
     public func warning(_ message: String) { write(.warning, message) }
     public func error(_ message: String) { write(.error, message) }
 
-    /// Blocks until everything written so far is on disk (for tests and for quitting).
+    /// Blocks until all queued lines are written (for tests and app termination).
     public func flush() { queue.sync {} }
 
     func write(_ level: Level, _ message: String) {

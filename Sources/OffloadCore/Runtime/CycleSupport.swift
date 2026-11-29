@@ -1,23 +1,23 @@
 import Foundation
 
-/// Structured progress for a cycle, so a UI can show real numbers instead of a sentence.
+/// Structured progress of a running cycle, for display.
 public struct CycleProgress: Sendable, Equatable {
     public enum Stage: String, Sendable { case starting, reading, embedding, suggestions, finished }
     public var stage: Stage = .starting
     public var message = ""
-    /// The source being read, in plain words ("Apple Mail", "Folder “Notes”").
+    /// Friendly name of the source being read (see `SourceNames`).
     public var source: String?
     public var done = 0
     public var total = 0
     public var currentTitle: String?
-    /// Running totals across every source in this run.
+    /// Running totals across all sources in this run.
     public var kept = 0
     public var skipped = 0
 
     public var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
 }
 
-/// Plain-language names for source buckets.
+/// Maps source buckets to user-facing names.
 public enum SourceNames {
     public static func friendly(_ bucket: String) -> String {
         switch true {
@@ -35,7 +35,7 @@ public enum SourceNames {
     }
 }
 
-/// One finished run, kept so the app can show what happened and when.
+/// Summary of one finished cycle, shown in the app's activity history.
 public struct CycleRecord: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var date: Date
@@ -48,7 +48,7 @@ public struct CycleRecord: Codable, Sendable, Identifiable, Equatable {
     public var cancelled: Bool
 }
 
-/// A small append-only log (one JSON object per line) of finished runs.
+/// JSON Lines log of finished cycles, capped at the most recent `keep` records.
 public final class CycleHistory: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
@@ -67,7 +67,7 @@ public final class CycleHistory: @unchecked Sendable {
         try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Newest first.
+    /// Returns up to `limit` records, newest first.
     public func recent(limit: Int = 20) -> [CycleRecord] {
         lock.lock(); defer { lock.unlock() }
         return Array(readAll().reversed().prefix(limit))

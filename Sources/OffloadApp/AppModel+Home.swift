@@ -11,7 +11,7 @@ extension AppModel {
         home.onOpenAssistant = { [weak self] in self?.openAssistant() }
         home.onShowGuide = { [weak self] in self?.showOnboarding(restart: true) }
         home.onOpenURL = { [weak self] url in
-            // `offload://settings/<tab>` is how a row asks for one of our own settings pages.
+            // `offload://settings/<tab>` opens a Settings tab; any other URL opens externally.
             if url.scheme == "offload", url.host == "settings" {
                 self?.openSettings(tab: SettingsTab(rawValue: url.lastPathComponent))
             } else { self?.openURL(url) }
@@ -19,7 +19,7 @@ extension AppModel {
         refreshHome()
     }
 
-    /// Recomputes the dashboard. The permission probes are async, so the data arrives a moment later.
+    /// Recomputes the Home dashboard asynchronously, since the permission probes are async.
     func refreshHome() {
         guard let rt = runtime else { return }
         let cfg = config, running = analysis

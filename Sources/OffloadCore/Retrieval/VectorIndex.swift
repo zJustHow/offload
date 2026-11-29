@@ -1,9 +1,8 @@
 import Accelerate
 import Foundation
 
-/// Exact (brute-force) cosine search over normalized vectors, using one matrix-vector product per
-/// embedding space. At personal-data scale (tens to a few hundred thousand chunks) this is a few
-/// milliseconds with Accelerate and avoids the recall loss, build time and tuning of an ANN index.
+/// Brute-force cosine search: one matrix-vector product per query, a few ms for a few hundred thousand chunks, with
+/// none of an ANN index's recall loss or tuning. Matrices are cached per space until the store's generation changes.
 public final class VectorIndex: @unchecked Sendable {
     private struct Matrix {
         let dim: Int
@@ -19,8 +18,7 @@ public final class VectorIndex: @unchecked Sendable {
 
     public init(store: KnowledgeStore) { self.store = store }
 
-    /// Top-`k` rows of the given space by cosine similarity (vectors are pre-normalized, so the
-    /// dot product is the cosine). Returns keys with scores, best first.
+    /// Returns the top `k` chunks in the query's space, best first (vectors are normalized, so dot = cosine).
     public func searchChunks(_ query: EmbeddedVector, k: Int) throws -> [(id: Int64, score: Float)] {
         try refreshIfNeeded()
         lock.lock(); defer { lock.unlock() }

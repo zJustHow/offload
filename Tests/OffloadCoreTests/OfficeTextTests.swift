@@ -106,7 +106,7 @@ final class OfficeTextTests: XCTestCase {
 
     func testPptxFollowsDeckOrderNotFileOrderAndAddsSpeakerNotes() throws {
         let file = try archive("deck.pptx", [
-            // The deck shows slide2.xml first: the file that was created second was dragged to the front.
+            // presentation.xml lists slide2.xml first, as when a later slide is dragged to the front.
             "ppt/presentation.xml": presentation(["rId2", "rId1"]),
             "ppt/_rels/presentation.xml.rels": relationships([("rId1", "slide", "slides/slide1.xml"), ("rId2", "slide", "slides/slide2.xml")]),
             "ppt/slides/slide1.xml": slide(shape(para("Second in the deck"))),
@@ -158,7 +158,7 @@ final class OfficeTextTests: XCTestCase {
     func testTruncatedArchiveFailsCleanly() throws {
         let file = try archive("t.docx", ["word/document.xml": word("<w:p><w:r><w:t>hello</w:t></w:r></w:p>")])
         let whole = try Data(contentsOf: file)
-        // Losing the end of the file loses the directory that says where everything is.
+        // Truncating the file loses the central directory.
         XCTAssertThrowsError(try OfficeText.docx(whole.prefix(whole.count - 30), maxChars: 1_000, maxEntryBytes: OfficeText.maxEntryBytes))
     }
 

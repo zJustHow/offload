@@ -1,16 +1,13 @@
 import Foundation
 
-/// How much a tool can change. Ordered, and only ever compared with `covers`.
-///
-/// This is deliberately *not* mixed with "ask" or "allow everything": those are modes of the
-/// session (`PermissionMode`), not amounts of privilege, and ranking them against a tier is how a
-/// permission ladder ends up auto-allowing everything.
+/// How much a tool can change; compare only with `covers`. Asking modes live in `PermissionMode`, never ranked against
+/// tiers, since that is how a permission ladder ends up auto-allowing everything.
 public enum AccessTier: String, Codable, Sendable, CaseIterable {
-    /// Looks things up. Never changes anything and needs no approval.
+    /// Changes nothing.
     case readOnly = "read-only"
-    /// Changes the user's own data (a note).
+    /// Changes the user's own data. No built-in tool uses it.
     case write
-    /// Operates the Mac or reaches outside it: clicks, typing, opening things, the network.
+    /// Operates the Mac or reaches outside it (input events, opening things, network).
     case act
 
     public var rank: Int {
@@ -20,10 +17,9 @@ public enum AccessTier: String, Codable, Sendable, CaseIterable {
 }
 
 public enum ApprovalPolicy: Sendable, Equatable {
-    /// Whatever the permission policy decides for the tool's tier.
     case byPolicy
-    /// Ask every time, unless an explicit `allow` rule names the tool. For tools whose effects the
-    /// app cannot judge: third-party MCP tools, anything that sends data out.
+    /// Asks every time, even in `allow` mode, unless an `allow` rule names the tool. For third-party MCP tools and
+    /// anything that sends data out.
     case always
 }
 
@@ -32,20 +28,19 @@ public enum ToolOrigin: Sendable, Equatable {
     case mcp(server: String)
 }
 
+/// A tool's declaration, used for prompt listings, native definitions, MCP `tools/list` and permissions.
 public struct ToolSpec: Sendable {
     public var name: String
     public var description: String
-    /// JSON Schema (an object) for the arguments.
     public var inputSchema: JSONValue
     public var tier: AccessTier
     public var approval: ApprovalPolicy
-    /// Listed to the model only after `tool_search` finds it, so a long tool list does not crowd
-    /// out a small model's context.
+    /// Listed only after `tool_search` finds it, to keep long tool lists out of a small model's context.
     public var deferred: Bool
-    /// Its output comes from outside (a web page, a third-party server) and is presented as data.
+    /// Output comes from outside (web, third-party server) and is labelled as data.
     public var untrusted: Bool
     public var origin: ToolOrigin
-    /// How a call looks in the text protocol's tool list, when the schema alone reads badly.
+    /// Overrides the schema-derived argument placeholder in `promptLine`.
     public var promptExample: String?
 
     public init(
@@ -58,8 +53,7 @@ public struct ToolSpec: Sendable {
         self.promptExample = promptExample
     }
 
-    /// Lower-case with separators removed, so `Search_Memory`, `search-memory` and `searchmemory`
-    /// find the same tool. Models get capitalization and underscores wrong all the time.
+    /// Lowercase letters and digits only, so `Search_Memory` and `search-memory` match; models get these wrong.
     public static func canonical(_ name: String) -> String {
         name.lowercased().filter { $0.isLetter || $0.isNumber }
     }
@@ -91,9 +85,8 @@ public struct ToolSpec: Sendable {
         return "{" + parts.joined(separator: ", ") + "}"
     }
 
-    /// The definition handed to a model with native tool calling. Tools that act get one extra
-    /// optional flag, so the model can still say "this cannot be undone" the way it does in the
-    /// text protocol; the dispatcher strips it before the tool sees the arguments.
+    /// The native tool-calling definition. `act` tools gain an optional `irreversible` flag, which the dispatcher
+    /// strips before execution.
     public func nativeDefinition() -> ToolSpec {
         guard tier == .act, case .object(var schema) = inputSchema else { return self }
         var properties = schema["properties"]?.asObject ?? [:]
@@ -114,7 +107,7 @@ public struct ToolCall: Sendable, Equatable {
     public var arguments: JSONObject
     /// The model's stated reason, shown in confirmations.
     public var thought: String
-    /// The model said this cannot be undone. Only ever adds a confirmation.
+    /// Set by the model; can only add a confirmation.
     public var declaredIrreversible: Bool
 
     public init(id: String = UUID().uuidString, name: String, arguments: JSONObject = [:], thought: String = "", declaredIrreversible: Bool = false) {
@@ -136,14 +129,11 @@ public struct ToolOutput: Sendable, Equatable {
 
 public protocol Tool: Sendable {
     var spec: ToolSpec { get }
-    /// What *this call* needs. Usually the tool's own tier; a tool whose risk depends on its
-    /// arguments (a shell command, a URL) can say more. The ceiling is whatever it returns.
+    /// The tier this call requires; defaults to `spec.tier`.
     func tier(for arguments: JSONObject) -> AccessTier
-    /// Wording for a confirmation or a log line.
+    /// Wording for a confirmation or log line.
     func describe(_ arguments: JSONObject) -> String
-    /// A reason this call cannot work, found before the user is asked about it. A tool that can
-    /// check its own arguments (is this edit allowed? is this address reachable?) says so here, so
-    /// nobody is asked to approve something that was going to fail.
+    /// A reason the call cannot succeed, or nil. Runs before approval so the user is not asked about a doomed call.
     func preflight(_ arguments: JSONObject) async -> String?
     func execute(_ arguments: JSONObject) async throws -> ToolOutput
 }
@@ -154,7 +144,7 @@ public extension Tool {
     func preflight(_ arguments: JSONObject) async -> String? { nil }
 }
 
-/// A tool defined by a closure; most of them are.
+/// A tool implemented by closures.
 public struct FunctionTool: Tool {
     public let spec: ToolSpec
     private let handler: @Sendable (JSONObject) async throws -> ToolOutput

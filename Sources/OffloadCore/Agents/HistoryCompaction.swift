@@ -1,15 +1,13 @@
 import Foundation
 
-/// Keeps an agent's conversation inside the model's context window.
+/// Keeps an agent conversation within the model's context budget.
 ///
-/// The old approach blanked the middle of the conversation with "[earlier step omitted]", so the
-/// model lost what it had already tried and repeated itself. This replaces the older steps with a
-/// short, deterministic digest (what was done and what came back) folded into the task message, and
-/// keeps the most recent steps verbatim. No model call: a small local model is the one that runs
-/// out of room, and it is the one worst placed to summarize.
+/// Older steps are replaced by a deterministic digest (call → result, one line each) appended to the task message, so
+/// the model still knows what it tried; recent steps stay verbatim. No model call is made, because small local models
+/// are the ones that run out of room and the least able to summarize.
 ///
-/// Shape of the conversation: `[system, task, (assistant, observation)*]`. Steps are only ever
-/// removed as whole pairs, so every native tool call keeps its result.
+/// Expects `[system, task, (assistant, observation)*]`. Steps are removed only as whole pairs, so every native tool
+/// call keeps its result.
 public enum HistoryCompactor {
     static let marker = "[Earlier steps, summarized to save space]"
     static let maxDigestCharacters = 1_800
@@ -22,7 +20,8 @@ public enum HistoryCompactor {
 
     public static func size(of messages: [ChatMessage]) -> Int { messages.reduce(0) { $0 + size(of: $1) } }
 
-    /// `messages` unchanged while it fits `budget` characters.
+    /// Returns `messages` compacted to fit `budget` characters, or unchanged if it already fits. Keeps the last
+    /// `preserveRecent` messages verbatim.
     public static func compact(_ messages: [ChatMessage], budget: Int, preserveRecent: Int = 4) -> [ChatMessage] {
         guard size(of: messages) > budget, messages.count > 2 + preserveRecent else { return fit(messages, budget: budget) }
 
@@ -34,8 +33,7 @@ public enum HistoryCompactor {
         var task = messages[1]
         let previous = split(task.text)
         task.text = previous.base + "\n\n" + marker + "\n" + cap(previous.lines + digest(older), alreadyDropped: previous.dropped).joined(separator: "\n")
-        // Rewriting history breaks the signature of every thinking block after the rewrite, and a provider
-        // that enforces it rejects the request. Dropping them all once, at this boundary, is what it asks for.
+        // Rewriting history invalidates signed thinking blocks, which providers then reject; drop them all here.
         return fit(withoutProviderBlocks([messages[0], task] + Array(messages[keepFrom...])), budget: budget)
     }
 
@@ -43,7 +41,7 @@ public enum HistoryCompactor {
         messages.map { var m = $0; m.providerBlocks = []; return m }
     }
 
-    // MARK: Digest
+    // MARK: - Digest
 
     static func digest(_ older: [ChatMessage]) -> [String] {
         var lines: [String] = []
@@ -82,7 +80,7 @@ public enum HistoryCompactor {
         return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
     }
 
-    /// Drops the oldest lines until the digest fits, and says how many were dropped.
+    /// Drops the oldest lines until the digest fits `maxDigestCharacters`, prefixing a count of dropped steps.
     private static func cap(_ lines: [String], alreadyDropped: Int) -> [String] {
         var kept = lines
         var dropped = alreadyDropped
@@ -90,7 +88,7 @@ public enum HistoryCompactor {
         return dropped > 0 ? ["(\(dropped) earlier steps not listed)"] + kept : kept
     }
 
-    /// The task text without a previous digest, that digest's lines, and how many steps it already omitted.
+    /// Splits the task text into its base, any previous digest's lines, and that digest's dropped-step count.
     private static func split(_ text: String) -> (base: String, lines: [String], dropped: Int) {
         guard let range = text.range(of: "\n\n" + marker + "\n") else { return (text, [], 0) }
         var lines = text[range.upperBound...].components(separatedBy: "\n").filter { !$0.isEmpty }
@@ -102,9 +100,10 @@ public enum HistoryCompactor {
         return (String(text[..<range.lowerBound]), lines, dropped)
     }
 
-    // MARK: Last resort
+    // MARK: - Last resort
 
-    /// When even the recent steps do not fit, shorten their text (never the task or the system prompt).
+    /// Truncates step texts to an equal share of `budget` and drops images except on the last message. Never touches
+    /// the system prompt or task. Also drops provider blocks, since the history changes.
     private static func fit(_ messages: [ChatMessage], budget: Int) -> [ChatMessage] {
         guard size(of: messages) > budget, messages.count > 2 else { return messages }
         var out = withoutProviderBlocks(messages)

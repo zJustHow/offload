@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// The Profile page: what the user writes about themselves is kept in the configuration and handed to the
-/// assistant's prompts (the agent, reply drafts and answers), and an empty profile changes nothing.
+/// The Profile page: stored in the config and added to the assistant's prompts; an empty profile changes nothing.
 final class ProfileTests: XCTestCase {
     private let sample = UserProfile(
         name: "Lin Zhou", preferredName: "Lin", email: "lin@example.com", phone: "+1 312 555 0100",
@@ -114,8 +113,7 @@ final class ProfileTests: XCTestCase {
         XCTAssertTrue(unanswered.text.contains("could not find"), "without a profile the old behaviour holds")
     }
 
-    /// The profile replaces the knowledge base as the answer to "who is the user": MCP clients (Claude Desktop, Claude
-    /// Code, and Claude when it looks things up for Offload) read it with `get_profile`.
+    /// MCP clients (Claude Desktop, Claude Code, and `claude` doing lookups for Offload) read the profile this way.
     func testMCPClientsReadTheProfileWithGetProfile() async throws {
         let server = MCPServer(memory: try memory(), profile: sample)
         XCTAssertTrue(server.registry.specs.map(\.name).contains("get_profile"))

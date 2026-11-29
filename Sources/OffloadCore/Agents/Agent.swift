@@ -1,7 +1,8 @@
 import Foundation
 
+/// Operates the Mac on the agent's behalf: input, app launching, and accessibility-tree access.
 public protocol ComputerController: Sendable {
-    /// A JPEG of the screen. Click coordinates are in this image's pixel space.
+    /// Returns a JPEG of the screen. Click coordinates are in this image's pixel space.
     func screenshot() async throws -> Data
     func click(x: Int, y: Int, double: Bool) async throws
     func type(_ text: String) async throws
@@ -10,18 +11,17 @@ public protocol ComputerController: Sendable {
     func openApp(_ name: String) async throws
     func openURL(_ url: URL) async throws
     func openFile(path: String) async throws
-    /// The front window's controls and text, read from its accessibility tree, each control numbered. The numbers
-    /// stay valid until the next call. Cheaper and more exact than a screenshot, when the app exposes its controls.
+    /// Returns the front window's numbered controls and text; ids stay valid until the next call.
     func uiSnapshot() async throws -> UISnapshot
-    /// Acts on a numbered control the way a person would: presses a button, focuses a field. Says what it did.
+    /// Presses a numbered button or focuses a numbered field; returns what it did.
     func press(element id: Int) async throws -> String
-    /// Replaces the text of a numbered field. Says what the field shows afterwards if that differs.
+    /// Replaces a numbered field's text; the result notes the field's value if it differs.
     func setValue(element id: Int, to text: String) async throws -> String
-    /// How the last snapshot named a control (`button "Send"`), for approvals and the irreversibility check.
+    /// Returns the last snapshot's name for a control (`button "Send"`), used by approvals and the risk backstop.
     func elementName(_ id: Int) -> String?
 }
 
-/// A controller that cannot read accessibility trees: the tools fall back to screenshots.
+/// Defaults for controllers without accessibility-tree support; the tools fall back to screenshots.
 public extension ComputerController {
     func uiSnapshot() async throws -> UISnapshot { throw ComputerError.unsupported("this computer cannot read the accessibility tree") }
     func press(element id: Int) async throws -> String { throw ComputerError.unsupported("this computer cannot press controls by id") }
@@ -51,10 +51,10 @@ public enum AgentEvent: Sendable {
     case step(Int)
     case action(AgentAction)
     case observation(String)
-    /// The action before it is over: `failed` when the tool reported an error (or the user did not allow it).
+    /// Ends the preceding action; `failed` is true if the tool returned an error or the call was not allowed.
     case actionEnded(failed: Bool)
     case needsConfirmation(String)
-    /// The assistant updated its own checklist for a multi-step task.
+    /// The model replaced its checklist (`todo_write`).
     case todos([TodoItem])
     case finished(AgentResult)
 }
@@ -66,28 +66,26 @@ public struct AgentResult: Sendable, Equatable {
     public var steps: Int
 }
 
-/// Deterministic backstop for "is this about to do something that cannot be undone?". The model is
-/// asked to flag such actions itself, but a model can be wrong or be talked out of it, so the
-/// flag is only ever *added to*: matching words in the action also trigger a confirmation.
+/// Deterministic backstop for irreversible and sensitive actions. The model flags irreversible actions itself, but it
+/// can be wrong or manipulated, so keyword matches can only add confirmations, never remove the model's flag.
 public enum RiskClassifier {
-    /// The reason shown when this backstop (not a permission rule) is why the user is asked.
+    /// Approval reason used when the irreversibility backstop, not a permission rule, triggers the question.
     public static let reason = "this looks like it cannot be undone"
 
     private static let english = try! NSRegularExpression(
         pattern: #"\b(send|submit|purchase|buy|pay|payment|checkout|place (the )?order|delete|remove|erase|post|publish|transfer|wire|book|reserve|subscribe|confirm|authorize|approve|sign|apply|unsubscribe|reply all)\b"#, options: [.caseInsensitive])
     private static let chinese = ["发送", "提交", "购买", "支付", "付款", "下单", "删除", "移除", "发布", "转账", "预订", "订阅", "确认", "授权", "同意", "签署", "申请", "退订"]
 
-    /// `target`: what the action touches, as the tool describes it. `press` takes only an id, so the words that matter
-    /// (`button "Send"`) are in the control's name, not in the arguments.
+    /// Returns whether an acting call may be irreversible. `target` names the control (`button "Send"`), since
+    /// `press` arguments hold only an id.
     public static func isIrreversible(_ a: AgentAction, target: String = "") -> Bool {
         let actionTools: Set<String> = ["click", "type", "key", "open_url", "press", "set_value"]
         guard actionTools.contains(a.tool) else { return false }
         if a.declaredIrreversible { return true }
-        // A bare Return/Enter key press submits whatever form is focused.
+        // Return/Enter submits the focused form.
         if a.tool == "key", ["return", "enter", "cmd+return", "cmd+enter"].contains((a.args.string("combo") ?? "").lowercased()) { return true }
-        // Writing into a field changes nothing outside it: a drafted reply that says "I'll send it" is still a draft,
-        // and the press of Send (or Return) that would make it go is asked about on its own. The one way typing itself
-        // submits is a line break, which sends in most chat and search fields.
+        // Filling a field has no effect outside it, so draft text ("I'll send it") is not matched; the later Send or
+        // Return is checked on its own. Typing submits only via a line break, which sends in most chat/search fields.
         if a.tool == "type" { return (a.args.string("text") ?? "").contains { $0 == "\n" || $0 == "\r" } }
         if a.tool == "set_value" { return false }
         let text = a.thought + " " + target + " " + a.args.values.map { $0.shortDescription(limit: 2_000) }.joined(separator: " ")
@@ -96,17 +94,16 @@ public enum RiskClassifier {
         return chinese.contains { text.contains($0) }
     }
 
-    /// The reason shown when the user is asked because a field is being filled with something sensitive.
+    /// Approval reason used when a field is filled with sensitive data.
     public static let sensitiveReason = "this fills in sensitive information"
 
     private static let sensitiveField = try! NSRegularExpression(
         pattern: #"\b(password|passcode|passphrase|cvv|cvc|security code|card number|credit card|debit card|expiry|expiration date|ssn|social security|passport|bank account|account number|routing number|iban|swift code|one[- ]time code|verification code|2fa|otp|tax id|driver'?s licen[cs]e)\b"#, options: [.caseInsensitive])
     private static let sensitiveFieldChinese = ["密码", "验证码", "身份证", "银行卡", "卡号", "信用卡", "护照", "安全码", "有效期", "支付密码", "社保"]
 
-    /// Is this filling a field with something that should not go in without the user seeing it: an identifier the PII
-    /// scan recognises (card, ID, passport, account number, a secret key, a password), or anything typed into a
-    /// field that is about one (a password field, "card number", 验证码)? `target`: the control being filled, as the
-    /// tool describes it (`password field "Password"`); `type` has none, so its text and the model's reason are used.
+    /// Returns whether a `type`/`set_value` call fills in sensitive data: text with a high-risk identifier
+    /// (`PIIScan.containsHighRiskPII`), or a field whose name (`target`) or the model's reason mentions one
+    /// (password, card number, 验证码). `type` has no target, so only the reason is checked.
     public static func isSensitiveInput(_ a: AgentAction, target: String = "") -> Bool {
         guard ["type", "set_value"].contains(a.tool) else { return false }
         if PIIScan.containsHighRiskPII(a.args.string("text") ?? "") { return true }
@@ -121,38 +118,35 @@ public enum RiskClassifier {
     }
 }
 
-/// What an `Agent` is allowed to do and which extra tools it has. The defaults reproduce the
-/// original assistant: look things up freely, operate the Mac, ask before anything irreversible.
+/// Permissions and extra tools for an `Agent`. Defaults: lookups run freely, the Mac can be operated, and irreversible
+/// actions ask first.
 public struct AgentOptions: Sendable {
-    /// What may run without asking, and the allow/deny/ask rules. See `PermissionPolicy`.
+    /// Permission mode and allow/deny/ask rules; see `PermissionPolicy`.
     public var policy = PermissionPolicy(mode: .act)
-    /// Start read-only: the assistant looks around and proposes a plan, and acts only once the user
-    /// has approved the plan.
+    /// Starts read-only: the model proposes a plan via `exit_plan_mode` and may act only after the user approves it.
     public var planFirst = false
-    /// Tools beyond the built-in ones: MCP servers, the web.
+    /// Tools beyond the built-in set (MCP servers, web).
     public var extraTools: [Tool] = []
     public var hooks: [ToolHook] = []
-    /// Use the provider's native tool calling when the model has it. nil = whenever available.
+    /// Whether to use the provider's native tool calling; nil uses it whenever the model supports it.
     public var nativeTools: Bool?
-    /// More MCP tools than this are found with `tool_search` instead of being listed.
+    /// MCP tool count above which MCP tools are deferred behind `tool_search` (JSON-protocol models only).
     public var deferMCPAbove = 6
-    /// Lets the user pick from options instead of typing; without it options are written into the question.
+    /// Presents answer options as choices; without it, options are written into the question text.
     public var askChoice: (@Sendable (String, [String]) async -> String?)?
-    /// Asks the user to approve a call, with everything known about it (which tool, why it is being asked).
-    /// When set it is used instead of the plain `confirm` text, so an app can show a plan as a plan.
+    /// Receives the full `ApprovalRequest` instead of the `confirm` text, so apps can render plans as plans.
     public var approval: (@Sendable (ApprovalRequest) async -> Bool)?
     public var observer: (@Sendable (ToolEvent) -> Void)?
-    /// What the user wrote about themselves on the Profile page; it goes into the system prompt.
+    /// The user's profile; its prompt section goes into the system prompt.
     public var profile = UserProfile()
-    /// Only tools that change nothing may run; the dispatcher refuses the rest. For a request that returns a result
-    /// (an intent, a draft, cards) instead of carrying out something the user asked to have done.
+    /// Makes the dispatcher refuse non-read-only tools; for requests that return a result rather than act.
     public var readOnly = false
 
     public init() {}
 }
 
-/// State of one `run`: what the assistant has checked off, which hidden tools it has looked up, and
-/// whether it is still only planning.
+/// Mutable state of one run: checklist, tools activated via `tool_search`, planning flag, and the current draft.
+/// Lock-protected because tool closures and the tool host's callbacks touch it from other threads.
 final class AgentRunState: @unchecked Sendable {
     private let lock = NSLock()
     private var _todos: [TodoItem] = []
@@ -166,9 +160,8 @@ final class AgentRunState: @unchecked Sendable {
     func activate(_ names: [String]) { lock.lock(); _activated.formUnion(names); lock.unlock() }
     var planning: Bool { get { lock.lock(); defer { lock.unlock() }; return _planning } set { lock.lock(); _planning = newValue; lock.unlock() } }
 
-    /// What the assistant has written into the field it is working in (a reply it drafted), so a request to send it
-    /// can show the user what would go. Typing adds to it, setting a field replaces it, and anything else that acts
-    /// (a click, a key, pressing a control) starts over, since the focus may have moved.
+    /// Text the model has written into the focused field, shown with a send approval. `type` appends, `set_value`
+    /// replaces, and other acting tools clear it because focus may have moved.
     var draft: String? { lock.lock(); defer { lock.unlock() }; return _draft }
     func note(_ result: ToolResult) {
         guard result.outcome == .ran else { return }
@@ -183,10 +176,9 @@ final class AgentRunState: @unchecked Sendable {
     }
 }
 
-/// A tool-using assistant: it can look things up in memory and, when a computer controller is
-/// supplied, operate the Mac. Models that have native tool calling use it; every other model (small
-/// local ones included) gets one JSON action per turn, so the behaviour is the same everywhere.
-/// What a tool may do is decided by `ToolDispatcher`, not here.
+/// Tool-using assistant: searches memory and, given a `ComputerController`, operates the Mac. Uses native tool calling
+/// when the model supports it, delegates the whole loop to backends that run their own (Claude CLI), and otherwise
+/// uses one JSON action per turn. Permissions are enforced by `ToolDispatcher`, not here.
 public final class Agent: @unchecked Sendable {
     private let model: LanguageModel
     private let memory: MemoryService
@@ -206,21 +198,22 @@ public final class Agent: @unchecked Sendable {
 
     private var usesNativeTools: Bool { (options.nativeTools ?? true) && model.capabilities.nativeTools }
 
-    /// Whether only tools that change nothing may run: while planning, or always for a read-only agent.
+    /// Whether the dispatcher is limited to read-only tools: while planning, or always when `readOnly`.
     private func readOnlyLimit(_ state: AgentRunState) -> Bool { state.planning || options.readOnly }
 
-    /// Tools that only make sense in a run the user is following: none of them is offered to a single request.
+    /// Tools that only make sense in a run the user follows; removed for single requests (`complete`).
     static let conversationToolNames: Set<String> = ["ask_user", "todo_write", "exit_plan_mode", "tool_search", "finish"]
 
     private static let computerToolNames: Set<String> = ["open_source", "ui_tree", "press", "set_value", "screenshot", "screen_text", "click", "type", "key", "scroll", "open_app", "open_url"]
 
     // MARK: - Run
 
+    /// Runs `task` to completion, emitting progress to `onEvent`. Stops on `finish`, cancellation, `maxSteps`, two
+    /// declines, four tool errors in a row, or three unusable replies.
     public func run(task: String, maxSteps: Int = 25, onEvent: (@Sendable (AgentEvent) -> Void)? = nil) async -> AgentResult {
         let state = AgentRunState(planning: options.planFirst)
         let (registry, dispatcher) = makeToolbox(state: state, onEvent: onEvent)
-        // A backend that runs its own loop (Claude's command-line tool) is handed the whole task; the tools it
-        // calls still run here, behind this dispatcher.
+        // Own-loop backends (Claude CLI) get the whole task; their tool calls still go through this dispatcher.
         if model.capabilities.runsOwnLoop { return await runDelegated(task: task, maxSteps: maxSteps, registry: registry, dispatcher: dispatcher, state: state, onEvent: onEvent) }
         let native = usesNativeTools
         var messages: [ChatMessage] = [.system(""), .user("THE TASK: \(task)")]
@@ -232,8 +225,7 @@ public final class Agent: @unchecked Sendable {
             return r
         }
 
-        /// Runs one requested tool call. Returns a final result when the call ends the run, otherwise
-        /// the text (and image) to show the model.
+        /// Runs one tool call. Returns `done` if the call ends the run, otherwise the observation for the model.
         func handle(_ call: ToolCall, step: Int) async -> (done: AgentResult?, text: String, image: Data?, isError: Bool) {
             if ToolSpec.canonical(call.name) == "finish" {
                 let ok = (call.arguments.string("status") ?? "DONE").uppercased() != "COULD_NOT"
@@ -263,11 +255,9 @@ public final class Agent: @unchecked Sendable {
         for step in 1...maxSteps {
             if Task.isCancelled { return finish(.cancelled, "Stopped.", step - 1) }
             onEvent?(.step(step))
-            // With native tool calling the system prompt and the tool list are frozen for the whole run: a
-            // model that thinks signs its reasoning to the conversation so far, and changing either one
-            // mid-run makes the provider reject that reasoning. So there, every tool is listed from the
-            // start (no `tool_search`), and the plan-first rule stays in the prompt after approval
-            // (the dispatcher, not the prompt, is what keeps the assistant read-only until then).
+            // Native runs freeze the system prompt and tool list, because changing either invalidates signed
+            // thinking blocks. So all tools are listed up front (no `tool_search`) and the plan-first rule stays in
+            // the prompt after approval; the dispatcher enforces read-only until then.
             let parts = native ? (visible: registry.specs, hidden: [ToolSpec]()) : registry.partition(activated: state.activated, autoDeferMCPAbove: options.deferMCPAbove)
             messages[0] = .system(Self.systemPrompt(visible: parts.visible, hidden: parts.hidden, native: native, planning: native ? options.planFirst : state.planning, profile: options.profile))
             messages = HistoryCompactor.compact(messages, budget: model.capabilities.contextChars)
@@ -275,7 +265,7 @@ public final class Agent: @unchecked Sendable {
             if native {
                 let reply: ModelReply
                 do {
-                    // Room for thinking as well as the call: reasoning models count it toward the limit.
+                    // Large cap because reasoning models count thinking tokens toward it.
                     reply = try await model.completeWithTools(
                         CompletionRequest(messages: messages, temperature: 0.2, maxTokens: 8_000), tools: parts.visible.map { $0.nativeDefinition() })
                 } catch { return finish(.failed("\(error)"), "The model could not be reached.", step - 1) }
@@ -284,7 +274,7 @@ public final class Agent: @unchecked Sendable {
                     return finish(.failed("refused"), "The model declined this request.", step)
                 }
                 if reply.stopReason == "max_tokens" {
-                    // Cut off: a tool call in it may be incomplete, so none is run. Say so and let it try again.
+                    // Truncated reply: its tool calls may be incomplete, so none run; ask the model to retry.
                     badReplies += 1
                     if badReplies >= 3 { return finish(.failed("unparseable replies"), "The model's replies kept being cut off.", step) }
                     messages.append(.assistant(reply.text))
@@ -292,7 +282,7 @@ public final class Agent: @unchecked Sendable {
                     continue
                 }
                 if reply.toolCalls.isEmpty {
-                    // A model with native tools that answers in prose is, in practice, done.
+                    // A prose answer without tool calls is treated as the final answer.
                     let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty { return finish(.done, String(text.prefix(2_000)), step) }
                     badReplies += 1
@@ -341,9 +331,10 @@ public final class Agent: @unchecked Sendable {
         return finish(.maxSteps, "Stopped after \(maxSteps) steps without finishing.", maxSteps)
     }
 
-    // MARK: - A backend that runs its own loop
+    // MARK: - Delegated loop
 
-    /// Counts what the tool host sees, so the limits the normal loop enforces still hold.
+    /// Counts calls seen by the tool host so a delegated run keeps the normal loop's limits. Locked because the host
+    /// calls back on its own threads.
     private final class DelegationCounters: @unchecked Sendable {
         private let lock = NSLock()
         private(set) var steps = 0, consecutiveErrors = 0, declines = 0
@@ -351,7 +342,7 @@ public final class Agent: @unchecked Sendable {
         let maxSteps: Int
         init(maxSteps: Int) { self.maxSteps = maxSteps }
 
-        /// A reason to refuse the next call, once a limit has been reached.
+        /// Returns a refusal message for the next call once a limit is reached, else nil.
         func refusal() -> String? {
             lock.lock(); defer { lock.unlock() }
             if let stopped { return "This task has been stopped (\(stopped.summary)). Do not call more tools; reply with where you got to." }
@@ -381,14 +372,14 @@ public final class Agent: @unchecked Sendable {
             onEvent?(.finished(r))
             return r
         }
-        // `finish` ends a loop that Claude runs itself, and it has its own way of searching a long list.
+        // Claude ends its own loop and has its own tool search, so `finish` and `tool_search` are not exposed.
         let names = Set(registry.specs.map(\.name)).subtracting(["finish", "tool_search"])
         let counters = DelegationCounters(maxSteps: maxSteps)
         let host = ToolHost(dispatcher: dispatcher, exposing: names)
         host.gate = { _ in counters.refusal() }
         host.beforeCall = { call in
-            // Counted first, on its own line: an optional call (`onEvent?(...)`) does not evaluate its arguments
-            // when there is no handler, and the step limit must hold whether or not anyone is watching.
+            // Must stay a separate statement: `onEvent?(...)` skips evaluating its arguments when `onEvent` is nil,
+            // which would silently disable the step limit.
             let step = counters.began()
             onEvent?(.step(step))
             onEvent?(.action(AgentAction(thought: "", tool: call.name, args: call.arguments)))
@@ -423,7 +414,7 @@ public final class Agent: @unchecked Sendable {
         return finish(.done, String(reply.prefix(2_000)), counters.steps)
     }
 
-    /// The instructions for a model that runs its own loop: the same rules, without the `finish` tool.
+    /// Returns the native system prompt adapted for a delegated run: no `finish`; failure replies start `COULD_NOT`.
     static func delegatedSystemPrompt(planning: Bool, profile: UserProfile = UserProfile()) -> String {
         systemPrompt(visible: [], hidden: [], native: true, planning: planning, profile: profile)
             .replacingOccurrences(of: "Use the tools you are given. Call independent lookups together; do the steps that change things one at a time.",
@@ -432,14 +423,13 @@ public final class Agent: @unchecked Sendable {
                                   with: "- When you are done, reply with the answer to their question, or one short sentence saying what you did. If you cannot finish, reply starting with COULD_NOT and say why.")
     }
 
-    // MARK: - One request, with tools
+    // MARK: - Single request with tools
 
-    /// Who is following the steps of the requests made in this task (`complete`): set it with `withValue` around a
-    /// request the user is watching, and each tool call arrives as `.action`, then `.actionEnded`. Unset (every request
-    /// in the background), a request's tool calls are seen only by the audit log.
+    /// Receives `.action`/`.actionEnded` for tool calls made by `complete` in this task. Bind it with `withValue`
+    /// around a request the user is watching; when unset, tool calls appear only in the audit log.
     @TaskLocal public static var requestEvents: (@Sendable (AgentEvent) -> Void)?
 
-    /// Added to a request's own instructions when it is sent with tools.
+    /// Appended to a request's system instructions when it is sent with tools.
     static let requestToolNote = """
         You also have tools: looking things up in what the user's memory holds, reading the screen, and any others you \
         are given. Use them only when they would make your answer better; you may answer straight away. Only looking is \
@@ -448,13 +438,12 @@ public final class Agent: @unchecked Sendable {
         format asked for, with nothing around it.
         """
 
-    /// Answers one request the way its caller asked (its own instructions and output format), letting the model use
-    /// this agent's tools on the way. A backend that runs its own loop is handed the request with the tool host; a model
-    /// with native tool calling gets a short loop; any other model is sent the request as it is, without tools. Every
-    /// call goes through this agent's dispatcher, so the permission rules, `readOnly`, hooks, redaction and the audit log
-    /// apply as they do in a run. Throws what the model throws, so callers keep their own error handling.
+    /// Answers one request in the caller's own format, letting the model use this agent's tools first. Backends with
+    /// their own loop get the request via the tool host (300 s limit); native-tool models get a loop of up to
+    /// `maxSteps` turns; other models get the request unchanged, without tools. Every call goes through this agent's
+    /// dispatcher (policy, `readOnly`, hooks, redaction, audit). Rethrows model errors.
     public func complete(_ request: CompletionRequest, maxSteps: Int = 12) async throws -> String {
-        // Read here, once: the tool host calls back on threads of its own, which do not see task-local values.
+        // Captured once: the tool host calls back on its own threads, which do not see task-local values.
         let onEvent = Self.requestEvents
         let state = AgentRunState(planning: false)
         let (registry, dispatcher) = makeToolbox(state: state, onEvent: nil, forRequest: true)
@@ -496,7 +485,7 @@ public final class Agent: @unchecked Sendable {
             let reply = try await model.completeWithTools(turn, tools: tools)
             if reply.stopReason == "refusal" { throw LLMError.badResponse("the model declined this request") }
             if reply.toolCalls.isEmpty { return reply.text }
-            // Cut off: a call in it may be incomplete, so none is run.
+            // Truncated reply: its tool calls may be incomplete, so none run.
             if reply.stopReason == "max_tokens" { throw LLMError.badResponse("the model's reply was cut off while it was calling a tool") }
             messages.append(.assistant(reply.text, toolCalls: reply.toolCalls, providerBlocks: reply.providerBlocks))
             var blocks: [ToolResultBlock] = []
@@ -515,11 +504,10 @@ public final class Agent: @unchecked Sendable {
 
     // MARK: - Tools
 
-    /// `forRequest`: the tools for one request (`complete`), which has its own output format and nobody to talk to:
-    /// no `ask_user`, checklist, plan, `tool_search` or `finish`.
+    /// Builds the registry and dispatcher. `forRequest` drops `conversationToolNames` (no user, caller-defined output).
     private func makeToolbox(state: AgentRunState, onEvent: (@Sendable (AgentEvent) -> Void)?, forRequest: Bool = false) -> (ToolRegistry, ToolDispatcher) {
         let registry = ToolRegistry()
-        // A model that runs its own loop sees what the tools return, if the user allowed it; an ordinary request's images are separate.
+        // Delegated runs get tool images only with `taskVision` (user opt-in); `vision` covers request images.
         let vision = model.capabilities.runsOwnLoop ? model.capabilities.taskVision : model.capabilities.vision
         for t in [MemoryTools.searchMemory(memory), MemoryTools.readItem(memory)] { registry.register(t) }
         if let computer { ComputerTools.make(computer: computer, memory: memory, vision: vision).forEach { registry.register($0) } }
@@ -543,7 +531,7 @@ public final class Agent: @unchecked Sendable {
             return .error("The user is not available to answer. Finish with COULD_NOT if you cannot continue without this.")
         })
 
-        // A checklist is worth its line in the prompt for a capable model, not for a small local one.
+        // Only for capable models (native or delegated); not worth the prompt space for small local ones.
         if usesNativeTools || model.capabilities.runsOwnLoop { registry.register(FunctionTool(ToolSpec(
             name: "todo_write", description: "keep a short checklist for a task with several steps; send the whole list each time",
             inputSchema: JSONSchema.object(["todos": JSONSchema.array(of: JSONSchema.object(["content": JSONSchema.string(), "status": JSONSchema.string(enum: ["pending", "in_progress", "completed"])], required: ["content", "status"]))], required: ["todos"]),
@@ -600,17 +588,16 @@ public final class Agent: @unchecked Sendable {
         let confirm = self.confirm, approval = options.approval
         let dispatcher = ToolDispatcher(
             registry: registry, policy: options.policy,
-            // A model that runs its own loop (hosted) never passes through the redacting wrapper on the way *in*:
-            // what its tools return goes straight to it, so the same scrub the MCP server applies is applied here.
+            // Delegated (hosted) runs bypass `RedactingModel` for tool results; redact here, as the MCP server does.
             hooks: [UntrustedContentHook()] + options.hooks + (model.capabilities.runsOwnLoop ? [OutputRedactionHook()] : []),
             approver: { request in
                 var request = request
-                // Sending what was just typed: the user sees the message itself, not only "press Send".
+                // For a send, show the drafted message text, not only "press Send".
                 if request.reason == RiskClassifier.reason, !["type", "set_value"].contains(request.call.name),
                    let draft = state.draft?.trimmingCharacters(in: .whitespacesAndNewlines), !draft.isEmpty {
                     request.description += "\nMessage: \u{201C}" + String(draft.prefix(1_000)) + "\u{201D}"
                 }
-                // The irreversibility backstop has always been shown bare; any other reason is shown with it.
+                // The irreversibility reason is implied; other reasons are appended.
                 let text = request.reason == RiskClassifier.reason ? request.description : "\(request.description)  (\(request.reason))"
                 onEvent?(.needsConfirmation(text))
                 if let approval { return await approval(request) }
@@ -630,7 +617,7 @@ public final class Agent: @unchecked Sendable {
         return (registry, dispatcher)
     }
 
-    // MARK: - Protocol
+    // MARK: - Prompt and JSON protocol
 
     static func parseAction(_ raw: String) -> AgentAction? {
         guard let obj = JSONExtract.firstObject(in: raw), let tool = obj["tool"] as? String, !tool.isEmpty else { return nil }
@@ -655,7 +642,7 @@ public final class Agent: @unchecked Sendable {
             you to get something done; decide from their words which it is and use only the tools it needs. You know \
             what their memory holds about them and, when computer tools are available, you can operate real apps.
             """
-        // Placed before the tools and rules, so "check memory first" can treat it as something already known.
+        // Before the tools and rules, so the "check the profile" rule can refer to it.
         if let about = profile.promptSection { intro += "\n\n" + about }
         let protocolText: String
         if native {

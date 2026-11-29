@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Apple-Intelligence-style glow, in white and gray: several strokes of the same shape, each a rotating angular
-/// gradient of the (monochrome) palette, with progressively wider lines and heavier blur, so the
-/// light has a crisp bright core and a soft halo. `phase` (seconds) drives the rotation and the
-/// slow drift of the color stops; pass a fixed value to get a still frame.
+/// An Apple Intelligence-style glow in grayscale: stacked strokes of `shape`, each a rotating angular gradient of
+/// `IntelligenceStyle.hexes`, progressively wider and blurrier for a crisp core and soft halo. `phase` (seconds)
+/// drives rotation and stop drift; a fixed value gives a still frame.
 public struct IntelligenceGlow<S: InsettableShape>: View {
     let shape: S
     var phase: Double
@@ -33,7 +32,7 @@ public struct IntelligenceGlow<S: InsettableShape>: View {
     }
 }
 
-/// The same glow, animated by the clock.
+/// `IntelligenceGlow` driven by `MotionClock`.
 public struct AnimatedGlow<S: InsettableShape>: View {
     let shape: S
     var intensity: Double
@@ -44,17 +43,15 @@ public struct AnimatedGlow<S: InsettableShape>: View {
     }
 }
 
-/// ChatGPT's "working on it" mark: a small solid white dot that breathes, in the caret's light
-/// (`Lumen`): its glow swells and fades with the breath. It is the only animated ornament the
-/// interface has, besides the shimmering status text.
+/// A breathing white "working" dot whose `Lumen` glow swells with each breath. Hidden from accessibility.
 public struct ThinkingDot: View {
     var size: CGFloat
     var phase: Double?
     public init(size: CGFloat = 12, phase: Double? = nil) { self.size = size; self.phase = phase }
 
-    public var body: some View { MotionClock(fixedPhase: phase) { dot($0) }.accessibilityHidden(true) }   // decoration
+    public var body: some View { MotionClock(fixedPhase: phase) { dot($0) }.accessibilityHidden(true) }
 
-    /// 0...1, a slow breath. Pure so it can be tested.
+    /// Returns the breath level (0...1) at time `t`.
     static func breath(_ t: Double) -> Double { 0.5 + 0.5 * sin(t * 3.0) }
 
     private func dot(_ t: Double) -> some View {
@@ -68,8 +65,7 @@ public struct ThinkingDot: View {
     }
 }
 
-/// Offload's mark: a white disc with a dark sparkle and a soft, steady halo of the caret's light
-/// (`Lumen`), for the sidebar and the welcome and done screens.
+/// Offload's mark: a white disc with a black sparkle and a steady `Lumen` halo. Hidden from accessibility.
 public struct AppMark: View {
     var size: CGFloat
     public init(size: CGFloat = 56) { self.size = size }
@@ -81,8 +77,7 @@ public struct AppMark: View {
     }
 }
 
-/// Text with a band of light sweeping across it — Apple's "working on it" treatment. The letters the
-/// band lights up glow with the caret's light (`Lumen`), so the light seems to pass through the text.
+/// Text with a band of light sweeping across it; the lit letters carry the `Lumen` glow.
 public struct ShimmerText: View {
     var text: String
     var font: Font
@@ -92,7 +87,7 @@ public struct ShimmerText: View {
     public var body: some View { MotionClock(fixedPhase: phase) { render($0) } }
 
     private func render(_ t: Double) -> some View {
-        let sweep = (t.truncatingRemainder(dividingBy: 1.8)) / 1.8 * 1.6 - 0.3   // -0.3 ... 1.3
+        let sweep = (t.truncatingRemainder(dividingBy: 1.8)) / 1.8 * 1.6 - 0.3   // -0.3...1.3 every 1.8 s
         return Text(text).font(font).foregroundStyle(.white.opacity(0.42))
             .overlay {
                 LinearGradient(stops: [

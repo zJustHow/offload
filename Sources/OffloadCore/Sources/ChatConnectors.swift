@@ -1,6 +1,6 @@
 import Foundation
 
-/// One message, source-independent.
+/// One chat message, independent of the source app.
 public struct ChatLine: Sendable, Equatable {
     public var rowID: Int64
     public var date: Date
@@ -11,15 +11,16 @@ public struct ChatLine: Sendable, Equatable {
     }
 }
 
+/// A chat the user can opt into, with its message count.
 public struct ChatSummary: Sendable, Equatable {
-    public var id: String       // opaque id used for selection
+    public var id: String       // opaque ID stored in the config when selected
     public var name: String
     public var isGroup: Bool
     public var messageCount: Int
 }
 
-/// Splits a chat into conversation windows: a new window starts after a long silence or when the
-/// current one is full. Windows are the unit of analysis, so each fits the small on-device model.
+/// Splits a chat into conversation windows, each indexed as one item. A window ends after a silence longer than `gap`
+/// seconds or when adding a message would exceed `maxChars`; single messages are truncated to `maxMessageChars`.
 public enum ChatWindowing {
     public static func windows(_ lines: [ChatLine], maxChars: Int = 4_000, gap: TimeInterval = 8 * 3_600, maxMessageChars: Int = 600) -> [[ChatLine]] {
         var windows: [[ChatLine]] = []
@@ -38,32 +39,32 @@ public enum ChatWindowing {
         return windows
     }
 
+    /// Formats a window as `Sender: text` lines.
     public static func render(_ window: [ChatLine]) -> [String] { window.map { "\($0.sender): \($0.text)" } }
 }
 
-/// Reading a database that another app has open: copy it (with its write-ahead log) and read the
-/// copy, so the source app is never blocked and nothing is ever written to the original.
+/// Opens a database another app has open by copying it (with its WAL and shared-memory files) to a private temporary
+/// directory, so the owning app is never blocked and the original is never written.
 enum DatabaseSnapshot {
     private static let counter = NSLock()
     nonisolated(unsafe) private static var opened = 0
-    /// How many copies have been made in this process (a database can be gigabytes; tests assert
-    /// that a run copies each source once, not once per item).
+    /// Number of copies made in this process. Databases can be gigabytes, so tests assert one copy per run, not per
+    /// item.
     static var openCount: Int { counter.lock(); defer { counter.unlock() }; return opened }
 
-    /// What a failed copy means for the person using the app.
+    /// User-relevant cause of a failed copy.
     enum CopyFailure: Equatable {
-        /// The file is not there (the app that owns it is not installed, or never ran).
+        /// The file does not exist (the owning app is not installed or has never run).
         case missing
-        /// The system refused: for these databases that is almost always Full Disk Access.
+        /// Access was refused; for these databases that almost always means missing Full Disk Access.
         case denied
-        /// Anything else (disk full, I/O error): not something a permission switch fixes.
+        /// Any other failure (disk full, I/O error), not fixable by granting a permission.
         case other
     }
 
-    /// Tells the cases apart by the error itself, not by looking at the path first: a file inside a
-    /// protected folder can look absent to a process that is not allowed to see it, and that must
-    /// still be reported as a permission problem. A refused read surfaces as Cocoa 513 over POSIX
-    /// EPERM, an absent file as Cocoa 260 over POSIX ENOENT (checked on macOS 27).
+    /// Classifies by the error chain rather than by checking the path first: a file in a protected folder can look
+    /// absent to a process without access, and that must still be reported as a permission problem. On macOS 27 a
+    /// refused read is Cocoa 513 over POSIX EPERM; a missing file is Cocoa 260 over POSIX ENOENT.
     static func classify(_ error: Error) -> CopyFailure {
         var chain: [NSError] = []
         var next: NSError? = error as NSError
@@ -82,6 +83,7 @@ enum DatabaseSnapshot {
         return .other
     }
 
+    /// Copies `url` and opens the copy. `cleanup` deletes the copy.
     static func open(_ url: URL) throws -> (db: Database, cleanup: () -> Void) {
         counter.lock(); opened += 1; counter.unlock()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("offload-snap-\(UUID().uuidString)")
@@ -107,10 +109,9 @@ enum DatabaseSnapshot {
     }
 }
 
-/// One copy of a source database, shared by `list()` and the `load()` calls that follow it.
-/// `list()` takes a fresh copy (so changes since the last run are seen); `load()` reuses it, which
-/// both avoids copying a possibly huge file once per item and guarantees an item's content matches
-/// the fingerprint it was listed with. The copy is deleted when the connector goes away.
+/// One database copy shared by `list()` and the `load()` calls after it. `list()` takes a fresh copy; `load()` reuses
+/// it, which avoids copying a large file per item and guarantees content matches the listed fingerprint. The copy is
+/// deleted on deinit.
 final class SnapshotBox: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
@@ -119,7 +120,7 @@ final class SnapshotBox: @unchecked Sendable {
     init(url: URL) { self.url = url }
     deinit { current?.cleanup() }
 
-    /// Drops the old copy and takes a new one.
+    /// Deletes the current copy and makes a new one.
     func refresh() throws -> Database {
         lock.lock(); defer { lock.unlock() }
         current?.cleanup(); current = nil
@@ -127,7 +128,7 @@ final class SnapshotBox: @unchecked Sendable {
         return current!.db
     }
 
-    /// The current copy, taking one if there is none yet.
+    /// Returns the current copy, making one if needed.
     func database() throws -> Database {
         lock.lock(); defer { lock.unlock() }
         if let c = current { return c.db }
@@ -136,7 +137,7 @@ final class SnapshotBox: @unchecked Sendable {
     }
 }
 
-/// Conversation windows per chat, computed once per `list()` and reused by `load()`.
+/// Caches each chat's conversation windows, computed once per `list()` and reused by `load()`.
 final class ChatCache: @unchecked Sendable {
     typealias Chat = (info: ConversationInfo, windows: [[ChatLine]])
     let snapshot: SnapshotBox
@@ -145,6 +146,7 @@ final class ChatCache: @unchecked Sendable {
 
     init(url: URL) { snapshot = SnapshotBox(url: url) }
 
+    /// Clears the cache and takes a fresh database copy.
     func reset() throws -> Database {
         lock.lock(); memo = [:]; lock.unlock()
         return try snapshot.refresh()
@@ -161,6 +163,7 @@ final class ChatCache: @unchecked Sendable {
 
 // MARK: - iMessage
 
+/// Reads the selected chats from Messages' `chat.db`. Requires Full Disk Access.
 public struct IMessageConnector: Connector {
     public let databaseURL: URL
     public let selectedChatIDs: Set<String>
@@ -176,7 +179,7 @@ public struct IMessageConnector: Connector {
         self.databaseURL = databaseURL; self.selectedChatIDs = selectedChatIDs; self.cache = ChatCache(url: databaseURL)
     }
 
-    /// Chats available for the user to opt into. Reads names and counts only, never message text.
+    /// Lists chats the user can opt into. Reads names and counts only, never message text.
     public static func listChats(databaseURL: URL = defaultDatabase) throws -> [ChatSummary] {
         let (db, cleanup) = try DatabaseSnapshot.open(databaseURL)
         defer { cleanup() }
@@ -191,7 +194,7 @@ public struct IMessageConnector: Connector {
     }
 
     public func list() async throws -> [WorkItemRef] {
-        _ = try cache.reset()   // one fresh copy for the whole run
+        _ = try cache.reset()   // one fresh copy per run
         var refs: [WorkItemRef] = []
         for chat in selectedChatIDs.sorted() {
             let (info, windows) = try cache.chat(chat) { try Self.read(chat, in: $0, maxChars: maxWindowChars) }
@@ -206,7 +209,7 @@ public struct IMessageConnector: Connector {
     }
 
     public func load(_ ref: WorkItemRef) async throws -> ItemContent {
-        // key = "<chat guid>#<first rowid>"
+        // Key format: "<chat guid>#<first rowid>".
         let parts = ref.key.components(separatedBy: "#")
         guard parts.count == 2, let first = Int64(parts[1]) else { throw ConnectorError.unreadable("bad key") }
         let (info, windows) = try cache.chat(parts[0]) { try Self.read(parts[0], in: $0, maxChars: maxWindowChars) }
@@ -228,7 +231,7 @@ public struct IMessageConnector: Connector {
             ORDER BY m.ROWID
             """, [.text(chatID)]
         ) { r -> ChatLine? in
-            // Newer macOS versions leave `text` empty and keep the body in a typedstream blob.
+            // Newer macOS versions leave `text` empty and store the body in the `attributedBody` typedstream.
             var text = r.optText(4) ?? ""
             if text.isEmpty { text = TypedStream.extractText(from: r.blob(5)) ?? "" }
             text = text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -238,16 +241,16 @@ public struct IMessageConnector: Connector {
         return (ConversationInfo(name: row.0, isGroup: row.1 == 43), ChatWindowing.windows(lines, maxChars: maxChars))
     }
 
-    /// iMessage stores nanoseconds since 2001-01-01 on modern macOS and seconds on old versions.
+    /// Converts an iMessage date: nanoseconds since 2001-01-01 on modern macOS, seconds on older versions.
     static func appleDate(_ raw: Double) -> Date {
         let seconds = raw > 1_000_000_000_000 ? raw / 1_000_000_000 : raw
         return Date(timeIntervalSinceReferenceDate: seconds)
     }
 }
 
-/// Minimal reader for the `attributedBody` typedstream blob: finds the `NSString` payload.
-/// Layout after the class name: `0x01 0x94 0x84 0x01 0x2B`, then a length (one byte, or `0x81`
-/// followed by a little-endian UInt16, or `0x82` + UInt32), then that many UTF-8 bytes.
+/// Minimal reader for the `attributedBody` typedstream blob that extracts the `NSString` payload. After the class name
+/// come `0x01 0x94 0x84 0x01 0x2B`, a length (one byte; or `0x81` + little-endian UInt16; or `0x82` + UInt32), then
+/// that many UTF-8 bytes.
 enum TypedStream {
     static func extractText(from data: Data) -> String? {
         guard !data.isEmpty else { return nil }
@@ -255,7 +258,7 @@ enum TypedStream {
         let marker = Array("NSString".utf8)
         guard let at = find(marker, in: bytes) else { return nil }
         var i = at + marker.count
-        // Skip the class-hierarchy bytes up to the "+" (0x2B) string tag.
+        // Skip class-hierarchy bytes up to the "+" (0x2B) string tag, giving up after 24 bytes.
         while i < bytes.count, bytes[i] != 0x2B { i += 1; if i - at > 24 { return nil } }
         i += 1
         guard i < bytes.count else { return nil }
@@ -275,10 +278,9 @@ enum TypedStream {
 
 // MARK: - WhatsApp (macOS app database)
 
-/// Reads the WhatsApp desktop app's local database. NOTE: the table and column names below come
-/// from the app's Core Data schema as commonly documented and could not be verified against a real
-/// database in this build environment; the connector is covered by tests against a fixture that
-/// follows that schema, so a schema change would show up as a read error rather than wrong data.
+/// Reads the selected chats from the WhatsApp desktop app's database. The table and column names follow the commonly
+/// documented Core Data schema and have not been verified against a real database; tests use a fixture with that
+/// schema, so a schema change surfaces as a read error rather than wrong data.
 public struct WhatsAppConnector: Connector {
     public let databaseURL: URL
     public let selectedChatIDs: Set<String>
@@ -297,6 +299,7 @@ public struct WhatsAppConnector: Connector {
         self.databaseURL = databaseURL; self.selectedChatIDs = selectedChatIDs; self.cache = ChatCache(url: databaseURL)
     }
 
+    /// Lists chats the user can opt into. Reads names and counts only, never message text.
     public static func listChats(databaseURL: URL = defaultDatabase) throws -> [ChatSummary] {
         let (db, cleanup) = try DatabaseSnapshot.open(databaseURL)
         defer { cleanup() }

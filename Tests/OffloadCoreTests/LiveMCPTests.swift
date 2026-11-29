@@ -1,9 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// Calls tools of a real MCP server this code did not write: Claude Code's own (`claude mcp serve`).
-/// Skipped unless `OFFLOAD_LIVE_MCP=1` and the `claude` command is installed. It only reads a file in a
-/// folder the test creates; nothing else is touched.
+/// Calls a real third-party MCP server, `claude mcp serve`. Opt-in with OFFLOAD_LIVE_MCP=1; needs the `claude`
+/// command. Only reads a file in a temporary folder the test creates.
 final class LiveMCPTests: XCTestCase {
     var dir: URL!
 
@@ -38,7 +37,7 @@ final class LiveMCPTests: XCTestCase {
         XCTAssertTrue(read.output.text.contains("external source"), "labelled as data")
         XCTAssertEqual(asked.value, ["mcp__claude__Read"], "the server did not say Read is read-only, so it asked (once so far)")
 
-        // Numbers the model sends as text are repaired to the integers the server's schema asks for.
+        // Numeric strings are coerced to the integers the server's schema declares.
         let second = await d.dispatch(ToolCall(name: "mcp__claude__Read", arguments: ["file_path": .string(file), "offset": "2", "limit": "1"]))
         XCTAssertEqual(second.outcome, .ran, second.output.text)
         XCTAssertTrue(second.output.text.contains("second line"), second.output.text)
@@ -54,7 +53,7 @@ final class LiveMCPTests: XCTestCase {
         let invalid = await d.dispatch(ToolCall(name: "mcp__claude__Read", arguments: [:]))
         XCTAssertEqual(invalid.outcome, .invalid, "the server's own schema rejects it before a request is sent")
 
-        // A rule that allows the whole server means no question is asked.
+        // An allow rule for the whole server suppresses the approval prompt.
         asked.mutate { $0.removeAll() }
         let quiet = ToolDispatcher(registry: registry, policy: PermissionPolicy(mode: .act, allow: [PermissionRule("mcp__claude__*")]), approver: { asked.append($0.spec.name); return true })
         let again = await quiet.dispatch(ToolCall(name: "mcp__claude__Read", arguments: ["file_path": .string(file)]))

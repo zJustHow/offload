@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The first-run guide: eight short screens, each with one job.
+/// The first-run guide: one screen per `OnboardingModel.Step`, sliding with the direction of travel (fading under
+/// Reduce Motion).
 public struct OnboardingView: View {
     @ObservedObject var model: OnboardingModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,7 +31,7 @@ public struct OnboardingView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    // MARK: chrome
+    // MARK: - Chrome
 
     private var header: some View {
         HStack {
@@ -229,8 +230,8 @@ private struct ModelsScreen: View {
     }
 }
 
-/// Brings what ChatGPT or Claude already remember about the user into their profile: ask one of them for a summary,
-/// paste the answer. Optional; it ends up on the Profile page in Settings either way.
+/// Optional step that imports what ChatGPT or Claude remember about the user: ask one for a summary, paste the
+/// answer. The result is the profile summary, also editable in Settings > Profile.
 private struct AboutYouScreen: View {
     @ObservedObject var model: OnboardingModel
     var body: some View {
@@ -245,7 +246,7 @@ private struct AboutYouScreen: View {
                 }
                 .buttonStyle(QuietButtonStyle()).padding(.leading, 38)
                 step(2, "Paste the answer here", "Read it first: what you keep is given to the assistant with every request.")
-                // A growing text field rather than a TextEditor: it draws in SwiftUI, so the screen can be rendered and checked.
+                // A vertically growing TextField rather than a TextEditor.
                 ScrollView {
                     TextField("", text: $model.summary, prompt: Text("Paste what ChatGPT or Claude wrote about you").foregroundStyle(Theme.tertiary), axis: .vertical)
                         .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.text)

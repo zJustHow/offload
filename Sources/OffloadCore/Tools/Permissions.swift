@@ -1,11 +1,7 @@
 import Foundation
 
-/// What the session as a whole is allowed to do without asking.
-///
-/// `readOnly`, `write` and `act` are privilege tiers: the session may use tools up to that tier
-/// freely. `prompt` and `allow` are *modes of asking*, not tiers: `prompt` asks about everything
-/// (even a lookup), `allow` asks about nothing. They are never ranked against a tier, which is the
-/// mistake that makes a permission ladder auto-allow every tool.
+/// What the session may do without asking. `readOnly`, `write` and `act` let tools up to that tier run freely;
+/// `prompt` asks about everything and `allow` about nothing. Asking modes are never ranked against tiers.
 public enum PermissionMode: String, Codable, Sendable, CaseIterable {
     case readOnly = "read-only"
     case write
@@ -29,8 +25,8 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// `name`, `prefix*`, or `name(pattern)` where `pattern` (with `*` wildcards) is matched against
-/// every text argument of the call: `open_url(https://example.com/*)`, `mcp__notes__*`.
+/// `name`, `prefix*`, or `name(pattern)`, where `pattern` must match some scalar argument:
+/// `open_url(https://example.com/*)`, `mcp__notes__*`. Names match case-insensitively, patterns case-sensitively.
 public struct PermissionRule: Sendable, Equatable, Codable {
     public let raw: String
     let tool: String
@@ -79,12 +75,9 @@ public enum PermissionDecision: Sendable, Equatable {
     case deny(reason: String)
 }
 
-/// Decides whether one tool call runs, needs the user's say-so, or is refused.
-///
-/// Order, first match wins: a denied tool name; a `deny` rule; a hook's deny, then ask; an `ask`
-/// rule; then either an `allow` rule or the session mode covering the call's tier lets it run.
-/// Anything left either asks (the session is `prompt`, or is one step short of the tier needed) or
-/// is refused (a read-only session asked to act).
+/// Decides whether a call runs, asks, or is refused. First match wins: disabled tool; `deny` rule; hook override;
+/// `ask` rule; mode two tiers short (refuse); `.always` approval (ask); `allow` rule or covering mode (run); `prompt`
+/// mode or one tier short (ask); otherwise refuse. An `allow` rule skips the two-tier and `.always` steps.
 public struct PermissionPolicy: Sendable, Equatable, Codable {
     public var mode: PermissionMode
     public var allow: [PermissionRule]
@@ -96,7 +89,7 @@ public struct PermissionPolicy: Sendable, Equatable, Codable {
         self.mode = mode; self.allow = allow; self.deny = deny; self.ask = ask; self.deniedTools = deniedTools
     }
 
-    /// Looks things up, changes nothing, asks nothing.
+    /// Lookups run; `write` asks; `act` is refused.
     public static let readOnly = PermissionPolicy(mode: .readOnly)
 
     public init(from decoder: Decoder) throws {
@@ -126,8 +119,7 @@ public struct PermissionPolicy: Sendable, Equatable, Codable {
         }
         if let rule = ask.first(where: { $0.matches(call) }) { return .ask(reason: "the rule '\(rule.raw)' asks for approval") }
         let granted = allow.first(where: { $0.matches(call) }) != nil
-        // A session two tiers short of what the tool needs refuses it outright, whatever the tool's approval policy:
-        // a read-only session is not asked to approve something that acts.
+        // A read-only session is never asked to approve an action.
         if !granted, let have = mode.tier, tier.rank - have.rank >= 2 {
             return .deny(reason: "'\(call.name)' needs \(tier.rawValue) access, which this session does not have (\(mode.rawValue))")
         }
@@ -136,7 +128,6 @@ public struct PermissionPolicy: Sendable, Equatable, Codable {
         }
         if granted || mode.covers(tier) { return .allow }
 
-        // Not covered. A session one step short of the tier can ask; a stricter one refuses.
         if mode == .prompt { return .ask(reason: "'\(call.name)' needs your approval") }
         if let have = mode.tier, tier.rank - have.rank == 1 {
             return .ask(reason: "'\(call.name)' needs \(tier.rawValue) access; this session has \(have.rawValue)")

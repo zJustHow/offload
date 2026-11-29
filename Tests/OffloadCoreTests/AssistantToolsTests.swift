@@ -1,7 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// Web access, note editing and how the assistant is assembled from the user's settings.
+/// Web access (URL policy, fetch, search) and building the assistant from the user's settings.
 final class AssistantToolsTests: XCTestCase {
     var base: URL!
     override func setUp() async throws {
@@ -10,7 +10,7 @@ final class AssistantToolsTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 
-    // MARK: Which addresses may be read
+    // MARK: URL policy
 
     func testAddressesIntoTheLocalNetworkAreRefusedInEverySpelling() {
         let policy = WebPolicy()
@@ -101,6 +101,40 @@ final class AssistantToolsTests: XCTestCase {
         XCTAssertTrue(DuckDuckGoSearch.parse("<html>layout changed</html>").isEmpty)
     }
 
+    /// A redirect is checked like the first address: one into the local network is not followed.
+    func testRedirectsIntoTheLocalNetworkAreNotFollowed() {
+        let transport = URLSessionWebTransport(policy: WebPolicy())
+        let task = URLSession.shared.dataTask(with: URL(string: "https://93.184.216.34/")!)
+        let response = HTTPURLResponse(url: URL(string: "https://93.184.216.34/")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
+        func follows(_ address: String) -> Bool {
+            var next: URLRequest?
+            transport.urlSession(.shared, task: task, willPerformHTTPRedirection: response,
+                                 newRequest: URLRequest(url: URL(string: address)!)) { next = $0 }
+            return next != nil
+        }
+        XCTAssertFalse(follows("http://127.0.0.1:8080/admin"))
+        XCTAssertFalse(follows("http://192.168.1.1/"))
+        XCTAssertFalse(follows("http://[::1]/"))
+        XCTAssertTrue(follows("https://93.184.216.34/next"), "a public address is followed")
+    }
+
+    /// An unrecognized page is an error, not "No results.", so a broken scraper is not mistaken for an empty search.
+    func testAnUnrecognizedSearchPageIsAnErrorButARealEmptySearchIsNot() async {
+        func page(_ html: String) -> [String: WebResponse] {
+            let url = "https://html.duckduckgo.com/html/?q=swift%20language"
+            return [url: WebResponse(url: URL(string: url)!, status: 200, contentType: "text/html", data: Data(html.utf8))]
+        }
+        let changed = ToolDispatcher(registry: webTools(pages: page("<html>layout changed</html>")), policy: PermissionPolicy(mode: .act), approver: { _ in true })
+        let broken = await changed.dispatch(ToolCall(name: "web_search", arguments: ["query": "swift language"]))
+        XCTAssertTrue(broken.output.isError, broken.output.text)
+        XCTAssertTrue(broken.output.text.contains("not recognized"), broken.output.text)
+
+        let empty = ToolDispatcher(registry: webTools(pages: page(#"<div class="no-results">No results.</div>"#)), policy: PermissionPolicy(mode: .act), approver: { _ in true })
+        let none = await empty.dispatch(ToolCall(name: "web_search", arguments: ["query": "swift language"]))
+        XCTAssertFalse(none.output.isError)
+        XCTAssertEqual(none.output.text, "No results.")
+    }
+
     // MARK: Assembly from the user's settings
 
     func runtime(_ cfg: OffloadConfig, model: LanguageModel) throws -> Runtime {
@@ -149,6 +183,18 @@ final class AssistantToolsTests: XCTestCase {
 
         let off = await rt.makeAgent(computer: nil, confirm: { _ in true }, overrides: { var o = AssistantOverrides(); o.useMCP = false; return o }())
         XCTAssertNil(off.notice, "--no-mcp skips the apps entirely")
+        await rt.shutdownAssistantTools()
+    }
+
+    func testARequiredAppThatFailsWithholdsEveryApp() async throws {
+        let script = try writeStubMCPServer(into: base)
+        var cfg = OffloadConfig()
+        cfg.mcpServers = [MCPServerConfig(name: "stub", command: script, readOnly: true),
+                          MCPServerConfig(name: "ghost", command: "/nonexistent/server", required: true)]
+        let rt = try runtime(cfg, model: MockModel { _ in "" })
+        let extras = await rt.assistantExtras()
+        XCTAssertFalse(extras.tools.contains { $0.spec.name.hasPrefix("mcp__") }, "no partial set of apps")
+        XCTAssertTrue(extras.notice?.contains("required app") == true && extras.notice?.contains("ghost") == true, extras.notice ?? "nil")
         await rt.shutdownAssistantTools()
     }
 

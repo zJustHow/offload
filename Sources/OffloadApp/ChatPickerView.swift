@@ -2,7 +2,7 @@ import OffloadCore
 import OffloadUI
 import SwiftUI
 
-/// Chooses which conversations may be read. Nothing from a chat that is not ticked here is ever read.
+/// Lets the user pick which Messages and WhatsApp chats may be read; unticked chats are never read.
 struct ChatPickerView: View {
     @ObservedObject var model: AppModel
     @State private var imessage: [ChatSummary] = []

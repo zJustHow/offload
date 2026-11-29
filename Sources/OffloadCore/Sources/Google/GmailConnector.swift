@@ -1,9 +1,8 @@
 import Foundation
 
-/// How a Google call reacts to a per-minute quota error: wait, then try again, up to `maxRetries`
-/// times. This is Google's own advice (truncated exponential backoff). The wait is shared: while
-/// one request is backing off, every other request on the same connector waits too, so six
-/// concurrent workers do not all retry at the same instant.
+/// Retry policy for Google per-minute quota errors: truncated exponential backoff with jitter (Google's
+/// recommendation), up to `maxRetries` times. The wait is shared through `RateGate`, so concurrent requests on one
+/// connector all pause instead of retrying at the same instant.
 public struct GoogleRetryPolicy: Sendable {
     public var maxRetries: Int
     public var baseDelay: TimeInterval
@@ -18,8 +17,8 @@ public struct GoogleRetryPolicy: Sendable {
         self.maxRetries = maxRetries; self.baseDelay = baseDelay; self.maxDelay = maxDelay; self.jitter = jitter; self.sleep = sleep
     }
 
-    /// 2, 4, 8, 16, 32, 32 seconds by default (about a minute and a half in all), which outlasts
-    /// the one-minute quota window. A `Retry-After` from Google wins when it asks for longer.
+    /// Returns the delay in seconds before retry `n`: by default 2, 4, 8, 16, 32, 32 (about 90 s in total, outlasting
+    /// the one-minute quota window), plus jitter. A longer `retryAfter` wins, capped at 120 s.
     func delay(retry n: Int, retryAfter: TimeInterval?) -> TimeInterval {
         let backoff = min(baseDelay * pow(2, Double(n)), maxDelay) + Double.random(in: 0...max(0, jitter))
         return max(backoff, min(retryAfter ?? 0, 120))
@@ -28,15 +27,14 @@ public struct GoogleRetryPolicy: Sendable {
     public static let standard = GoogleRetryPolicy()
 }
 
-/// The time before which no request on this connector should start (set when Google says "slow down").
+/// Shared pause: no request on the connector starts before `resumeAt`, which is set on a quota error.
 actor RateGate {
     private var resumeAt = Date.distantPast
     func pause(for seconds: TimeInterval) { resumeAt = max(resumeAt, Date().addingTimeInterval(seconds)) }
     func remaining() -> TimeInterval { max(0, resumeAt.timeIntervalSinceNow) }
 }
 
-/// Shared Google REST plumbing: bearer auth, one automatic refresh on 401, back-off on quota
-/// errors, readable errors.
+/// Google REST client: bearer auth, one forced token refresh on 401, backoff on quota errors, readable errors.
 struct GoogleAPI {
     let auth: GoogleAuth
     let transport: HTTPTransport
@@ -50,8 +48,8 @@ struct GoogleAPI {
     func get(_ url: String, query: [URLQueryItem] = []) async throws -> [String: Any] {
         var comps = URLComponents(string: url)!
         if !query.isEmpty { comps.queryItems = query }
-        var forceRefresh = false, refreshedOnce = false   // one forced token refresh per call
-        var retries = 0                                   // quota back-offs so far
+        var forceRefresh = false, refreshedOnce = false   // at most one forced token refresh per call
+        var retries = 0                                   // quota backoffs so far
         while true {
             let wait = await gate.remaining()
             if wait > 0 { try await retry.sleep(wait) }
@@ -59,7 +57,7 @@ struct GoogleAPI {
             req.setValue("Bearer \(try await auth.accessToken(forceRefresh: forceRefresh))", forHTTPHeaderField: "Authorization")
             forceRefresh = false
             let (data, resp) = try await transport.send(req)
-            if resp.statusCode == 401, !refreshedOnce { refreshedOnce = true; forceRefresh = true; continue }   // expired token: refresh once and retry
+            if resp.statusCode == 401, !refreshedOnce { refreshedOnce = true; forceRefresh = true; continue }
             let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             if resp.statusCode == 200 { return obj }
             let error = obj["error"] as? [String: Any]
@@ -79,9 +77,8 @@ struct GoogleAPI {
         }
     }
 
-    /// A quota error that waiting fixes: HTTP 429, or a 403 that names a rate limit or a per-minute
-    /// quota. A disabled API, a missing permission or a *daily* limit is a 403 too, and waiting a
-    /// few seconds would not help, so those are reported at once.
+    /// Returns true for quota errors that waiting fixes: HTTP 429, or a 403 naming a rate limit or per-minute quota.
+    /// Other 403s (disabled API, missing permission, daily limit) are not retried.
     static func isRateLimited(status: Int, error: [String: Any]?, message: String) -> Bool {
         if status == 429 { return true }
         guard status == 403 else { return false }
@@ -94,12 +91,12 @@ struct GoogleAPI {
     }
 }
 
-/// Reads Gmail through the Gmail REST API with the read-only scope. Raw mail is fetched to this Mac
-/// and indexed like any other source; nothing is sent to a third party.
+/// Reads Gmail through the REST API with the read-only scope. Mail is fetched to this Mac and indexed locally; nothing
+/// goes to a third party.
 ///
-/// `list()` is cheap after the first run: message ids come from one query, and a message's date and
-/// subject (needed to order work newest-first) are fetched only for ids not seen before, then
-/// cached on disk. A message never changes once delivered, so its id doubles as its fingerprint.
+/// After the first run `list()` is cheap: IDs come from one paged query, and date and subject (used to order work
+/// newest first) are fetched only for unseen IDs and cached at `cacheURL`. Messages are immutable, so the ID doubles as
+/// the fingerprint.
 public struct GmailConnector: Connector {
     public let kind: SourceKind = .mail
     public let bucket = "gmail"
@@ -118,7 +115,7 @@ public struct GmailConnector: Connector {
 
     struct Meta: Codable { var date: Double; var subject: String }
 
-    /// Collects metadata as it arrives, so a failure part-way keeps what was already fetched.
+    /// Collects metadata as it arrives, so a mid-way failure keeps what was already fetched.
     actor MetadataCollector {
         private(set) var found: [String: Meta] = [:]
         private(set) var gone: Set<String> = []
@@ -145,16 +142,15 @@ public struct GmailConnector: Connector {
         do {
             try await fetchMetadata(missing, into: collector)
         } catch {
-            // Keep what did arrive: the next run only has to fetch the rest, so a quota error on a
-            // large mailbox makes progress each time instead of starting over forever.
+            // Save partial results so a quota error on a large mailbox still makes progress across runs.
             for (id, meta) in await collector.found { cache[id] = meta }
             saveCache(cache.filter { ids.contains($0.key) })
             throw error
         }
         for (id, meta) in await collector.found { cache[id] = meta }
-        let gone = await collector.gone                         // deleted between the listing and the fetch
+        let gone = await collector.gone                         // deleted between listing and fetch
         ids = ids.filter { !gone.contains($0) }
-        saveCache(cache.filter { ids.contains($0.key) })   // pruned to what still matches the query
+        saveCache(cache.filter { ids.contains($0.key) })   // pruned to IDs that still match the query
 
         return ids.map { id in
             let m = cache[id]
@@ -172,7 +168,7 @@ public struct GmailConnector: Connector {
         return .text("From: \(parsed.from)\nTo: \(parsed.to)\nSubject: \(parsed.subject)\n\n\(body)")
     }
 
-    // MARK: metadata with bounded concurrency
+    // MARK: - Metadata (bounded concurrency)
 
     private func fetchMetadata(_ ids: [String], into collector: MetadataCollector) async throws {
         var next = 0
@@ -189,7 +185,7 @@ public struct GmailConnector: Connector {
                             .first { ($0["name"] as? String)?.lowercased() == "subject" }?["value"] as? String ?? ""
                         await collector.add(id, Meta(date: millis / 1000, subject: EMLXParser.decodeWords(subject)))
                     } catch ConnectorError.unreadable(let why) where why == "not found" {
-                        await collector.markGone(id)   // deleted since it was listed: not an error for the rest
+                        await collector.markGone(id)   // deleted since listing; not an error
                     }
                 }
             }
@@ -205,17 +201,16 @@ public struct GmailConnector: Connector {
     private func saveCache(_ c: [String: Meta]) {
         guard let url = cacheURL else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // Not `.completeFileProtection`: that class refuses writes while the screen is locked, which
-        // is exactly when the nightly run happens, and `try?` would hide the failure. Owner-only
-        // permissions plus FileVault protect the file at rest.
+        // Not `.completeFileProtection`: it refuses writes while the screen is locked, which is when the nightly run
+        // happens, and `try?` would hide the failure. Owner-only permissions plus FileVault protect it at rest.
         guard let d = try? JSONEncoder().encode(c), (try? d.write(to: url, options: .atomic)) != nil else { return }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
 
     }
 }
 
-/// Turns Gmail's already-structured message payload into text: plain parts preferred, HTML
-/// stripped as a fallback, attachments ignored, quoted reply history removed.
+/// Converts a Gmail `format=full` message payload to text: prefers plain parts, falls back to stripped HTML, ignores
+/// attachments and removes quoted replies.
 enum GmailParser {
     struct Parsed { var from: String; var to: String; var subject: String; var body: String }
 
@@ -233,7 +228,7 @@ enum GmailParser {
     }
 
     private static func collect(_ part: [String: Any], plain: inout [String], html: inout [String]) {
-        if let name = part["filename"] as? String, !name.isEmpty { return }   // an attachment
+        if let name = part["filename"] as? String, !name.isEmpty { return }   // attachment
         let mime = (part["mimeType"] as? String ?? "").lowercased()
         if let children = part["parts"] as? [[String: Any]] { for c in children { collect(c, plain: &plain, html: &html) }; return }
         guard let data = (part["body"] as? [String: Any])?["data"] as? String, let bytes = decodeBase64URL(data) else { return }

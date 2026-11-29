@@ -1,22 +1,19 @@
 import Foundation
 
-/// The single persistence facade: items and their raw chunks (with lexical + vector indexes). All
-/// index maintenance happens here so that callers
-/// cannot leave the lexical tables out of sync with the content tables.
+/// The persistence facade for items, chunks and their indexes; owning all index maintenance keeps them in sync.
 public final class KnowledgeStore: @unchecked Sendable {
     public let db: Database
     public let tokenizer: LexicalTokenizer
 
-    /// Bumped on every write that can change vector search results; `VectorIndex` uses it to
-    /// know when its in-memory matrices are stale.
-    public private(set) var vectorGeneration = 0
+    /// Bumped on writes that can change vector results; `VectorIndex` uses it to detect stale matrices.
+    public var vectorGeneration: Int { genLock.lock(); defer { genLock.unlock() }; return _vectorGeneration }
+    private var _vectorGeneration = 0
     private let genLock = NSLock()
 
     public init(db: Database, tokenizer: LexicalTokenizer? = nil) throws {
         self.db = db
         try Schema.apply(to: db)
-        // The tokenizer configuration is part of the index format: indexed text and queries must
-        // be produced by the same one. The first one used is pinned in the database.
+        // Indexed text and queries must use the same tokenizer, so the first one is pinned.
         if let stored = try db.scalarText("SELECT value FROM meta WHERE key='tokenizer.bigrams'") {
             self.tokenizer = LexicalTokenizer(includeCJKBigrams: stored == "1")
         } else {
@@ -24,8 +21,7 @@ public final class KnowledgeStore: @unchecked Sendable {
             try db.run("INSERT INTO meta(key,value) VALUES('tokenizer.bigrams', ?)", [.text(t.includeCJKBigrams ? "1" : "0")])
             self.tokenizer = t
         }
-        // Databases from before read markers existed: whatever they already hold counts as read,
-        // once. After that a source is read only when a full read of it says so.
+        // Databases predating read markers: existing buckets count as read, once.
         if try db.scalarText("SELECT value FROM meta WHERE key='migrate.read-markers'") == nil {
             try db.run("INSERT OR IGNORE INTO meta(key,value) SELECT 'read.' || bucket, '1' FROM items GROUP BY bucket")
             try db.run("INSERT INTO meta(key,value) VALUES('migrate.read-markers', '1')")
@@ -37,7 +33,7 @@ public final class KnowledgeStore: @unchecked Sendable {
 
     public convenience init(path: String) throws { try self.init(db: Database(path: path)) }
 
-    private func bumpGeneration() { genLock.lock(); vectorGeneration += 1; genLock.unlock() }
+    private func bumpGeneration() { genLock.lock(); _vectorGeneration += 1; genLock.unlock() }
 
     // MARK: - Items
 
@@ -49,7 +45,7 @@ public final class KnowledgeStore: @unchecked Sendable {
         try db.query(Self.itemSelect + " WHERE bucket = ?", [.text(bucket)], Self.readItem)
     }
 
-    /// Items of a bucket whose `uri` is `path` itself or lies beneath it (`path/...`).
+    /// Items whose `uri` is `path` or lies beneath it.
     public func items(bucket: String, under path: String) throws -> [ItemRecord] {
         let prefix = path.hasSuffix("/") ? path : path + "/"
         return try db.query(
@@ -57,7 +53,7 @@ public final class KnowledgeStore: @unchecked Sendable {
             [.text(bucket), .text(path), .int(prefix.unicodeScalars.count), .text(prefix)], Self.readItem)
     }
 
-    /// Inserts or replaces the row; chunks of a replaced item are kept until `replaceChunks`.
+    /// Upserts the row; chunks of a replaced item are kept until `replaceChunks`.
     public func upsertItem(_ it: ItemRecord) throws {
         try db.run(
             """
@@ -83,26 +79,24 @@ public final class KnowledgeStore: @unchecked Sendable {
         bumpGeneration()
     }
 
-    /// Records that a full read of this source ran to the end. Live sync only follows sources the
-    /// user has read in full on purpose; this is the one flag it goes by.
+    /// Records a completed full read; live sync follows only such sources.
     public func markRead(bucket: String) throws {
         try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?, '1')", [.text("read." + bucket)])
     }
 
-    /// True once a full read of the source has run to the end. A read that was stopped, ran out of
-    /// time or was capped does not count, however much of the source it already stored.
+    /// Whether a full read completed; stopped, timed-out or capped reads do not count.
     public func hasBeenRead(bucket: String) throws -> Bool {
         try db.scalarText("SELECT value FROM meta WHERE key = ?", [.text("read." + bucket)]) != nil
     }
 
-    /// True when this exact content has already been processed (any verdict except `failed`).
+    /// Whether this exact content was already processed (any verdict but `failed`).
     public func isUpToDate(id: String, fingerprint: String) throws -> Bool {
         let rows = try db.query("SELECT fingerprint, verdict FROM items WHERE id = ?", [.text(id)]) { ($0.text(0), $0.text(1)) }
         guard let r = rows.first else { return false }
         return r.0 == fingerprint && r.1 != Verdict.failed.rawValue
     }
 
-    /// Survivor items per source, for the dashboard.
+    /// Survivor counts per bucket, for the dashboard.
     public func survivorCountsByBucket() throws -> [String: Int] {
         Dictionary(uniqueKeysWithValues: try db.query("SELECT bucket, COUNT(*) FROM items WHERE verdict = 'survivor' GROUP BY bucket", []) { ($0.text(0), Int($0.int(1))) })
     }
@@ -127,8 +121,7 @@ public final class KnowledgeStore: @unchecked Sendable {
             updatedAt: Clock.date(r.double(11)))
     }
 
-    /// Saves the item row and its chunks atomically. A crash can therefore never leave an item
-    /// marked "processed" without the chunks that make it searchable.
+    /// Saves the item and its chunks atomically, so an item is never marked processed without its chunks.
     @discardableResult
     public func commitItem(_ item: ItemRecord, chunkTexts: [String]) throws -> [Int64] {
         try db.transaction {
@@ -139,7 +132,7 @@ public final class KnowledgeStore: @unchecked Sendable {
 
     // MARK: - Chunks
 
-    /// Replaces every chunk of the item with `texts`, returning the new chunk ids in order.
+    /// Replaces the item's chunks and returns the new ids in order. Triggers and cascades update the indexes.
     @discardableResult
     public func replaceChunks(itemID: String, texts: [String]) throws -> [Int64] {
         let ids: [Int64] = try db.transaction {
@@ -182,7 +175,7 @@ public final class KnowledgeStore: @unchecked Sendable {
         bumpGeneration()
     }
 
-    /// Chunks that have no vector yet, oldest id first.
+    /// Chunks without a vector, oldest first.
     public func chunksNeedingVectors(limit: Int) throws -> [ChunkRecord] {
         try db.query(
             """

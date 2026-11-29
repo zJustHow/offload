@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// Everything sent to a hosted model or a remote embedder passes through `PIIScan.redact`,
-/// including the paths that never touch the index (the profile, live screen text, queries).
+/// Everything sent to hosted models or remote embedders goes through `PIIScan.redact`, even text outside the index.
 final class EgressRedactionTests: XCTestCase {
     var home: URL!
     override func setUpWithError() throws {
@@ -45,8 +44,8 @@ final class EgressRedactionTests: XCTestCase {
     }
 
     func testRedactingTwiceDoesNotEatTextThatFollowsAPlaceholder() {
-        // "[REDACTED:account]" contains the keyword "account": a second pass must not treat the
-        // placeholder as a label and redact the date that follows it.
+        // "[REDACTED:account]" contains the keyword "account"; a second pass must not treat the placeholder as a
+        // label and redact the date after it.
         let text = "Account 12345678901 opened 2024-03-15 10:30, passport E12345678 expires 2031-01-01."
         let once = PIIScan.redact(text).text
         XCTAssertTrue(once.contains("2024-03-15 10:30") && once.contains("2031-01-01"), once)

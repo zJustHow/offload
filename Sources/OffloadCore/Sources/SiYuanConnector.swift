@@ -1,13 +1,11 @@
 import Foundation
 
-/// Reads a SiYuan (思源笔记) workspace straight from its `data` folder: every document is a `.sy`
-/// JSON file, so no running app, API token or network call is involved. Notebooks are the
-/// sub-folders named like `20240101120000-abcdefg`; `assets`, `templates`, `plugins` and the like
-/// are not notebooks and are skipped.
+/// Reads a SiYuan (思源笔记) workspace from its `data` folder, where each document is a `.sy` JSON file; no running
+/// app, API token or network is needed. Notebooks are the subfolders named like `20240101120000-abcdefg`; other
+/// folders (`assets`, `templates`, `plugins`, ...) are skipped.
 ///
-/// The `.sy` node layout used here (`Type`, `Children`, `Data`, `HeadingLevel`, `TextMarkType`,
-/// `TextMarkTextContent`, …) follows SiYuan's documented file format but could not be checked
-/// against a real workspace when this was written; fixtures follow that format.
+/// The `.sy` node layout (`Type`, `Children`, `Data`, `HeadingLevel`, `TextMarkType`, `TextMarkTextContent`, ...)
+/// follows SiYuan's documented format and has not been verified against a real workspace; test fixtures use it.
 public struct SiYuanConnector: Connector {
     public let dataDirectory: URL
     public let kind: SourceKind = .note
@@ -44,8 +42,8 @@ public struct SiYuanConnector: Connector {
         guard let data = try? Data(contentsOf: url), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ConnectorError.unreadable("not a readable SiYuan document")
         }
-        // The notebook is the first folder under `data`. (Document folders carry IDs of the same
-        // shape as notebook IDs, so "nearest ID-like folder" would pick the wrong one.)
+        // The notebook is the first folder under `data`. Document folders use IDs of the same shape, so the nearest
+        // ID-like folder would be wrong.
         let relative = url.resolvingSymlinksInPath().path.replacingOccurrences(of: dataDirectory.resolvingSymlinksInPath().path + "/", with: "")
         let box = relative.split(separator: "/").first.map(String.init).flatMap { Self.isNotebookID($0) ? $0 : nil }
         let name = box.flatMap { notebookTitle(dataDirectory.appendingPathComponent($0)) }
@@ -55,11 +53,11 @@ public struct SiYuanConnector: Connector {
         return .text(String((header + text).prefix(maxChars)))
     }
 
-    // MARK: Parsing
+    // MARK: - Parsing
 
     static func isNotebookID(_ s: String) -> Bool { notebookName.firstMatch(in: s, range: NSRange(location: 0, length: s.utf16.count)) != nil }
 
-    /// The document title lives near the top of the file, so a short read is enough for listing.
+    /// Returns the document title from the first 4 KB of the file (where it lives), falling back to the file name.
     static func title(of url: URL) -> String {
         if let h = try? FileHandle(forReadingFrom: url), let head = try? h.read(upToCount: 4_096), let s = String(data: head, encoding: .utf8),
             let re = try? NSRegularExpression(pattern: #""title"\s*:\s*"((?:[^"\\]|\\.)*)""#),
@@ -76,7 +74,7 @@ public struct SiYuanConnector: Connector {
         return o["name"] as? String
     }
 
-    /// Renders the block tree as readable Markdown-ish text.
+    /// Renders the block tree as Markdown-like text.
     static func render(_ node: [String: Any], depth: Int = 0) -> String {
         let type = node["Type"] as? String ?? ""
         let children = node["Children"] as? [[String: Any]] ?? []
@@ -104,7 +102,7 @@ public struct SiYuanConnector: Connector {
             let code = children.first { ($0["Type"] as? String) == "NodeCodeBlockCode" }?["Data"] as? String ?? ""
             return code.isEmpty ? "" : "```\n\(code)\n```"
         case "NodeTable":
-            // Rows live either under a NodeTableHead or directly under the table.
+            // Rows are either under a NodeTableHead or directly under the table.
             let rows = children.flatMap { child -> [[String: Any]] in
                 (child["Type"] as? String) == "NodeTableHead" ? (child["Children"] as? [[String: Any]] ?? []) : [child]
             }
@@ -127,7 +125,7 @@ public struct SiYuanConnector: Connector {
             let types = (node["TextMarkType"] as? String ?? "").split(separator: " ").map(String.init)
             let content = node["TextMarkTextContent"] as? String ?? ""
             if types.contains("tag") { return "#" + content }
-            return content   // links, block references, emphasis: keep the visible text
+            return content   // links, block references, emphasis: keep only the visible text
         case "NodeBr", "NodeSoftBreak": return "\n"
         case "NodeImage", "NodeKramdownSpanIAL", "NodeBlockRef": return ""
         case "NodeInlineMath": return node["Data"] as? String ?? ""

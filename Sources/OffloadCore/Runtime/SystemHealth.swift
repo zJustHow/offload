@@ -2,26 +2,27 @@ import ApplicationServices
 import EventKit
 import Foundation
 
+/// One permission or capability check shown in onboarding and settings.
 public struct HealthItem: Sendable, Identifiable, Equatable {
     public enum Status: String, Sendable { case ok, needsAction, optional, unavailable }
     public var id: String
     public var title: String
     public var status: Status
     public var detail: String
-    /// A System Settings pane that fixes it, when there is one.
+    /// System Settings pane where the user can fix the item, if any.
     public var settingsURL: URL?
 }
 
-/// What works on this Mac right now and what the user can do about what does not. Used by the
-/// onboarding guide and the settings screen; every probe is read-only and prompts for nothing.
+/// Checks permissions and model availability for onboarding and settings. Every probe is read-only and never
+/// triggers a permission prompt.
 public enum SystemHealth {
     static func pane(_ anchor: String) -> URL { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")! }
 
-    /// Full Disk Access cannot be queried directly. Safari's folder exists on every Mac and is
-    /// protected by it, so being able to list it is the standard test.
+    /// Full Disk Access has no query API; listing `~/Library/Safari`, which it protects, is the standard probe.
+    /// Returns true when that folder does not exist.
     public static func hasFullDiskAccess(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         let probe = home.appendingPathComponent("Library/Safari")
-        guard FileManager.default.fileExists(atPath: probe.path) else { return true }   // nothing protected to test against
+        guard FileManager.default.fileExists(atPath: probe.path) else { return true }
         return (try? FileManager.default.contentsOfDirectory(atPath: probe.path)) != nil
     }
 

@@ -1,63 +1,48 @@
 import Foundation
 
-/// What became of something the assistant considered, proposed or noticed.
+/// Whether the user wanted help with something the assistant considered, proposed or noticed.
 ///
-/// An outcome is a label for "did the user want the assistant to act here?" and, for the ones that
-/// carry an action, for "what did they want done?". They are not equally trustworthy:
+///  * `selfTask`: strongest positive; asked unprompted (no anchoring), and marks what the assistant missed.
+///  * `accepted`: the proposal was good enough, or a direct request. An edited draft keeps only the final text.
+///  * `dismissed`: explicit no (maybe about timing or wording).
+///  * `expired`: weak no; whether it was seen is not tracked.
 ///
-///  * `selfTask` is the strongest positive: the user asked for it unprompted, so there is no anchoring on
-///    a suggestion. It also measures what the assistant *missed*.
-///  * `accepted` says the proposal was good enough, or, for something the user asked the assistant for
-///    themself, that they wanted it. If they edited a draft first, `action` holds the edited text and
-///    only that: what they finally sent is what shows *how*, and the draft before the edit is not kept.
-///  * `dismissed` is an explicit no (possibly about timing or wording, not the idea).
-///  * `expired` is a suggestion that left the deck unanswered. It counts as a weak no, not a clear
-///    one: whether the user ever saw it is not tracked, so it may simply not have been noticed.
-///
-/// Nothing is read into silence. A notification the user did not answer, or did nothing about, stays
-/// `pending`: not replying does not mean nothing was needed, since the assistant does a good deal more than
-/// reply. Only what the log actually observed becomes an outcome.
+/// Silence is not interpreted: an unanswered notification stays `pending`.
 public enum EpisodeOutcome: String, Sendable, Codable, CaseIterable {
     case pending
     case accepted
     case dismissed
-    /// A suggestion that left the deck unanswered.
     case expired
-    /// The user asked the assistant for this themself.
+    /// A notification the user then asked about unprompted (see `linkSelfTask`).
     case selfTask
 }
 
-/// One row of the decision log. Message bodies are never stored: the sender and thread are salted
-/// hashes, `proposed` and `action` are short and redacted, and `terms` (kept apart, see
-/// `KnowledgeStore.recordEpisode`) are salted hashes of words, only good for telling whether a later
-/// task is about the same thing.
+/// One row of the decision log. No message bodies: sender and thread are salted hashes, `proposed` and `action` are
+/// redacted and capped, and the `terms` column holds salted word hashes used only to match later tasks.
 public struct Episode: Sendable, Equatable, Identifiable {
     public var id: String
     public var createdAt: Date
-    /// Where it came from: "notification", "card", or "instruction" (the user asked the assistant for something).
+    /// "notification", "card", or "instruction".
     public var origin: String
-    /// The app (bundle identifier) or the assistant's own surface ("offload.cards", "offload.assistant", "offload.do", "offload.ask", "offload.draft").
+    /// Bundle identifier, or an Offload surface such as "offload.assistant".
     public var app: String
-    /// Salted hash of the sender (`KnowledgeStore.senderKey`), or "".
+    /// `KnowledgeStore.senderKey` of the sender, or "".
     public var sender: String
     public var thread: String
-    /// What the assistant proposed or decided, in a few words.
     public var proposed: String?
     public var outcome: EpisodeOutcome
     public var outcomeAt: Date?
-    /// What the user finally did or sent, or said when they asked for it themself: redacted and capped.
+    /// What the user finally sent, or their own request.
     public var action: String?
-    /// The personal model's estimate that an offer of help would be accepted, at decision time (to check calibration).
+    /// The personal model's acceptance estimate at decision time, for calibration.
     public var score: Double?
-    /// For a notification, what the rules said first (`intervene`, `digest`, `ignore`). Never replaced: `proposed`
-    /// moves on as later steps decide, and this is what they started from.
+    /// The rules' first verdict on a notification (`intervene`, `digest`, `ignore`); unlike `proposed`, never updated.
     public var verdict: String?
-    /// What the intent recognizer made of it: the kind of help (`reply`, `followUp`…), or `none` when it found nothing to
-    /// help with. nil when it never looked (the rules or the learned model decided first).
+    /// The recognizer's help kind (`reply`…), `none`, or nil if it never ran.
     public var intent: String?
-    /// The task the recognizer predicted the user would ask for (redacted and capped), or nil when it did not say.
+    /// The task the recognizer predicted the user would ask for.
     public var predictedTask: String?
-    /// For an offer the user accepted: whether they sent the predicted task as it was (true) or changed it (false).
+    /// For an accepted offer: whether the predicted task was sent unchanged.
     public var taskKept: Bool?
 
     public init(
@@ -73,9 +58,8 @@ public struct Episode: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Words, as salted hashes, so a later task can be matched to a notification without keeping what the
-/// notification said. Words from the title (usually the sender or conversation) are marked, because a
-/// shared name is better evidence than a shared common word.
+/// Salted word hashes for matching a later task to a notification without storing its text. Title words (usually a
+/// name) are marked, since a shared name is stronger evidence.
 enum EpisodeTerms {
     private static let stop: Set<String> = [
         "the", "and", "for", "you", "your", "are", "was", "with", "this", "that", "have", "has", "from", "not", "but",
@@ -88,10 +72,8 @@ enum EpisodeTerms {
         return (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v) || (0x4E00...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v)
     }
 
-    /// Distinctive lowercase words: letters and digits split on anything else, and for Chinese,
-    /// Japanese and Korean (which have no spaces) every pair of neighbouring characters. Filler words,
-    /// bare numbers and one-letter pieces are dropped. Self-contained on purpose: nothing here depends
-    /// on the search index.
+    /// Distinct lowercase words, with character bigrams for CJK; drops stop words, numbers and single characters.
+    /// Independent of the search tokenizer on purpose.
     static func words(_ text: String) -> [String] {
         var seen = Set<String>(), out: [String] = []
         func add(_ w: String) {
@@ -123,7 +105,7 @@ enum EpisodeTerms {
         return entries.prefix(limit).joined(separator: " ")
     }
 
-    /// 2 points for a shared title word, 1 for a shared body word.
+    /// 2 points per shared title word, 1 per shared body word.
     static func score(task: String, stored: String, salt: String) -> Int {
         let have = Set(stored.split(separator: " ").map(String.init))
         var points = 0
@@ -138,8 +120,7 @@ enum EpisodeTerms {
 extension KnowledgeStore {
     // MARK: Table
 
-    /// Created idempotently and kept out of the numbered schema on purpose: it does not depend on (or
-    /// use up) a schema version, so it can sit beside whichever schema the database is on.
+    /// Creates and migrates the episode log idempotently, outside the numbered `Schema` versions.
     func ensureEpisodeTables() throws {
         try db.exec(
             """
@@ -159,17 +140,14 @@ extension KnowledgeStore {
             );
             CREATE INDEX IF NOT EXISTS episodes_created ON episodes(created_at);
             """)
-        // An earlier version also recorded whether a suggestion was ever on screen, and told its two kinds of
-        // expiry apart by it. Nothing tracks that any more: both are `expired`, and the column goes.
+        // Legacy: `shown` and its two expiry outcomes.
         if try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) }).contains("shown") {
             try db.transaction {
                 try db.run("UPDATE episodes SET outcome = 'expired' WHERE outcome IN ('expiredSeen', 'expiredUnseen')")
                 try db.exec("ALTER TABLE episodes DROP COLUMN shown")
             }
         }
-        // Earlier versions also kept what a suggestion was about (`kind`) and how far an edit moved a draft
-        // (`edit_ratio`), and had a separate outcome for an edited draft. Now an edited draft is `accepted`
-        // with the edited text, so the outcome, the two columns and the index that used `kind` all go.
+        // Legacy: `kind`, `edit_ratio` and the `edited` outcome.
         let columns = Set(try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) }))
         if columns.contains("kind") || columns.contains("edit_ratio") {
             try db.transaction {
@@ -180,25 +158,21 @@ extension KnowledgeStore {
             }
         }
         try db.exec("CREATE INDEX IF NOT EXISTS episodes_key ON episodes(app, sender)")
-        // An earlier version watched for the user's own replies, closed what they answered as `handledManually` (or
-        // `superseded`, for the earlier ones in a burst) and what nobody answered as `nothing`. It no longer looks:
-        // an answer that was seen is still an answer, but "nothing" was a guess, so it goes back to waiting.
+        // Legacy reply-watcher outcomes: an observed reply stays an answer; `nothing` was a guess.
         try db.run("UPDATE episodes SET outcome = 'accepted' WHERE outcome IN ('handledManually', 'superseded')")
         try db.run("UPDATE episodes SET outcome = 'pending', outcome_at = NULL WHERE outcome = 'nothing'")
         if try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) }).contains("links") {
-            try db.exec("ALTER TABLE episodes DROP COLUMN links")      // what tied a notification to a conversation, for that
+            try db.exec("ALTER TABLE episodes DROP COLUMN links")      // legacy notification-to-conversation links
         }
-        // The rules' verdict "worth stepping in" used to be written `notify_now`, which said more than it meant.
         try db.run("UPDATE episodes SET proposed = 'intervene' WHERE proposed = 'notify_now'")
-        // `score` used to hold the old preference model's estimate. It now holds the personal model's, so what was there
-        // is cleared once, or the two would be read as one when the scores are checked against what the user did.
+        // Clears the old preference model's scores once so they are not mixed with the personal model's.
         if try db.scalarText("SELECT value FROM meta WHERE key='episodes.personal-scores'") == nil {
             try db.transaction {
                 try db.run("UPDATE episodes SET score = NULL")
                 try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('episodes.personal-scores', '1')")
             }
         }
-        // Suggestions answered before this log existed still say something about the user.
+        // One-time backfill of cards answered before the log existed.
         if try db.scalarText("SELECT value FROM meta WHERE key='episodes.backfill-cards'") == nil {
             try db.transaction {
                 try db.run(
@@ -213,10 +187,8 @@ extension KnowledgeStore {
         }
     }
 
-    /// The verdict, the recognized intent and the predicted task each have a column of their own. Before, all three went
-    /// through `proposed`, each replacing the one before, and "task kept / changed" was written after it. Rows from then
-    /// are filled in once from what `proposed` still says: a row the recognizer or the learned model looked at had been let
-    /// through by the rules, so its verdict was `intervene`. A predicted task from then was never kept, and stays unknown.
+    /// Adds the `verdict`, `intent`, `predicted` and `task_kept` columns and backfills them once from `proposed`, which
+    /// used to hold all of them. An `offer:`/`skip:` row had passed the rules, so its verdict is `intervene`.
     func ensureIntentColumns() throws {
         let have = Set(try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) }))
         for (column, type) in [("verdict", "TEXT"), ("intent", "TEXT"), ("predicted", "TEXT"), ("task_kept", "INTEGER")] where !have.contains(column) {
@@ -251,13 +223,13 @@ extension KnowledgeStore {
         return try db.scalarText("SELECT value FROM meta WHERE key='episodes.salt'") ?? salt
     }
 
-    /// The salted word codes of a notification, as `recordEpisode` keeps them, for comparing a new one with the log.
+    /// A notification's salted word hashes, as `recordEpisode` stores them.
     func notificationTerms(title: String, body: String) throws -> String {
         EpisodeTerms.encode(title: title, body: body, salt: try episodeSalt())
     }
 
-    /// A stable, salted hash of a sender or thread name, so the log can tell people apart without
-    /// holding their names or numbers. The salt is per database and never leaves it.
+    /// A stable salted hash of a sender or thread name, so the log tells people apart without storing names. The salt
+    /// is per database and never leaves it.
     public func senderKey(_ raw: String) throws -> String {
         let normalized = raw.lowercased().filter { !$0.isWhitespace }
         guard !normalized.isEmpty else { return "" }
@@ -266,7 +238,7 @@ extension KnowledgeStore {
 
     // MARK: Write
 
-    /// How much of what the user sent or asked for is kept: enough for a whole reply.
+    /// Cap for a stored `action`; enough for a whole reply.
     static let actionLimit = 2_000
 
     private static func clean(_ text: String?, limit: Int = 400) -> String? {
@@ -274,9 +246,8 @@ extension KnowledgeStore {
         return String(PIIScan.redact(text).text.prefix(limit))
     }
 
-    /// Records the episode; one that already exists keeps its outcome (recording the same thing twice
-    /// must not undo an answer). `titleAndBody`, when given, is reduced to hashed words for matching a
-    /// later task to this episode; the text itself is not kept.
+    /// Inserts the episode (redacted and capped); an existing one is untouched so re-recording cannot undo an answer.
+    /// `titleAndBody` is kept only as salted word hashes.
     public func recordEpisode(_ e: Episode, titleAndBody: (title: String, body: String)? = nil) throws {
         let terms = try titleAndBody.map { EpisodeTerms.encode(title: $0.title, body: $0.body, salt: try episodeSalt()) } ?? ""
         try db.run(
@@ -303,14 +274,12 @@ extension KnowledgeStore {
             [.text(outcome.rawValue), .double(Clock.epoch(date)), .opt(Self.clean(action, limit: Self.actionLimit)), .text(id)]) > 0
     }
 
-    /// Replaces what was proposed or decided about an episode (redacted and capped like everything kept here): used
-    /// once a closer look has changed the verdict, for instance that there turned out to be nothing to help with.
+    /// Replaces `proposed`, e.g. when a later step finds nothing to help with.
     public func setProposed(id: String, _ text: String) throws {
         try db.run("UPDATE episodes SET proposed = ? WHERE id = ?", [.opt(Self.clean(text, limit: 200)), .text(id)])
     }
 
-    /// What the intent recognizer made of a notification: the kind of help, or `none`, and the task it predicted the user
-    /// would ask for (redacted and capped). `proposed` is left to its caller.
+    /// Stores the recognizer's help kind (or `none`) and predicted task. Leaves `proposed` to the caller.
     public func setIntent(id: String, _ intent: NotificationIntent) throws {
         let task = intent.task.trimmingCharacters(in: .whitespacesAndNewlines)
         try db.run(
@@ -318,14 +287,12 @@ extension KnowledgeStore {
             [.text(intent.worthHelping ? intent.kind.rawValue : "none"), .opt(Self.clean(task.isEmpty ? nil : task)), .text(id)])
     }
 
-    /// Whether the user sent an accepted offer's predicted task as it was, or changed it first.
     public func setTaskKept(id: String, _ kept: Bool) throws {
         try db.run("UPDATE episodes SET task_kept = ? WHERE id = ?", [.int(kept ? 1 : 0), .text(id)])
     }
 
-    /// The user asked the assistant for something (`surface`: "offload.assistant" for the notch, or the command line's "offload.do", "offload.ask", "offload.draft"). That is
-    /// a case where they wanted help, in their own words, so it is recorded as `accepted`: nobody proposed it, they did.
-    /// Redacted and capped like everything kept here. Returns nil for an empty instruction.
+    /// Records a direct request as an `accepted` episode whose action is the request. `surface` is "offload.assistant"
+    /// (notch) or a command-line surface. Returns nil for an empty instruction.
     @discardableResult
     public func recordInstruction(_ text: String, surface: String, at date: Date = Date()) throws -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -335,10 +302,8 @@ extension KnowledgeStore {
         return id
     }
 
-    /// The user just asked the assistant for `task`. If a notification that arrived shortly before is
-    /// about the same thing (a shared name counts double, a shared word once, and it takes two points),
-    /// that notification is a case the assistant should have noticed: it becomes `selfTask`, with the
-    /// task as the action. Returns the episode it linked, if any.
+    /// Marks the best-matching pending notification from the last `window` (≥2 points) as `selfTask`, a case the
+    /// assistant missed, with `task` as its action. Returns the linked episode id.
     @discardableResult
     public func linkSelfTask(_ task: String, at date: Date = Date(), window: TimeInterval = 30 * 60) throws -> String? {
         let salt = try episodeSalt()
@@ -367,9 +332,7 @@ extension KnowledgeStore {
             verdict: r.optText(11), intent: r.optText(12), predictedTask: r.optText(13), taskKept: r.optInt(14).map { $0 != 0 })
     }
 
-    /// The outcome a stored word stands for. The words earlier versions wrote (two kinds of expiry, `edited`, the two that
-    /// came from watching for replies) still read as what they became, so a row the upgrade has not reached is not
-    /// mistaken for an unanswered one.
+    /// Maps legacy outcome values too, so an unmigrated row is not read as unanswered.
     private static func outcome(_ raw: String) -> EpisodeOutcome {
         if let known = EpisodeOutcome(rawValue: raw) { return known }
         switch raw {
@@ -390,10 +353,7 @@ extension KnowledgeStore {
         return try db.query(sql, params, Self.readEpisode)
     }
 
-    /// How often the user took up an offer of help with a notification from this sender in this app (`accepted`), and how
-    /// often they turned one down (`dismissed`). Nothing else is counted: an offer still `pending`, one that lapsed
-    /// (`expired`), or a notification the user took to the assistant themself (`selfTask`) says nothing about whether
-    /// they wanted this offer.
+    /// Accepted and dismissed offers for this sender in this app; other outcomes say nothing about offers.
     func senderRecord(app: String, sender: String) throws -> (accepted: Int, dismissed: Int) {
         try db.query(
             """
@@ -404,8 +364,7 @@ extension KnowledgeStore {
         ) { (accepted: Int($0.int(0)), dismissed: Int($0.int(1))) }.first ?? (0, 0)
     }
 
-    /// Past episodes that are closest to this one (same app, then same sender) and
-    /// have an answer, newest first. These are the few-shot examples for a decision.
+    /// Answered episodes from `app`, same sender first, then newest.
     public func precedents(app: String, sender: String, limit: Int = 4) throws -> [Episode] {
         let rows = try db.query(
             """

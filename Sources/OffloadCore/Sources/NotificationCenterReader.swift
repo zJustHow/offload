@@ -1,9 +1,9 @@
 import Foundation
 
 extension DatabaseSnapshot {
-    /// Changes whenever the database or its write-ahead log is written, without opening it. nil when the
-    /// files cannot be examined, which callers must treat as "go and read it" so a permission problem
-    /// shows up with its real error instead of looking like silence.
+    /// Returns a string (modification time and size of the database and its WAL) that changes on every write, without
+    /// opening the database. Returns nil when the files cannot be examined; callers must then read the database anyway,
+    /// so a permission problem surfaces as its real error rather than as silence.
     static func signature(of url: URL) -> String? {
         let fm = FileManager.default
         let parts = ["", "-wal"].compactMap { suffix -> String? in
@@ -17,27 +17,24 @@ extension DatabaseSnapshot {
 /// A notification as the system's notification database holds it.
 public struct StoredNotification: Sendable, Equatable {
     public var rowID: Int64
-    /// Identifies this notification itself (its uuid), not its row: the system deletes rows when
-    /// notifications are cleared and numbers new ones from the lowest free number, so a row number
-    /// can later belong to a different notification.
+    /// The notification's uuid rather than its row ID: the system deletes rows of cleared notifications and reuses the
+    /// lowest free ID, so a row ID can later refer to a different notification.
     public var key: String
     public var event: NotificationEvent
 }
 
-/// Reads delivered notifications from macOS's notification database, as a source of
-/// `NotificationEvent`s for `NotificationWatcher`.
+/// Reads delivered notifications from the macOS notification database as `NotificationEvent`s for
+/// `NotificationWatcher`.
 ///
-/// The layout used here (`record(rec_id, app_id, uuid, data, delivered_date, …)` with a binary property
-/// list in `data` holding `app`, `date` and a `req` dictionary of `titl` / `subt` / `body` / `thre`, and
-/// `app(app_id, identifier)`) was checked with `probe()` against a real database on macOS 27.2: all rows
-/// decoded, and the payload shapes were the ones handled below. It is read from that one Mac and
-/// version, so nothing here guesses silently: a database that does not look like this throws an error
-/// that names the tables it found, rows that cannot be decoded are counted and reported, and `probe()`
-/// prints the layout (names and types only, never message text) for checking another Mac or a later
-/// macOS. The tests run against a fixture that follows the layout.
+/// Expected layout: `record(rec_id, app_id, uuid, data, delivered_date, …)`, where `data` is a binary property list
+/// with `app`, `date` and a `req` dictionary of `titl`/`subt`/`body`/`thre`; plus `app(app_id, identifier)`. Verified
+/// with `probe()` on one Mac running macOS 27.2 (all rows decoded). Because it is verified on only one setup, nothing
+/// fails silently: an unexpected schema throws an error naming the tables found, undecodable rows are reported, and
+/// `probe()` prints the layout (names and types only, never text) for checking other Macs or versions. Tests use a
+/// fixture with this layout.
 ///
-/// The database is another process's live SQLite file, so it is read through a copy (with its
-/// write-ahead log): the notification service is never blocked and nothing is ever written to the original.
+/// The database is another process's live SQLite file, so it is read from a copy (with its WAL): the notification
+/// service is never blocked and the original is never written.
 public struct NotificationCenterReader: Sendable {
     public let databaseURL: URL
 
@@ -48,22 +45,23 @@ public struct NotificationCenterReader: Sendable {
 
     public init(databaseURL: URL = NotificationCenterReader.defaultDatabase) { self.databaseURL = databaseURL }
 
+    /// Result of one `read` call.
     public struct Batch: Sendable {
-        /// Notifications not in the `excluding` set, oldest first, that could be decoded.
+        /// Decoded notifications not in the `excluding` set, oldest first, up to the limit.
         public var items: [StoredNotification] = []
         /// Keys of new rows that could not be decoded.
         public var unreadable: [String] = []
-        /// How many new rows were left for a later call because of the limit.
+        /// Number of new rows left for a later call because of the limit.
         public var waiting = 0
-        /// The key of every row in the database now.
+        /// Keys of every row currently in the database.
         public var present: Set<String> = []
         public var total: Int { present.count }
     }
 
-    // MARK: Reading
+    // MARK: - Reading
 
-    /// The rows whose key is not in `excluding`, up to `limit` of them, oldest first. `limit: 0` only
-    /// measures the database (what is there, and how many are new).
+    /// Returns rows whose key is not in `seen`, oldest first, up to `limit` (capped at 500). `limit: 0` only fills
+    /// `present` and `waiting`.
     public func read(excluding seen: Set<String> = [], limit: Int = 100) throws -> Batch {
         try withDatabase { db, layout in
             var batch = Batch()
@@ -97,18 +95,16 @@ public struct NotificationCenterReader: Sendable {
         }
     }
 
-    /// The uuid when there is one; the row number otherwise (a layout without uuids cannot do better).
+    /// Returns the uuid when available, otherwise the row ID (for layouts without uuids).
     static func key(rowID: Int64, uuidHex: String?) -> String {
         guard let uuidHex, !uuidHex.isEmpty else { return "r\(rowID)" }
         return uuidHex
     }
 
-    /// Changes whenever the database or its log is written, without opening it. nil when the files
-    /// cannot be examined, which callers should treat as "go and read it", so a permission problem
-    /// surfaces with its real error rather than looking like silence.
+    /// See `DatabaseSnapshot.signature(of:)`.
     public func signature() -> String? { DatabaseSnapshot.signature(of: databaseURL) }
 
-    // MARK: Decoding
+    // MARK: - Decoding
 
     struct Decoded: Equatable {
         var app: String?
@@ -116,11 +112,11 @@ public struct NotificationCenterReader: Sendable {
         var title = "", subtitle = "", body = "", thread = ""
     }
 
-    /// nil when the payload is not a property list dictionary. A notification with no text at all (a
-    /// badge update) decodes to empty strings; deciding what to do about that is the caller's job.
+    /// Decodes a `data` payload, or returns nil when it is not a property list dictionary. A notification without text
+    /// (such as a badge update) decodes to empty strings; the caller decides what to do with it.
     static func decode(_ data: Data) -> Decoded? {
         guard let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else { return nil }
-        // The text normally sits in `req`; accept it at the top level too, in case a version flattens it.
+        // Text is normally under `req`; fall back to the top level in case a version flattens it.
         let req = plist["req"] as? [String: Any] ?? plist
         func text(_ keys: String...) -> String {
             for k in keys { if let s = req[k] as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) } }
@@ -136,7 +132,7 @@ public struct NotificationCenterReader: Sendable {
         return out
     }
 
-    /// Core Data timestamps count seconds from 2001-01-01; a Unix timestamp is accepted too.
+    /// Converts a Core Data timestamp (seconds since 2001-01-01); values above 1.5e9 are treated as Unix timestamps.
     static func systemDate(_ raw: Double?) -> Date? {
         guard let raw, raw > 0 else { return nil }
         return raw > 1_500_000_000 ? Date(timeIntervalSince1970: raw) : Date(timeIntervalSinceReferenceDate: raw)
@@ -148,11 +144,11 @@ public struct NotificationCenterReader: Sendable {
         return nil
     }
 
-    // MARK: Layout
+    // MARK: - Layout
 
     struct Layout {
         var hasAppTable: Bool
-        /// SQL expressions for optional columns: the column, or NULL where this version lacks it.
+        /// SQL expressions for optional columns: the column name, or `NULL` when absent.
         var appID: String, delivered: String, requested: String
         var uuidHex: String
     }
@@ -193,28 +189,29 @@ public struct NotificationCenterReader: Sendable {
         Dictionary(try db.query("SELECT app_id, identifier FROM app", [], { ($0.int(0), $0.text(1)) }), uniquingKeysWith: { a, _ in a })
     }
 
-    // MARK: Probe
+    // MARK: - Probe
 
+    /// Structural description of the notification database, without any notification text.
     public struct Probe: Sendable {
         public struct AppCount: Sendable { public var app: String; public var count: Int }
         /// Table name → column names.
         public var tables: [String: [String]]
         public var rows: Int
-        /// How many of the newest rows were looked at, and how many of them decoded.
+        /// Number of newest rows sampled, and how many of them decoded.
         public var sampled: Int
         public var decoded: Int
-        /// The distinct payload structures of the sampled rows: key names and value types, no values.
+        /// Distinct payload structures among sampled rows (key names and value types only; at most 6).
         public var shapes: [String]
         public var apps: [AppCount]
-        /// Lowest and highest row number, nil when empty. Far fewer rows than the span means the system deletes cleared ones.
+        /// Lowest and highest row ID, nil when empty. Far fewer rows than the span means cleared rows are deleted.
         public var firstRow: Int64?, lastRow: Int64?
-        /// When the newest row says it was delivered, by its payload and by its column: both are read the same
-        /// way as in `read`, so a wrong unit or epoch shows up here as a date that is obviously off.
+        /// Delivery date of the newest row from its payload and from its column, converted as in `read`, so a wrong
+        /// unit or epoch shows up as an obviously wrong date.
         public var newestPayloadDate: Date?, newestColumnDate: Date?
     }
 
-    /// What the database looks like, for checking this reader against a real one. Looks at the newest
-    /// `sample` rows and reports structure only: key names, value types and per-app counts, never any text.
+    /// Describes the database for verifying this reader against a real one. Samples the newest `sample` rows and
+    /// reports only key names, value types and per-app counts, never text.
     public func probe(sample: Int = 100) throws -> Probe {
         try withDatabase { db, layout in
             let apps = try layout.hasAppTable ? Self.appNames(in: db) : [:]
@@ -240,7 +237,7 @@ public struct NotificationCenterReader: Sendable {
         }
     }
 
-    /// The structure of a property list value, e.g. `{app: String, req: {body: String, titl: String}}`.
+    /// Returns the structure of a property list value, e.g. `{app: String, req: {body: String, titl: String}}`.
     static func shape(_ value: Any, depth: Int = 0) -> String {
         switch value {
         case let d as [String: Any]:

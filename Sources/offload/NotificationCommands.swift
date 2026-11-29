@@ -2,9 +2,8 @@ import Foundation
 import OffloadCore
 
 extension Commands {
-    /// `offload notify`: what the assistant would do with one notification, logged in the decision log
-    /// without showing anything. This is shadow mode: the log of what it would have done, set against
-    /// what you then do, is what it learns from.
+    /// `offload notify`: decides what to do with one notification and logs the decision without showing anything
+    /// (shadow mode). `--dry` decides without logging.
     static func notify(_ a: Args) async throws {
         guard let app = a.flags["app"], let from = a.flags["from"] else {
             fail("usage: notify --app <bundle-id> --from <sender> [--thread T] [--dry] <text>   (or the text on stdin)")
@@ -23,8 +22,8 @@ extension Commands {
         out(dry ? "(dry run: nothing was logged)" : "Logged. Nothing was shown.")
     }
 
-    /// `offload notifications`: the system notification centre as a source for `notify`, in shadow mode.
-    /// Reading it needs Full Disk Access for whatever runs this (the terminal, or Offload.app).
+    /// `offload notifications`: reads the system notification database and runs each notification through the decider
+    /// in shadow mode. Requires Full Disk Access for the calling process (the terminal or Offload.app).
     static func notifications(_ a: Args) async throws {
         let sub = a.positional.first ?? "status"
         let reader = a.flags["db"].map { NotificationCenterReader(databaseURL: URL(fileURLWithPath: $0)) } ?? NotificationCenterReader()
@@ -41,7 +40,8 @@ extension Commands {
             }
             return "\(error)"
         }
-        /// `lease`: a long-running watcher holds the watch, so a second one (the app's) stands aside instead of deciding everything twice.
+        /// With `lease`, this watcher holds the watch lease, so another watcher (e.g. the app's) stands aside instead
+        /// of deciding every notification twice.
         func watcher(lease: Bool = false) -> NotificationWatcher {
             NotificationWatcher(
                 reader: reader, store: rt.store, decider: NotificationDecider(store: rt.store), owner: lease ? "terminal:\(ProcessInfo.processInfo.processIdentifier)" : nil)
@@ -118,7 +118,7 @@ extension Commands {
             let backfill = a.flags["backfill"].flatMap(Double.init).map { $0 * 3_600 }
             let w = watcher(lease: true)
             out("Watching the notification centre every \(Int(interval))s. Nothing is shown; decisions are logged. Ctrl-C to stop.")
-            // Give the watch back on Ctrl-C, so the app can take it at once instead of after the lease runs out.
+            // Releases the lease on Ctrl-C so the app can take over immediately rather than after it expires.
             signal(SIGINT, SIG_IGN)
             let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
             interrupt.setEventHandler { w.release(); exit(0) }
@@ -148,8 +148,8 @@ extension Commands {
             }
 
         case "model":
-            // The small model learned from your answers: how many it has, how well it does on ones it has not seen, and how
-            // the scores it gave compare with what you then did. Only codes for words, senders and apps are involved.
+            // Reports the personal model: training examples, cross-validated accuracy against a baseline, and
+            // calibration. It is trained on hashed features of words, senders and apps only.
             let model = try rt.store.personalModel()
             out("answers   : \(model.examples) (accepted \(model.accepted), dismissed \(model.dismissed))")
             out("ready     : \(model.isReady ? "yes" : "no, it needs \(PersonalIntentModel.minExamples) answers with at least \(PersonalIntentModel.minPerClass) of each")")
@@ -184,7 +184,7 @@ extension Commands {
         }
     }
 
-    /// `offload episodes`: the decision log.
+    /// `offload episodes`: shows the decision log (stats, recent episodes, agent runs).
     static func episodes(_ a: Args) throws {
         let rt = try Runtime()
         switch a.positional.first ?? "stats" {
@@ -203,7 +203,7 @@ extension Commands {
             for e in try rt.store.episodes(limit: limit) {
                 let score = e.score.map { String(format: " p=%.2f", $0) } ?? ""
                 out("\(f.string(from: e.createdAt))  \(e.origin.padding(toLength: 12, withPad: " ", startingAt: 0)) \(e.outcome.rawValue.padding(toLength: 15, withPad: " ", startingAt: 0)) \(e.app)  \(e.origin == "instruction" ? String((e.action ?? "").prefix(60)) : (e.proposed ?? ""))\(score)")
-                // A notification's own line of decisions: what the rules said, what the recognizer saw, what it predicted.
+                // Detail line: the rules' verdict, the recognized intent, the predicted task, and whether it was kept.
                 var parts: [String] = []
                 if let v = e.verdict { parts.append("rules: \(v)") }
                 if let i = e.intent { parts.append("intent: \(i)") }
@@ -212,7 +212,7 @@ extension Commands {
                 if !parts.isEmpty { out("               " + parts.joined(separator: " · ")) }
             }
         case "runs", "run":
-            // The run log: each run of the assistant, how it ended, and its steps.
+            // Agent run log: each run, its outcome, and its steps.
             let runs: [AgentRunRecord]
             if a.positional.count > 1 {
                 guard let one = try rt.store.agentRun(id: a.positional[1]) else { fail("no run \(a.positional[1])") }

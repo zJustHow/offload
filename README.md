@@ -1,93 +1,123 @@
 # Offload
 
-A personal assistant for macOS built around one idea: **index the user's own data locally, as it is,
-and let assistants search it** — with a **hybrid retrieval** layer, so that exact details (a booking
-code, an amount, what was agreed) are reachable as well as things asked about in other words.
+A personal assistant for macOS. Offload indexes your own files, mail, chats and calendar **locally and
+unchanged** (after PII redaction), and puts assistants on top of that index: question answering, reply
+drafting, a tool-using agent that can operate the Mac, notification help, overnight suggestions, and an MCP
+server for other clients.
 
-It is written in Swift and ships as a CLI and a menu bar app. No model reads the sources: files, mail,
-chats and events are PII-redacted, chunked and indexed as they are. Who the user is comes from a profile
-they write themselves. The assistants (questions, reply drafts, agent tasks, suggestions) and a local MCP
-server work on top of the index.
+Retrieval is **hybrid** (BM25 + trigram + vectors, fused with weighted RRF), so exact details such as a booking
+code or an amount are found as reliably as paraphrased questions. No language model reads the sources at
+ingestion; who you are comes from a profile you write yourself.
+
+Written in Swift with no third-party dependencies. Ships as a CLI (`offload`) and a menu bar app with a
+notch assistant.
 
 ```
-files · mail · chats · calendar
-        │  (read locally, one item at a time, incrementally; no model)
+files · mail · chats · calendar · notes
+        │  read locally, incrementally; no model
         ▼
   PII redaction ──► chunks ──► hybrid index (BM25 + trigram + vectors)
                                      │
   your profile ──────────────────────┤
                                      ▼
- questions · reply drafts · agent tasks · MCP · suggestions
+              MemoryService (search, read item, profile)
+                                     │
+   ┌──────────────┬──────────────┬───┴──────────┬──────────────┬─────────────┐
+ ask / Q&A    reply drafts    agent (tools,   notification   suggestions    MCP server
+                              computer use)   & screen help
 ```
+
+## Requirements
+
+macOS 26+, Xcode 26+, Apple Silicon. Built and tested on macOS 27 with Swift 6.4 (language mode 5).
 
 ## Quick start
 
-Requires macOS 26+, Xcode 26+ (built and tested on macOS 27 / Swift 6.4), Apple Silicon.
-
 ```bash
 swift build
-.build/debug/offload doctor                       # what is available on this Mac
-.build/debug/offload sources add-folder ~/Notes   # choose what to read
-.build/debug/offload cycle                        # read and index → suggestions
-.build/debug/offload search "booking code K7P2QX" # hybrid search
+.build/debug/offload doctor                        # check models, permissions, storage
+.build/debug/offload sources add-folder ~/Notes    # choose what to index
+.build/debug/offload cycle                         # read and index, then prepare suggestions
+.build/debug/offload search "booking code K7P2QX"  # hybrid search
 .build/debug/offload ask "what did I agree with my landlord?"
 ```
 
-Everything works with the built-in model out of the box; a stronger assistant model gives better answers
-(see *Models* below).
+Everything works out of the box with Apple's on-device model. A stronger assistant model gives better
+answers (see [Models](#models)).
 
-### The app
+`Scripts/sandbox.sh` runs any command against a throwaway data folder with fixture sources, optionally with the
+network blocked; see `docs/MANUAL_TESTING.md`.
+
+## The app
 
 ```bash
 Scripts/make_app.sh release     # build/Offload.app (icon, Info.plist, ad-hoc signature)
-Scripts/make_dmg.sh             # build/Offload-<version>.dmg with an Applications shortcut
+Scripts/make_dmg.sh             # build/Offload-<version>.dmg
 open build/Offload.app
 ```
 
-On first launch a short guide walks through what to read, which permissions to grant (and why), which model to use,
-what leaves the Mac, and runs the first reading while showing what it is doing. Afterwards the sparkle in the menu bar
-opens **Home** (what was read, source health in plain words, last run, one button to run or stop) and **Settings**
-(including **Profile**, where you write who you are; the assistants are given it with every request). Click the notch (or press ⌘⇧Space) to open the assistant and just say what you want:
-it works out from your words whether to answer from your memory or operate the Mac. A reply is drafted first,
-written into the app's own reply field, and sent only after you approve it, with the draft shown in the question.
-Anything that cannot be undone, and filling in sensitive information (passwords, card or ID numbers, verification
-codes), is asked about first. Operating the Mac needs Screen Recording and Accessibility; without them it only
-answers from memory. The interface is English only and
-respects Reduce Motion and VoiceOver.
+- **First-run guide**: choose sources, grant permissions (with reasons), pick a model, fill in your profile,
+  review what leaves the Mac, and run the first read.
+- **Notch assistant**: click the notch or press ⌘⇧Space and type a request. A single agent decides whether to
+  answer from memory or operate the Mac. Replies are drafted into the app's own field and sent only after you
+  approve; irreversible actions and sensitive input (passwords, card or ID numbers, verification codes) always
+  ask first. Operating the Mac needs Screen Recording and Accessibility; without them the assistant answers from
+  memory only.
+- **Help with the screen**: double-tap the right ⌘ key (Settings → General). The notch shows the steps while the
+  assistant reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
+  send or dismiss. Nothing happens until you send it; a suggested reply is drafted and shown with Copy and Insert.
+- **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules and a
+  learned preference model whether a notification needs you, and offers help in the notch. Your answers are
+  logged and train the preference model.
+- **Home and Settings**: what was indexed, source health, the last run, and settings for profile, sources,
+  models, privacy, the nightly run and diagnostics.
 
-For distribution, pass `SIGN_IDENTITY="Developer ID Application: …"` to `make_app.sh` and notarize the result;
-that needs your Apple Developer account and has not been done. Diagnostics are in `logs/app.log` inside the app's
-data folder (Settings → Advanced → Show log files).
+The interface is English only and supports Reduce Motion and VoiceOver. Logs (events and counts, never content)
+are in `logs/app.log` in the app's data folder (Settings → Advanced → Show log files).
 
-### More sources
+For distribution, pass `SIGN_IDENTITY="Developer ID Application: …"` to `make_app.sh` and notarize the result.
+Notarization has not been done.
+
+## Sources
+
+Folders (text, Markdown, HTML, PDF, `.docx`, `.pptx`, images via OCR), Apple Mail, iMessage and WhatsApp
+(opt-in per chat), Apple Calendar, Apple Notes, SiYuan, Gmail and Google Calendar.
 
 ```bash
-offload sources notes on                              # Apple Notes (Full Disk Access)
-offload sources siyuan ~/SiYuan/data                  # a SiYuan workspace's data folder
-offload sources google login --client-id <ID> --client-secret-stdin    # Gmail + Google Calendar, read-only
+offload sources notes on                     # Apple Notes (needs Full Disk Access)
+offload sources siyuan ~/SiYuan/data         # a SiYuan workspace's data folder
+offload sources google login --client-id <ID> --client-secret-stdin   # Gmail + Google Calendar, read-only
 ```
 
-Google needs an OAuth client of your own: in Google Cloud Console create a project, enable the Gmail and Calendar
-APIs and create an OAuth client of type **Desktop app**. The token is kept in your Keychain.
+Google needs your own OAuth client: in Google Cloud Console, enable the Gmail and Calendar APIs and create an
+OAuth client of type **Desktop app**. Tokens are stored in the Keychain.
+
+Folders you have read once are kept in sync live (FSEvents) by the app or `offload watch`; the nightly cycle is
+the authoritative full reconciliation.
 
 ## Commands
 
-| | |
+| Command | |
 |---|---|
-| `doctor`, `status` | environment checks; what has been indexed, what was empty or failed, whether your profile is filled in |
-| `config …`, `sources …` | the assistant model, embeddings, folders, chats, mail, calendar, Apple Notes, SiYuan, Google |
-| `cycle` | read and index what is new, prepare suggestions |
-| `watch` | keep search following your folders as files are added, edited, moved or deleted (the app does this by default, and catches up at launch on what changed while it was closed; folders you have not read yet are left alone) |
+| `doctor`, `status` | Environment checks; what has been indexed, what was empty or failed |
+| `config …`, `sources …` | Assistant model, embeddings, and sources |
+| `cycle` | Read and index what is new, then prepare suggestions (`ingest` skips suggestions) |
+| `watch` | Follow indexed folders as files change |
 | `search <q>` | `--mode hybrid\|lexical\|exact\|vector` |
-| `ask <q>` | answer from memory, citing only the sources used. With a Claude subscription and `config model assistant --provider claude-cli --memory-tools`, Claude can also search and read what was indexed itself while answering (read-only) |
-| `draft` | draft a reply to text on stdin, or `--screen` to read the screen |
-| `agent <task>` | tool-using assistant; `--computer` lets it operate the Mac. With a Claude subscription and `config model assistant --provider claude-cli --agent-tools`, Claude runs the task itself and calls the assistant's tools back in Offload (which still asks you first). Add `--vision` to let it see screenshots (they are sent to Anthropic and cannot be cleaned first), which it needs only when an app does not list its controls to accessibility (the assistant reads the accessibility tree first and acts on controls by name, and falls back to a screenshot). `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (look first, act only after you approve a plan), `--no-mcp` |
-| `tools` | what the assistant can do, and which tools run, ask or are refused under the current mode |
-| `apps …` | connect other apps (MCP servers) the assistant can use: `apps add notes -- npx some-mcp-server`, `apps test`, `apps list` |
-| `suggestions` | review what was prepared overnight |
-| `mcp` | MCP server on stdio (Claude Desktop / Claude Code) |
-| `schedule install` | nightly run through a per-user LaunchAgent |
-| `eval` | compare retrieval strategies on the bundled corpus |
+| `ask <q>` | Answer from memory, citing the sources used |
+| `draft` | Draft a reply to text on stdin, or `--screen` |
+| `agent <task>` | Tool-using assistant. `--computer` allows operating the Mac; `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (act only after you approve a plan), `--no-mcp` |
+| `tools` | Available tools, and which run, ask or are refused under the current mode |
+| `apps …` | Connect MCP servers as extra tools: `apps add notes -- npx some-mcp-server`, `apps test`, `apps list` |
+| `suggestions` | Review prepared suggestions |
+| `notify`, `notifications` | Decide what to do with a notification; read and learn from the notification centre |
+| `episodes` | The decision log, and step-by-step records of agent runs |
+| `mcp` | MCP server on stdio |
+| `schedule install` | Nightly cycle through a per-user LaunchAgent |
+| `eval` | Compare retrieval strategies on the bundled corpus |
+| `reset --yes` | Delete the index (never your source files) |
+
+Run `offload help` for every flag.
 
 ### Use your memory from Claude
 
@@ -95,79 +125,98 @@ APIs and create an OAuth client of type **Desktop app**. The token is kept in yo
 { "mcpServers": { "offload": { "command": "/path/to/offload", "args": ["mcp"] } } }
 ```
 
-Tools: `get_profile` (what you wrote on the Profile page), `search_memory` and `read_item` (the original text
-behind a result). All of it is read-only and redacted. It runs
-locally as a child process of the client; there is no hosted relay.
+Tools: `get_profile`, `search_memory`, and `read_item` (the original text behind a result). All are read-only
+and redacted. The server runs locally as a child process of the client; there is no hosted relay.
 
 ## Models
 
-One model role, `assistant`, which answers, drafts, runs the agent and prepares suggestions
-(`offload config model assistant --provider …`; default: the built-in on-device model). Reading and indexing
-use no language model, only the embedding model (`offload config embedding …`). Configs from older versions
-with `triage`, `knowledge` or `vaultPath` still load; those keys are ignored.
+There is one model role, `assistant`, used for answers, drafts, the agent, intent recognition and suggestions:
 
-Providers: the built-in Apple on-device model; **your Claude subscription** (`--provider claude-cli`, needs the
-`claude` tool and `claude auth login`); **your ChatGPT subscription** (`--provider codex-cli`, needs `codex login`;
-not verified against the real tool); any OpenAI-compatible endpoint (OpenAI, OpenRouter, Ollama, LM Studio,
-llama.cpp); and the Anthropic API. API keys go in the Keychain, never in the config file. Subscription models
-and APIs are *hosted*: they receive the excerpts, profile and screen text of the requests they handle, never
-everything that was read.
+```bash
+offload config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--vision]
+```
 
-## Privacy model
+| Provider | Notes |
+|---|---|
+| `apple` (default) | Apple's on-device model |
+| `claude-cli` | Your Claude subscription through the `claude` CLI (`claude auth login`). `--memory-tools` lets it search the index itself; `--agent-tools` lets it run agent tasks while calling Offload's tools; `--vision` sends screenshots |
+| `codex-cli` | Your ChatGPT subscription through `codex` (not verified against the real tool) |
+| `openai` | Any OpenAI-compatible endpoint: OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp |
+| `anthropic` | The Anthropic API |
 
-* Raw source text is read on this Mac. No model reads it at ingestion.
-* Identifiers are **redacted** from raw text before it is indexed (card numbers with Luhn check, SSNs,
-  national IDs with checksum, passport numbers, API keys, passwords). Everything else in the sources you
-  chose is indexed as it is; nothing is judged sensitive and dropped, so choose sources accordingly.
-* The index lives on this Mac (excluded from backups and Spotlight).
-* Raw excerpts (already redacted by the pass above) are returned to every consumer: local or hosted
-  models and MCP clients alike. There is no switch to withhold them, so a hosted model that answers,
-  drafts or acts receives those excerpts. If that is not acceptable, use a local model for `assistant`,
-  and do not connect an MCP client.
-* **Everything that leaves this Mac is scanned again.** Text sent to a hosted model (`RedactingModel`),
-  to a remote embedding endpoint (`RedactingEmbedder`) or returned to an MCP client goes through the same
-  `PIIScan.redact` first. That covers what never touches the index: your profile, on-screen text read by a
-  reply draft or the agent, and search queries. Models and embedders on
-  this Mac (on-device, or a server on localhost) receive text unchanged. Limits: it is the same regex
-  set, so the same blind spots (names, addresses, free-text medical detail), and **screenshots are not
-  scanned**. The pass can also over-redact, for example a long Luhn-valid order number.
-* Chats are opt-in per chat; unselected chats are never read. Source databases are read from a copy.
-* The agent asks before anything irreversible, can only open files Offload itself indexed, and
-  treats everything it reads as data, not instructions. Which tools run freely, ask or are refused is
-  yours to set (`agent` in the config, or the `--mode/--allow/--deny/--ask` flags). Tools from connected apps
-  and anything that sends text out (web access, off by default) ask every time unless you allow them by name.
+API keys are stored in the Keychain, never in the config file. Indexing uses only the embedding model
+(`offload config embedding …`), never a language model.
 
-## Layout
+**Every request to a hosted model goes out with the assistant's tools, read-only** (`ToolingModel`). The intent
+recognizer, reply drafter, planner and Q&A may search memory, read the screen (when permitted), use the web or a
+connected app before answering; any tool that would change something is refused, and every call is
+audit-logged. Local models and models without tool support get the request unchanged. Only the agent run, which
+you start and approve step by step, can act.
+
+## Privacy
+
+- Sources are read on this Mac. No model reads them at ingestion.
+- Identifiers are **redacted before indexing**: card numbers (Luhn), SSNs and national IDs (checksums), passport
+  numbers, API keys, passwords. Everything else in the sources you chose is indexed as is, so choose sources
+  accordingly.
+- The index stays on this Mac, excluded from backups and Spotlight.
+- **Everything that leaves the Mac is redacted again**: text sent to a hosted model (`RedactingModel`), to a remote
+  embedding endpoint (`RedactingEmbedder`), or returned to an MCP client. This covers what never enters the index:
+  your profile, on-screen text, and queries. Local models receive text unchanged.
+- Limits: redaction is pattern-based (names, addresses and free-text medical details pass through), it can
+  over-redact (a long Luhn-valid order number), and **screenshots are not redacted**.
+- A hosted model receives the redacted excerpts, profile and screen text of the requests it handles, never the
+  whole index. To avoid that entirely, use a local assistant model and connect no MCP client.
+- Chats are opt-in per chat. Source databases are read from a copy.
+- The agent asks before anything irreversible, opens only files Offload indexed, and treats everything it reads
+  as data, not instructions. Permission rules are yours to set (`agent` in the config, or the `--mode/--allow/
+  --deny/--ask` flags). Tools from connected apps and anything that sends text out (web access, off by default)
+  ask every time unless allowed by name.
+
+## Project layout
 
 ```
-Sources/OffloadCore     the library (everything below is tested)
-Sources/OffloadUI       notch assistant, first-run guide, Home, the shared components in a ChatGPT-style dark theme (no dependency on Core)
-Sources/OffloadPreviews renders every UI state to PNG (`offload-previews <dir>`) and the app icon (`--icon`)
-  Store/      SQLite schema, items, chunks, vectors, suggestions, logs
-  Text/       CJK-aware tokenizer, chunker, OCR
-  Retrieval/  embedders, BM25/trigram/vector indexes, weighted-RRF hybrid searcher, eval harness
-  Pipeline/   PII scan/redaction, incremental ingestion
-  Sources/    files (text, Markdown, HTML, PDF, Word .docx, PowerPoint .pptx, images), iMessage, WhatsApp, Apple Mail (.emlx), Apple Notes, SiYuan, Gmail, Calendars (EventKit, Google)
-  Tools/      tool registry, permissions, hooks, dispatcher; memory, profile, computer and web tools
-  Agents/     memory service, Q&A, reply drafter and writing style, agent loop, history compaction, proactive planner
-  MCP/        stdio MCP server, and the client that connects the assistant to other MCP servers
-  Runtime/    config, Keychain, wiring, the nightly cycle, health checks, reset, wording shared by app and CLI, log
-  Scheduler/  LaunchAgent, power check
-Sources/offload         the CLI
-Sources/OffloadApp      the menu bar app
-docs/ARCHITECTURE.md     design, decisions, measured results, known gaps
+Sources/OffloadCore            the library
+  Store/                       SQLite schema: items, chunks, vectors, suggestions, episodes, agent runs
+  Text/                        CJK-aware tokenizer, chunker, OCR, document text extraction
+  Retrieval/                   embedders, BM25 / trigram / vector indexes, hybrid searcher, eval harness
+  Pipeline/                    PII scan and redaction (ingestion and egress), incremental ingestion, folder watcher
+  Sources/                     connectors: files, Mail, iMessage, WhatsApp, Notes, SiYuan, Calendar, Google
+  LLM/                         model providers, subscription CLIs, subprocess handling
+  Tools/                       tool registry, permissions, hooks, dispatcher, tool host; memory/computer/web tools
+  Agents/                      memory service, Q&A, reply drafter, agent loop, ToolingModel, intent recognizer,
+                               notification decider and preference model, proactive planner, computer control
+  MCP/                         stdio MCP server, and the client for other MCP servers
+  Runtime/                     config, Keychain, wiring, the cycle, live sync, health checks, shared wording, logging
+  Scheduler/                   LaunchAgent and power checks
+  Util/                        SQLite wrapper, async mutex, hashing
+Sources/OffloadUI              notch assistant, first-run guide, Home and shared components (no Core dependency)
+Sources/OffloadApp             the menu bar app
+Sources/offload                the CLI
+Sources/OffloadPreviews        renders every UI state to PNG, and the app icon
+Sources/OffloadComputerTarget  a full-screen window that records real input, for testing computer control
+Scripts/                       app bundle, DMG, and sandbox scripts
+docs/                          ARCHITECTURE.md (design, decisions, verification), MANUAL_TESTING.md
 ```
 
 ## Tests
 
 ```bash
-swift test      # 399 tests (357 core, 42 UI) before the knowledge base was removed; the count is out of date.
-                # Some use the real on-device model (skipped where unavailable);
-                # 3 more call the real `claude` CLI (a ping, Claude looking things up, Claude carrying out a task through the app's tools) and run only with OFFLOAD_LIVE_CLI=1,
-                # 3 more read the real web (OFFLOAD_LIVE_WEB=1), 1 calls Claude Code's MCP server (OFFLOAD_LIVE_MCP=1),
-                # 3 call the real Anthropic / OpenAI APIs with your own key (OFFLOAD_LIVE_ANTHROPIC=1, OFFLOAD_LIVE_OPENAI=1; see LiveProviderTests),
-                # 5 drive the real screen against a recording full-screen window (OFFLOAD_LIVE_SCREEN=1; needs Screen Recording + Accessibility)
+swift test     # 471 tests; live tests are skipped unless enabled
 ```
 
-See `docs/ARCHITECTURE.md` for what is verified automatically, what was only smoke-tested, and what
-could not be tested at all (live GUI interaction, global hotkey, computer control, real chat databases).
+Some tests use the real on-device model and are skipped where it is unavailable. Live tests that touch real
+services or the screen run only when enabled:
+
+| Variable | Runs |
+|---|---|
+| `OFFLOAD_LIVE_CLI=1` | the real `claude` CLI (ping, memory lookups, a task through Offload's tools) |
+| `OFFLOAD_LIVE_ANTHROPIC=1`, `OFFLOAD_LIVE_OPENAI=1` | the real APIs with your own key (`LiveProviderTests`) |
+| `OFFLOAD_LIVE_WEB=1` | web fetch and search |
+| `OFFLOAD_LIVE_MCP=1` | Claude Code's MCP server |
+| `OFFLOAD_LIVE_SCREEN=1` | computer control against `offload-target` (needs Screen Recording and Accessibility) |
+| `OFFLOAD_LIVE_AX=1` | reading the front app's accessibility tree |
+| `OFFLOAD_LIVE_NOTCH=<dir>` | the live notch panel, with screenshots saved to `<dir>` |
+
+`docs/ARCHITECTURE.md` lists what is verified automatically, what was only run by hand, and what has not been
+tested.

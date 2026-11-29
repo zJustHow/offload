@@ -12,7 +12,7 @@ struct SettingsView: View {
         (.privacy, "Privacy", "hand.raised"), (.schedule, "Nightly", "moon.stars"), (.advanced, "Advanced", "wrench.and.screwdriver"),
     ]
 
-    /// ChatGPT's settings: a list of sections on the left, and the chosen one on the right.
+    /// ChatGPT-style layout: a sidebar of sections on the left, the selected section on the right.
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
@@ -23,7 +23,7 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10).padding(.bottom, 12).padding(.top, 44)   // clears the window's traffic lights
+            .padding(.horizontal, 10).padding(.bottom, 12).padding(.top, 44)   // clears the window's traffic-light buttons
             .frame(width: 210).frame(maxHeight: .infinity, alignment: .top)
             .background(Theme.sidebar)
             ZStack(alignment: .top) {
@@ -37,7 +37,7 @@ struct SettingsView: View {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(Theme.canvas)
-        // Native controls inside the forms take the app's look: white accent, pill switches, outlined buttons, no gray backdrop.
+        // Re-skins native form controls: white accent, pill switches, outlined buttons, no gray backdrop.
         .environment(\.colorScheme, .dark)
         .tint(Theme.text)
         .toggleStyle(PillToggleStyle())
@@ -58,7 +58,7 @@ struct SettingsView: View {
     }
 }
 
-/// A binding into the configuration that saves on every change.
+/// Returns a binding into the configuration that saves (and rebuilds the runtime) on every change.
 @MainActor
 private func config<T>(_ model: AppModel, _ keyPath: WritableKeyPath<OffloadConfig, T>) -> Binding<T> {
     Binding(get: { model.config[keyPath: keyPath] }, set: { v in model.update { $0[keyPath: keyPath] = v } })
@@ -66,7 +66,7 @@ private func config<T>(_ model: AppModel, _ keyPath: WritableKeyPath<OffloadConf
 
 private func note(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true) }
 
-// MARK: General
+// MARK: - General
 
 private struct GeneralTab: View {
     @ObservedObject var model: AppModel
@@ -92,10 +92,10 @@ private struct GeneralTab: View {
     }
 }
 
-// MARK: Profile
+// MARK: - Profile
 
-/// What the user tells the assistant about themselves. Edited as a draft and saved together: saving the
-/// configuration rebuilds the runtime, which should not happen on every keystroke. Leaving the page saves too.
+/// Edits the user profile given to the assistant. Changes go to a draft saved as a whole (and when leaving the tab),
+/// because saving the configuration rebuilds the runtime and should not happen on every keystroke.
 private struct ProfileTab: View {
     @ObservedObject var model: AppModel
     @State private var draft = UserProfile()
@@ -166,7 +166,7 @@ private struct ProfileTab: View {
     private func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-// MARK: Sources
+// MARK: - Sources
 
 private struct SourcesTab: View {
     @ObservedObject var model: AppModel
@@ -254,9 +254,9 @@ private struct SourcesTab: View {
     }
 }
 
-// MARK: Models
+// MARK: - Sources: notifications
 
-/// Which apps the assistant offers help with. Off for all of them until the user chooses.
+/// Per-app switches for notification offers (all off by default) and the learning and history options.
 private struct NotificationAppRows: View {
     @ObservedObject var model: AppModel
 
@@ -285,7 +285,7 @@ private struct NotificationAppRows: View {
     }
 }
 
-/// How reading notifications is going, in words, with the one thing the user can do about it when it is not.
+/// Describes the notification monitor's state and, when it is blocked, what the user can do about it.
 private struct NotificationStatusRows: View {
     @ObservedObject var model: AppModel
     private static let fullDiskAccess = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
@@ -312,6 +312,8 @@ private struct NotificationStatusRows: View {
         }
     }
 }
+
+// MARK: - Models
 
 private struct ModelsTab: View {
     @ObservedObject var model: AppModel
@@ -346,7 +348,7 @@ private struct ModelsTab: View {
 private struct ModelPicker: View {
     let title: String
     @Binding var profile: ModelProfile
-    /// Only the model that answers questions may be allowed to look things up itself.
+    /// Whether to show the Claude subscription's tool options (look-ups, tasks, screenshots).
     var offersLookups = false
     @State private var status = ""
 
@@ -402,7 +404,7 @@ private struct ModelPicker: View {
     }
 }
 
-// MARK: Privacy
+// MARK: - Privacy
 
 private struct PrivacyTab: View {
     @ObservedObject var model: AppModel
@@ -435,7 +437,7 @@ private struct PrivacyTab: View {
     }
 }
 
-// MARK: Nightly
+// MARK: - Nightly schedule
 
 private struct ScheduleTab: View {
     @ObservedObject var model: AppModel
@@ -477,7 +479,7 @@ private struct ScheduleTab: View {
     }
 }
 
-// MARK: Advanced
+// MARK: - Advanced
 
 private struct AdvancedTab: View {
     @ObservedObject var model: AppModel

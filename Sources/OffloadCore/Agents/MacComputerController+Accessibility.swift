@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// The live elements behind one `UISnapshot`: what its ids point at, in which app and window.
+/// Live accessibility elements behind one `UISnapshot`, with the owning app and window.
 struct AccessibilityTable {
     var snapshot: UISnapshot
     var elements: [AXUIElement]
@@ -14,8 +14,8 @@ struct AccessibilityTable {
     }
 }
 
-/// Reads the front window's accessibility tree and acts on its elements. Reading is one cross-process call per element,
-/// so it is bounded: a page with thousands of elements is cut short rather than taking seconds.
+/// Reads the front window's accessibility tree and acts on its elements. Each element costs a cross-process call, so
+/// reading is capped by element count, depth, and time.
 extension MacComputerController {
     static let maxVisited = 4_000
     static let maxDepth = 60
@@ -27,7 +27,7 @@ extension MacComputerController {
         let pid = app.processIdentifier
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 1.5)
-        // Chrome and Electron apps build their tree only for assistive software that asks for it.
+        // Chrome and Electron build their tree only when an assistive client sets this.
         AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         guard let window = Self.attribute(appElement, kAXFocusedWindowAttribute).map({ $0 as! AXUIElement })
                 ?? Self.attribute(appElement, kAXMainWindowAttribute).map({ $0 as! AXUIElement })
@@ -68,7 +68,7 @@ extension MacComputerController {
         let role = Self.attribute(el, kAXRoleAttribute) as? String ?? ""
         let actions = Self.actions(el)
 
-        // A field is pressed to type into it. Keystrokes go to the app in front, so that app is brought forward first.
+        // Pressing a field focuses it for typing; keystrokes go to the front app, so activate it first.
         if UITreeBuilder.textFields.contains(role) {
             activate(table)
             if AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
@@ -79,12 +79,13 @@ extension MacComputerController {
         if actions.contains(kAXPressAction) {
             switch AXUIElementPerformAction(el, kAXPressAction as CFString) {
             case .success: return "pressed \(info.name)"
-            // An action that opens a modal dialog does not return until the dialog closes; the press itself happened.
+            // A press that opens a modal dialog blocks until it closes, but the press did happen.
             case .cannotComplete: return "pressed \(info.name) (the app did not answer in time; check the result)"
             default: break
             }
         }
-        // No press action (a list row, a custom control): click its centre, once it is certain nothing covers it.
+        // No press action (list row, custom control): click the centre, but only after a hit test confirms nothing
+        // covers it.
         guard let frame = Self.frame(el), frame.width > 0, frame.height > 0 else { throw ComputerError.accessibility("\(info.name) cannot be pressed and has no position; take a screenshot") }
         let p = CGPoint(x: frame.midX, y: frame.midY)
         activate(table)
@@ -112,7 +113,7 @@ extension MacComputerController {
         return "set \(info.name); it now shows \"\(UITreeBuilder.clean(now ?? "", limit: 120))\""
     }
 
-    // MARK: Helpers
+    // MARK: - Helpers
 
     private func current() throws -> AccessibilityTable {
         guard let t = withTree({ $0 }) else { throw ComputerError.accessibility("call ui_tree first") }
@@ -124,8 +125,8 @@ extension MacComputerController {
         NSRunningApplication(processIdentifier: table.pid)?.activate()
     }
 
-    /// The app the user is looking at. When that is this app (the notch was just clicked), the app with the frontmost
-    /// ordinary window instead.
+    /// Returns the frontmost app, or, if that is this app (e.g. the notch was clicked), the owner of the frontmost
+    /// regular window.
     static func frontApp() -> NSRunningApplication? {
         let me = ProcessInfo.processInfo.processIdentifier
         if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != me { return f }
@@ -143,7 +144,7 @@ extension MacComputerController {
         kAXHelpAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute, kAXPositionAttribute, kAXSizeAttribute,
     ] as [String]
 
-    /// One element's attributes, fetched in a single call.
+    /// Reads one element's attributes in a single batch call.
     static func node(_ el: AXUIElement) -> RawUINode {
         var raw: CFArray?
         AXUIElementCopyMultipleAttributeValues(el, attributeNames as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
@@ -173,7 +174,7 @@ extension MacComputerController {
         return CGRect(origin: p, size: s)
     }
 
-    /// Whether a click at `p` lands on `el` (or on something inside it), in the right app.
+    /// Returns whether a click at `p` lands on `el` or a descendant (up to 12 levels) in process `pid`.
     static func isHit(_ el: AXUIElement, at p: CGPoint, pid: pid_t) -> Bool {
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, var node = hit else { return false }
@@ -187,7 +188,7 @@ extension MacComputerController {
         return false
     }
 
-    /// nil for an attribute the element does not have (the batch call returns an error value in its place).
+    /// Returns nil for a missing attribute, which the batch call reports as an error value.
     private static func usable(_ v: AnyObject) -> AnyObject? {
         if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
         if v is NSNull { return nil }

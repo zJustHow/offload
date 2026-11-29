@@ -1,50 +1,48 @@
 import Foundation
 import SwiftUI
 
-/// The notch assistant's state machine. It knows nothing about models or agents: the app wires its
-/// callbacks, and reports progress by calling the methods below. Everything is on the main actor
-/// so SwiftUI can observe it directly.
+/// The notch assistant's state machine. It has no knowledge of models or agents: the app sets the callbacks and
+/// reports progress through the methods below. Main-actor isolated so SwiftUI can observe it directly.
 @MainActor
 public final class NotchModel: ObservableObject {
     public enum Phase: Equatable, Sendable, CaseIterable { case hidden, input, thinking, working, confirm, question, answer, error, prompt }
     public enum DraftAction: Sendable { case copy, insert }
 
-    /// What the user is being asked to approve. `irreversible` is the original "this cannot be undone"
-    /// question; `needsApproval` is a tool that asks every time (a connected app, the web, a note edit);
-    /// `plan` is the assistant's plan, shown as a list, to be approved once before it acts.
+    /// A request for approval. `irreversible`: cannot be undone. `needsApproval`: a tool that always asks (a connected
+    /// app, the web). `plan`: the assistant's plan, approved once before it acts.
     public struct Approval: Equatable, Sendable {
         public enum Kind: Equatable, Sendable { case irreversible, needsApproval, plan }
         public var kind: Kind
         public var title: String
         public var detail: String
-        /// Why it is being asked, in words (empty for the original irreversible question).
+        /// Why approval is needed, in plain words. Empty for `irreversible`.
         public var reason: String
         public init(kind: Kind, title: String = "Needs your OK", detail: String, reason: String = "") {
             self.kind = kind; self.title = title; self.detail = detail; self.reason = reason
         }
     }
 
-    /// Something the assistant noticed by itself and offers to help with. The user answers it, ignores it, or lets it lapse.
+    /// An unsolicited offer of help (for example, with a notification). The user accepts, dismisses, or lets it expire.
     public struct Prompt: Equatable, Sendable, Identifiable {
         public var id: String
-        /// Who it is from.
+        /// The sender.
         public var title: String
-        /// What it says: shown while the prompt is up, and kept nowhere.
+        /// The message text. Shown while the prompt is up and not stored.
         public var detail: String
-        /// Where it came from (an app's name).
+        /// The originating app's name.
         public var source: String
-        /// What the assistant is asked if the user accepts: put in the input for them to change before sending.
+        /// The request placed in the input on accept, for the user to edit before sending.
         public var task: String
-        /// Prompts with the same group are about the same thing (one person's burst of messages) and become one.
+        /// Merge key: prompts with the same group (e.g. one person's burst of messages) collapse into one.
         public var group: String
         public init(id: String, title: String, detail: String, source: String, task: String, group: String) {
             self.id = id; self.title = title; self.detail = detail; self.source = source; self.task = task; self.group = group
         }
     }
-    /// How a prompt ended. A prompt that was pushed aside before the user could answer it has no outcome.
+    /// How a shown prompt ended. A prompt displaced before the user could answer has no outcome.
     public enum PromptOutcome: Sendable { case accepted, dismissed, expired }
 
-    /// One line of the assistant's own checklist for a task with several steps.
+    /// One item of the assistant's checklist for a multi-step task.
     public struct ChecklistItem: Equatable, Sendable {
         public enum State: Equatable, Sendable { case pending, active, done }
         public var text: String
@@ -52,15 +50,15 @@ public final class NotchModel: ObservableObject {
         public init(_ text: String, _ state: State) { self.text = text; self.state = state }
     }
 
-    /// One thing the assistant did while working, as shown in the notch: opening an app, searching, clicking.
+    /// One action the assistant took (opening an app, searching, clicking).
     public struct Step: Equatable, Sendable, Identifiable {
         public enum State: Equatable, Sendable { case running, done, failed }
         public var id: Int
         public var title: String
-        /// An SF Symbol for the kind of step.
+        /// SF Symbol name for the kind of step.
         public var symbol: String
         public var state: State
-        /// How many times in a row it was done: looking at the screen three times is one step, "×3".
+        /// Consecutive repetitions; shown as "×N".
         public var count: Int
         public init(id: Int, title: String, symbol: String, state: State, count: Int = 1) {
             self.id = id; self.title = title; self.symbol = symbol; self.state = state; self.count = count
@@ -70,14 +68,13 @@ public final class NotchModel: ObservableObject {
     @Published public private(set) var phase: Phase = .hidden
     @Published public var input = ""
     @Published public private(set) var status = ""
-    /// The task's steps so far, oldest first (the last few of them).
+    /// The task's most recent steps (at most `maxSteps`), oldest first.
     @Published public private(set) var activity: [Step] = []
-    /// The steps' titles.
     public var steps: [String] { activity.map(\.title) }
     @Published public private(set) var answer = ""
-    /// True when `answer` is a drafted reply (offered with Copy and Insert) rather than an answer.
+    /// True when `answer` is a drafted reply, offered with Copy and Insert.
     @Published public private(set) var isDraft = false
-    /// True after the draft was copied, so the button can say so.
+    /// True once the draft has been copied, so the button can confirm it.
     @Published public private(set) var copied = false
     @Published public private(set) var sources: [String] = []
     @Published public private(set) var confirmation: String?
@@ -85,23 +82,23 @@ public final class NotchModel: ObservableObject {
     @Published public private(set) var checklist: [ChecklistItem] = []
     @Published public private(set) var question = ""
     @Published public private(set) var options: [String] = []
-    /// The text the user is typing as an answer to `question`.
+    /// The typed answer to `question`.
     @Published public var answerInput = ""
     @Published public private(set) var errorText = ""
-    /// The prompt on screen, in the `prompt` phase.
+    /// The prompt on screen during the `prompt` phase.
     @Published public private(set) var prompt: Prompt?
 
-    /// Called with what the user typed. The app decides what it asks for (an answer, a draft, an action).
+    /// Called with the submitted text; the app runs the request.
     public var onSubmit: ((String) -> Void)?
-    /// Called with the draft's text when the user copies it or asks for it to be inserted.
+    /// Called with the draft's text when the user copies or inserts it.
     public var onDraftAction: ((DraftAction, String) -> Void)?
     public var onStop: (() -> Void)?
     public var onDismiss: (() -> Void)?
-    /// Called when a prompt that was shown to the user ends, with how.
+    /// Called when a shown prompt ends, with its outcome.
     public var onPromptEnd: ((Prompt, PromptOutcome) -> Void)?
-    /// How long a prompt stays up before it lapses.
+    /// Seconds a prompt stays up before it expires.
     public var promptDuration: TimeInterval = 45
-    /// How long to wait before the next queued prompt once the surface is free, so the last one has finished retracting.
+    /// Delay before the next queued prompt, so the previous one finishes retracting.
     public var promptGap: TimeInterval = 0.7
     public nonisolated static let maxQueuedPrompts = 5
     private var promptQueue: [Prompt] = []
@@ -110,7 +107,7 @@ public final class NotchModel: ObservableObject {
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     private var answerContinuation: CheckedContinuation<String?, Never>?
     public static let maxSteps = 6
-    /// Earlier steps drawn under the current one.
+    /// Number of earlier steps drawn under the current one.
     public nonisolated static let maxTrailRows = 3
     private var nextStepID = 0
     public nonisolated static let maxOptions = 4
@@ -128,7 +125,7 @@ public final class NotchModel: ObservableObject {
         set(.input)
     }
 
-    /// Sends the current text. Ignored when a task is already running, and when the text is empty.
+    /// Sends the current input. Ignored outside the `input` phase or when the trimmed text is empty.
     public func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard phase == .input, !text.isEmpty else { return }
@@ -139,9 +136,8 @@ public final class NotchModel: ObservableObject {
         onSubmit?(text)
     }
 
-    /// Opens the surface on work the app started itself (a double tap): it shows the steps as they come, with Stop,
-    /// exactly as a request the user sent. Returns false, and changes nothing, when the surface is busy with something
-    /// else (the user typing, a task running, a question waiting).
+    /// Opens the surface on work the app started itself (e.g. a double tap) and shows its steps with Stop, as for a
+    /// submitted request. Returns false and changes nothing when the surface is busy (typing, a task, a question).
     @discardableResult
     public func beginWork(status: String) -> Bool {
         guard takeOver() else { return false }
@@ -152,7 +148,7 @@ public final class NotchModel: ObservableObject {
         return true
     }
 
-    /// Ends work the app started by opening the input with `text` in it, for the user to change, send or close.
+    /// Ends app-started work by opening the input prefilled with `text`. Ignored unless work is showing.
     public func finishWork(input text: String = "") {
         guard isShowingWork else { return }
         resetOutput()
@@ -160,11 +156,9 @@ public final class NotchModel: ObservableObject {
         set(.input)
     }
 
-    /// Whether the surface is showing work in progress (`beginWork`, or a request the user sent).
     public var isShowingWork: Bool { phase == .thinking || phase == .working }
 
-    /// Whether the surface may be opened on something new: not while the user is typing, a task is running or a
-    /// question waits. A prompt gives way (the user's own request comes first; the prompt is not answered).
+    /// Returns whether new content may take the surface. A showing prompt yields first, without an outcome.
     private func takeOver() -> Bool {
         if phase == .prompt { endPrompt(nil) }
         return phase == .hidden || phase == .answer || phase == .error
@@ -172,9 +166,8 @@ public final class NotchModel: ObservableObject {
 
     public func addStep(_ text: String) { beginStep(text) }
 
-    /// The assistant started a step. Whatever it was doing before is over (it does one thing at a time), and
-    /// doing the same thing again right after is the same step, counted. While it waits on an approval or a
-    /// question the step is kept but the surface stays on what the user is being asked.
+    /// Starts a step and shows it as the status. A still-running step is marked done first (its end event may arrive
+    /// late); repeating the previous step increments its count. During `confirm` or `question` the phase is kept.
     public func beginStep(_ title: String, symbol: String = "circle.fill") {
         guard isWorking else { return }
         settleRunningSteps()
@@ -190,16 +183,16 @@ public final class NotchModel: ObservableObject {
         if phase == .thinking { set(.working) }
     }
 
-    /// The step in progress is over: done, or it did not work.
+    /// Marks the running step as done or failed.
     public func endStep(failed: Bool = false) {
         guard isWorking, let i = activity.firstIndex(where: { $0.state == .running }) else { return }
         activity[i].state = failed ? .failed : .done
     }
 
-    /// The step being done now, if there is one; between steps the assistant is thinking.
+    /// The last step if it is running; nil between steps.
     public var currentStep: Step? { activity.last.flatMap { $0.state == .running ? $0 : nil } }
 
-    /// The steps drawn under the current one, newest first: the ones before it, or every step when none is running.
+    /// Up to `maxTrailRows` steps before the current one (or the latest ones when none is running), newest first.
     public var trail: [Step] {
         let earlier = currentStep == nil ? activity : Array(activity.dropLast())
         return Array(earlier.suffix(Self.maxTrailRows).reversed())
@@ -211,13 +204,13 @@ public final class NotchModel: ObservableObject {
         for i in activity.indices where activity[i].state == .running { activity[i].state = .done }
     }
 
-    /// Asks the user to approve something irreversible. Resolves when they choose, or `false` if the
-    /// surface is dismissed first — a dismissed question is never an approval.
+    /// Asks the user to approve an irreversible action. Returns their choice, or `false` if the surface is dismissed
+    /// first: a dismissed question is never an approval.
     public func requestConfirmation(_ description: String) async -> Bool {
         await requestApproval(Approval(kind: .irreversible, detail: description))
     }
 
-    /// The same question, in any of its kinds. A newer question replaces an unanswered one (as a "no").
+    /// Asks for approval of any kind. A pending request is resolved as `false` first.
     public func requestApproval(_ request: Approval) async -> Bool {
         if let pending = confirmContinuation { confirmContinuation = nil; pending.resume(returning: false) }
         return await withCheckedContinuation { cont in
@@ -237,9 +230,8 @@ public final class NotchModel: ObservableObject {
         cont.resume(returning: allow)
     }
 
-    /// Asks the user a question while a task runs: with `options`, as buttons (and they may still type
-    /// their own answer); without, as a text field. Resolves with the answer, or nil if they skip it or the
-    /// surface is dismissed first.
+    /// Asks a question with up to `maxOptions` answer buttons and a text field. Returns the answer, or nil if skipped
+    /// or dismissed. A pending question is resolved as nil first.
     public func requestAnswer(question text: String, options choices: [String] = []) async -> String? {
         if let pending = answerContinuation { answerContinuation = nil; pending.resume(returning: nil) }
         return await withCheckedContinuation { cont in
@@ -251,7 +243,7 @@ public final class NotchModel: ObservableObject {
         }
     }
 
-    /// Answers the open question with the typed text, or with a chosen option.
+    /// Answers the open question with `text` (a chosen option) or, if nil, the typed `answerInput`.
     public func answerQuestion(_ text: String? = nil) {
         let answer = (text ?? answerInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let cont = answerContinuation, !answer.isEmpty else { return }
@@ -270,14 +262,14 @@ public final class NotchModel: ObservableObject {
         cont.resume(returning: answer)
     }
 
-    /// Replaces the assistant's checklist (it sends the whole list each time). Shown while it works.
+    /// Replaces the checklist; the assistant sends the whole list each time. Ignored unless a task is running.
     public func setChecklist(_ items: [ChecklistItem]) {
         guard phase == .thinking || phase == .working || phase == .confirm || phase == .question else { return }
         checklist = items
         if phase == .thinking { set(.working) }
     }
 
-    /// The rows to draw: all of them when there are few, otherwise a window around the step in progress.
+    /// The checklist rows to draw: at most `maxChecklistRows`, starting just before the first unfinished item.
     public var visibleChecklist: [ChecklistItem] {
         let all = checklist
         guard all.count > Self.maxChecklistRows else { return all }
@@ -286,7 +278,8 @@ public final class NotchModel: ObservableObject {
         return Array(all[start..<(start + Self.maxChecklistRows)])
     }
 
-    /// A plan as separate lines: it may arrive as "1. A 2. B" on one line or as one step per line.
+    /// Splits a plan into lines, whether it arrives one step per line or as "1. A 2. B" on one line. Strips a leading
+    /// "Plan:" and caps the result at `maxPlanLines`, the last line summarizing the rest.
     public nonisolated static func planLines(from text: String) -> [String] {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if body.lowercased().hasPrefix("plan:") { body = String(body.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -304,8 +297,7 @@ public final class NotchModel: ObservableObject {
         show(answer, sources: sources, isDraft: false)
     }
 
-    /// Shows a drafted reply for the user to look over, with Copy and Insert beside it. Nothing
-    /// reaches a text field until the user chooses Insert.
+    /// Shows a drafted reply with Copy and Insert. Nothing reaches a text field until the user chooses Insert.
     public func finishDraft(_ text: String, sources: [String] = []) {
         show(text, sources: sources, isDraft: true)
     }
@@ -316,7 +308,7 @@ public final class NotchModel: ObservableObject {
         onDraftAction?(.copy, answer)
     }
 
-    /// Hands the draft to the app and closes the surface, so the field underneath gets the keyboard back.
+    /// Hands the draft to the app and dismisses the surface, so the field underneath regains the keyboard.
     public func insertDraft() {
         guard phase == .answer, isDraft else { return }
         let text = answer
@@ -342,9 +334,8 @@ public final class NotchModel: ObservableObject {
         set(.error)
     }
 
-    /// Whether a click outside the surface closes it: only while it waits on the user with nothing at
-    /// stake (typing, reading an answer, an error). Never while working, since the assistant's own clicks
-    /// on this Mac would close it, nor on an approval or a question, where a stray click must not answer.
+    /// Whether a click outside closes the surface. Not while working (the assistant's own clicks would close it) nor
+    /// on an approval or question, where a stray click must not answer.
     public var closesOnClickAway: Bool { phase == .input || phase == .answer || phase == .error }
 
     public func stop() {
@@ -365,9 +356,8 @@ public final class NotchModel: ObservableObject {
 
     // MARK: Prompts
 
-    /// Offers help with something. It appears when the surface is free: never over what the user is doing, and
-    /// never two at once. Prompts about the same thing merge into one that shows the newest text, and only a few
-    /// wait; the rest are dropped, which is not an answer.
+    /// Queues a prompt to show when the surface is hidden. One with the same `group` as a shown or queued prompt
+    /// updates it instead; beyond `maxQueuedPrompts` new prompts are dropped without an outcome.
     public func offer(_ new: Prompt) {
         if var shown = prompt, shown.group == new.group {
             shown.detail = new.detail; shown.task = new.task; prompt = shown; return
@@ -404,19 +394,19 @@ public final class NotchModel: ObservableObject {
         }
     }
 
-    /// Closes the prompt on screen. With an outcome the app is told; without one (the user went elsewhere) it is not.
+    /// Closes the shown prompt and reports `outcome` to the app; a nil outcome (displaced) is not reported.
     private func endPrompt(_ outcome: PromptOutcome?) {
         promptTimer?.cancel(); promptTimer = nil
         guard let ended = prompt else { return }
-        set(.hidden)                                     // before telling the app, so it can open the input at once
+        set(.hidden)                                     // first, so the app's callback can open the input at once
         if let outcome { onPromptEnd?(ended, outcome) }
         showNextPromptSoon()
     }
 
-    // MARK: internals
+    // MARK: Internals
 
     private func set(_ new: Phase) {
-        // Whatever takes the surface from an unanswered prompt, the prompt is over (and not answered).
+        // Leaving the prompt phase ends the prompt without an outcome.
         if phase == .prompt, new != .prompt { promptTimer?.cancel(); promptTimer = nil; prompt = nil }
         phase = new
     }

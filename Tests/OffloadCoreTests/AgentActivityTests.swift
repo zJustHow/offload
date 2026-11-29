@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// What the notch shows for each step: a few plain words and a symbol, never what a tool returned, and never
-/// anything sensitive the model happened to write into its arguments.
+/// Step titles shown in the notch: short plain text plus a symbol, never tool output or sensitive arguments.
 final class AgentActivityTests: XCTestCase {
     private func step(_ tool: String, _ args: JSONObject = [:], thought: String = "") -> AgentActivity? {
         AgentActivity.describe(AgentAction(thought: thought, tool: tool, args: args))
@@ -56,16 +55,16 @@ final class AgentActivityTests: XCTestCase {
     }
 
     func testTheModelsWordsAreKeptShortAndSafe() {
-        // One line, cut with an ellipsis.
+        // Truncated to one line with an ellipsis.
         let long = step("search_memory", ["query": .string(String(repeating: "word ", count: 30))])!.title
         XCTAssertLessThanOrEqual(long.count, "Searching your memory for “”".count + AgentActivity.quoteLimit)
         XCTAssertTrue(long.contains("…"))
         XCTAssertEqual(step("web_search", ["query": "first\nsecond"])?.title, "Searching the web for “first second”")
-        // Something sensitive is left out, and the step still says what it is.
+        // Sensitive arguments are dropped, leaving the generic title.
         XCTAssertEqual(step("search_memory", ["query": "card 4111 1111 1111 1111"])?.title, "Searching your memory")
         XCTAssertEqual(step("web_search", ["query": "api_key=abcdef123456"])?.title, "Searching the web")
         XCTAssertEqual(step("web_search", ["query": "sk-proj-abcdefghijklmnop"])?.title, "Searching the web")
-        // Direction overrides cannot reorder what is drawn.
+        // Bidi override characters are stripped.
         XCTAssertEqual(step("web_search", ["query": "safe\u{202E}txt.exe"])?.title, "Searching the web for “safetxt.exe”")
         XCTAssertEqual(step("search_memory", ["query": "   "])?.title, "Searching your memory")
     }
@@ -79,8 +78,6 @@ final class AgentActivityTests: XCTestCase {
 }
 
 extension AgentTests {
-    /// Each action is followed by the end of it, so the notch can tell a step that is over from one in progress,
-    /// and one that did not work from one that did.
     func testEveryActionEndsAndSaysWhetherItWorked() async {
         let replies = Replies([
             #"{"thought":"look it up","tool":"search_memory","args":{"query":"landlord"}}"#,

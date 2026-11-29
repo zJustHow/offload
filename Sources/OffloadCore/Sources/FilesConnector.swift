@@ -1,12 +1,11 @@
 import Foundation
 import PDFKit
 
-/// Reads documents, notes and images from folders the user chose.
+/// Reads documents, notes and images from a folder the user chose.
 ///
-/// Text, Markdown and HTML are read directly, PDFs through PDFKit, Word and PowerPoint files
-/// (`.docx`, `.pptx`) through `OfficeText`, and images through Vision's text recognition (the
-/// built-in on-device language model is text-only, so a screenshot becomes its recognized text; an
-/// image with no readable text is not worth keeping).
+/// Plain text, Markdown and HTML are read directly, PDFs through PDFKit, `.docx` and `.pptx` through `OfficeText`,
+/// and images through Vision OCR, so an image is indexed as its recognized text. Symlinks, hidden files, packages and
+/// `skippedDirectories` are not followed.
 public struct FilesConnector: Connector {
     public let root: URL
     public let kind: SourceKind = .file
@@ -20,9 +19,8 @@ public struct FilesConnector: Connector {
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "gif", "webp"]
     static let skippedDirectories: Set<String> = ["node_modules", ".git", "Library", "build", "DerivedData", ".build", "__pycache__", "venv", ".venv"]
 
-    /// `root` with every symlink resolved. A directory walk reports items by their real path
-    /// (`/private/var/...` for a folder chosen as `/var/...`), and so does FSEvents; item keys are
-    /// these real paths, so a path from either source maps to the same item.
+    /// `root` with symlinks resolved. The directory walk and FSEvents both report real paths (`/private/var/...` for a
+    /// folder chosen as `/var/...`) and item keys use them, so a path from either maps to the same item.
     let realRoot: String
 
     public init(root: URL) {
@@ -38,7 +36,7 @@ public struct FilesConnector: Connector {
 
     public func list() async throws -> [WorkItemRef] { try scan() }
 
-    /// Synchronous on purpose: `FileManager.DirectoryEnumerator` may not be iterated from async code.
+    /// Synchronous because `FileManager.DirectoryEnumerator` cannot be iterated from async code.
     func scan() throws -> [WorkItemRef] {
         guard FileManager.default.fileExists(atPath: root.path) else { throw ConnectorError.unreadable("folder not found: \(root.path)") }
         return try walk(root)
@@ -66,7 +64,8 @@ public struct FilesConnector: Connector {
         return refs
     }
 
-    /// The ref for one regular file, or nil when its type or size makes it uninteresting.
+    /// Returns the ref for a regular file, or nil when its extension is unsupported or it is empty or over
+    /// `maxFileBytes`.
     private func fileRef(_ url: URL, _ values: URLResourceValues?) -> WorkItemRef? {
         let ext = url.pathExtension.lowercased()
         let isImage = Self.imageExtensions.contains(ext)
@@ -86,11 +85,10 @@ public struct FilesConnector: Connector {
 
 extension FilesConnector: PathScopedConnector {
     public func scopedPath(for path: String) -> String? {
-        // Either the folder as the user chose it, or its real path as the file system reports it.
+        // Accept the folder as configured or its real path as reported by the file system.
         guard let rel = Self.relative(path, to: realRoot) ?? Self.relative(path, to: root.path) else { return nil }
         let parts = rel.split(separator: "/").map(String.init)
-        // Mirrors what the enumerator skips: hidden files and folders, and the folders in
-        // `skippedDirectories` (plus everything beneath them).
+        // Mirror the enumerator: skip hidden entries and anything under `skippedDirectories`.
         if parts.contains(where: { $0.hasPrefix(".") || Self.skippedDirectories.contains($0) }) { return nil }
         return parts.reduce(URL(fileURLWithPath: realRoot)) { $0.appendingPathComponent($1) }.path
     }
@@ -99,7 +97,7 @@ extension FilesConnector: PathScopedConnector {
         guard FileManager.default.fileExists(atPath: root.path) else { throw ConnectorError.unreadable("folder not found: \(root.path)") }
         guard let scoped = scopedPath(for: path) else { return [] }
         let url = URL(fileURLWithPath: scoped)
-        // A full scan never reaches anything behind a symlink or inside a package (a .app, .rtfd...).
+        // A full scan never descends into symlinks or packages (.app, .rtfd, ...), so neither does this.
         for ancestor in Self.ancestors(of: url, below: URL(fileURLWithPath: realRoot)) {
             let v = try? ancestor.resourceValues(forKeys: [.isSymbolicLinkKey, .isPackageKey])
             if v?.isSymbolicLink == true || v?.isPackage == true { return [] }
@@ -116,14 +114,14 @@ extension FilesConnector: PathScopedConnector {
         return fileRef(url, values).map { [$0] } ?? []
     }
 
-    /// `path` relative to `base` ("" for the base itself), or nil when it is not inside it.
+    /// Returns `path` relative to `base` ("" for `base` itself), or nil when it is outside.
     private static func relative(_ path: String, to base: String) -> String? {
         if path == base { return "" }
         let prefix = base.hasSuffix("/") ? base : base + "/"
         return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
     }
 
-    /// The folders between `root` (exclusive) and `url` (exclusive).
+    /// Returns the folders strictly between `root` and `url`, nearest first.
     private static func ancestors(of url: URL, below root: URL) -> [URL] {
         var out: [URL] = []
         var current = url.deletingLastPathComponent()
@@ -161,7 +159,7 @@ extension FilesConnector {
         let data = try Data(contentsOf: url)
         if let s = String(data: data, encoding: .utf8) { return s }
         if let s = String(data: data, encoding: .utf16) { return s }
-        // GB18030 covers legacy Chinese text files that are not UTF-8.
+        // GB18030 covers legacy Chinese text files.
         let gb = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
         if let s = String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(gb))) { return s }
         throw ConnectorError.unreadable("unknown text encoding")

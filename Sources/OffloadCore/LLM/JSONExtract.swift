@@ -1,9 +1,9 @@
 import Foundation
 
-/// Models wrap JSON in prose and code fences, or leave trailing commentary. These helpers pull the
-/// first well-formed JSON value out of such text without trusting the surrounding words.
+/// Extracts JSON from model output that may wrap it in prose, code fences, or trailing commentary.
 public enum JSONExtract {
-    /// First balanced `{...}` object in `text` (string- and escape-aware), parsed.
+    /// Returns the first balanced `{...}` in `text` that parses as a JSON object. Brace matching ignores braces inside
+    /// strings and handles escapes.
     public static func firstObject(in text: String) -> [String: Any]? {
         guard let slice = firstBalanced(in: text, open: "{", close: "}"),
             let data = slice.data(using: .utf8),
@@ -32,7 +32,7 @@ public enum JSONExtract {
                     if depth == 0 {
                         let candidate = String(chars[s...i])
                         if let d = candidate.data(using: .utf8), (try? JSONSerialization.jsonObject(with: d)) != nil { return candidate }
-                        break  // balanced but invalid JSON: look for the next opener
+                        break  // Balanced but invalid JSON: try the next opener.
                     }
                 }
                 i += 1

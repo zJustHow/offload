@@ -41,7 +41,7 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(m.chosenSources.map(\.id), ["notes"])
         m.toggle("notes", false)
         XCTAssertFalse(m.primaryEnabled)
-        m.toggle("does-not-exist", true)   // unknown ids are ignored, not crashes
+        m.toggle("does-not-exist", true)   // unknown ids are ignored
         XCTAssertEqual(toggled.count, 2)
     }
 
@@ -153,14 +153,14 @@ final class HomeTextTests: XCTestCase {
     }
 }
 
-/// Every screen must render something real (not an empty frame) and, when motion is off, identically twice.
+/// Screens render real content and, with motion off, render identically.
 @MainActor
 final class ScreenRenderTests: XCTestCase {
     func render<V: View>(_ view: V) -> NSBitmapImageRep? {
         let r = ImageRenderer(content: view.environment(\.stillMotion, true)); r.scale = 1
         return r.cgImage.map { NSBitmapImageRep(cgImage: $0) }
     }
-    /// Standard deviation of brightness over a sample: a blank or single-color image scores ~0.
+    /// Returns the standard deviation of sampled brightness; a blank or single-color image scores ~0.
     func variety(_ img: NSBitmapImageRep) -> Double {
         var vals = [Double]()
         for y in stride(from: 0, to: img.pixelsHigh, by: 9) { for x in stride(from: 0, to: img.pixelsWide, by: 9) {
@@ -184,7 +184,7 @@ final class ScreenRenderTests: XCTestCase {
         }
     }
 
-    /// Largest per-channel difference (0...255) between two same-sized renders.
+    /// Returns the largest per-channel difference (0...255) between two renders, or 255 if their sizes differ.
     func maxDifference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
         guard a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh else { return 255 }
         var worst = 0.0
@@ -195,8 +195,7 @@ final class ScreenRenderTests: XCTestCase {
         return worst * 255
     }
 
-    /// The most saturated pixel on a coarse grid (0 for any black, white or gray). A hue anywhere shows
-    /// up here, except the caret's light (`Lumen`'s pale gold and blue), which a few things wear.
+    /// Returns the highest saturation on a coarse grid (0 for grays), ignoring colors `Lumen` allows.
     func maxSaturation(_ img: NSBitmapImageRep) -> Double {
         var worst = 0.0
         for y in stride(from: 0, to: img.pixelsHigh, by: 3) { for x in stride(from: 0, to: img.pixelsWide, by: 3) {
@@ -208,8 +207,7 @@ final class ScreenRenderTests: XCTestCase {
         return worst
     }
 
-    /// The whole app is black, white and gray: no screen, glow, badge, button, progress bar or status icon may carry a
-    /// hue, besides the caret's light on the breathing dot, the shimmering status and Offload's mark.
+    /// Only `Lumen`'s light (breathing dot, shimmering status, Offload's mark) may carry a hue.
     func testNoScreenCarriesAHue() throws {
         var screens: [(String, NSBitmapImageRep?)] = []
         for step in OnboardingModel.Step.allCases {
@@ -245,7 +243,7 @@ final class ScreenRenderTests: XCTestCase {
             let image = try XCTUnwrap(img, name)
             XCTAssertLessThan(maxSaturation(image), 0.02, "\(name): no colored pixels anywhere, besides the caret's light")
         }
-        // The exception is narrow: an accent color is still caught.
+        // The `Lumen` exception is narrow: accent colors are still rejected.
         XCTAssertFalse(Lumen.allows(r: 0.2, g: 0.5, b: 0.95), "system blue is not the caret's light")
         XCTAssertFalse(Lumen.allows(r: 0.3, g: 0.8, b: 0.4), "green")
         XCTAssertFalse(Lumen.allows(r: 0.9, g: 0.2, b: 0.3), "red")
@@ -254,7 +252,7 @@ final class ScreenRenderTests: XCTestCase {
         XCTAssertTrue(Lumen.allows(r: 0.5, g: 0.5, b: 0.5), "grays are fine")
         XCTAssertTrue(Lumen.allows(r: 0.68, g: 0.69, b: 0.65), "the near-gray where the gold and blue overlap")
         XCTAssertFalse(Lumen.allows(r: 0.45, g: 0.6, b: 0.45), "but a visible green is not")
-        // The palettes themselves, so a stray color is caught even when it is not on a screen above.
+        // Checks the palettes directly, catching colors that no rendered screen uses.
         for hex in IntelligenceStyle.hexes { XCTAssertTrue(((hex >> 16) & 0xFF) == ((hex >> 8) & 0xFF) && ((hex >> 8) & 0xFF) == (hex & 0xFF), String(hex, radix: 16)) }
         for c in [Theme.good, Theme.warn, Theme.secondary, Theme.tertiary] {
             let n = NSColor(c).usingColorSpace(.sRGB)!
@@ -263,7 +261,7 @@ final class ScreenRenderTests: XCTestCase {
     }
 
     func testStillsAreDeterministicAndHomeRenders() throws {
-        // The welcome screen is static now (a flat mark), so the animated screen is the one that is reading.
+        // The reading screen is used because it animates; the welcome screen is static.
         func reading() -> OnboardingModel {
             let m = fixture(.analyze)
             var a = AnalysisState(); a.phase = .running; a.stage = "Reading"; a.source = "Apple Notes"; a.done = 34; a.total = 120
@@ -272,8 +270,7 @@ final class ScreenRenderTests: XCTestCase {
         }
         let a = try XCTUnwrap(render(OnboardingView(model: reading(), fixedPhase: 2.6)))
         let b = try XCTUnwrap(render(OnboardingView(model: reading(), fixedPhase: 2.6)))
-        // Not bit-for-bit: the renderer's GPU blur differs by up to ~2/255 between its first renders and later ones
-        // (measured; stable after warm-up). A moving animation would differ by far more.
+        // Not bit-for-bit: GPU blur varies by up to ~2/255 before warm-up (measured); animation differs far more.
         XCTAssertLessThan(maxDifference(a, b), 4, "with motion off the picture does not change")
         let other = try XCTUnwrap(render(OnboardingView(model: reading(), fixedPhase: 4.1)))
         XCTAssertGreaterThan(maxDifference(a, other), 12, "…while a different phase does visibly change it, so the check above can fail")

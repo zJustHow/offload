@@ -1,25 +1,25 @@
 import Foundation
 import Security
 
+/// Which language model to use and how to reach it.
 public struct ModelProfile: Codable, Equatable, Sendable {
     public enum Provider: String, Codable, Sendable { case apple, openaiCompatible, anthropic, claudeCLI, codexCLI }
     public var provider: Provider
     public var baseURL: String?
     public var model: String?
-    /// Keychain account holding the API key (keys never live in the config file).
+    /// Keychain account holding the API key; keys are never stored in the config file.
     public var keyAccount: String?
-    /// OpenAI-compatible: the model accepts images. Claude subscription: Claude may be shown screenshots while it carries
-    /// out "Do" tasks (`agentTools`). Screenshots are not scanned for card numbers or passwords before they are sent.
+    /// OpenAI-compatible: the model accepts images. Claude CLI: Claude may see screenshots while running tasks
+    /// (`agentTools`). Screenshots are not scanned for card numbers or passwords before they are sent.
     public var vision: Bool?
-    /// Use the provider's native tool calling for the assistant. On by default for Anthropic; off
-    /// for OpenAI-compatible servers, where support depends on the model (set it when yours has it).
+    /// Uses the provider's native tool calling. Defaults to on for Anthropic and off for OpenAI-compatible servers,
+    /// where support depends on the model.
     public var nativeTools: Bool?
-    /// Claude subscription only, and only used for answering questions: Claude may search and read what
-    /// Offload indexed itself, through Offload's read-only MCP server, instead of only being handed excerpts.
+    /// Claude CLI only, question answering only: Claude may search the index itself through Offload's read-only MCP
+    /// server instead of only receiving excerpts.
     public var memoryTools: Bool?
-    /// Claude subscription only, assistant role: Claude carries out the assistant's tasks itself, calling the same
-    /// tools the assistant has (search, web, connected apps, operating the Mac) back in the app, which still decides
-    /// what runs, asks for approval and shows progress in the notch.
+    /// Claude CLI only: Claude runs the assistant's tasks itself, calling the assistant's tools back in the app. The
+    /// app still enforces permissions, asks for approval and shows progress in the notch.
     public var agentTools: Bool?
 
     public static let apple = ModelProfile(provider: .apple)
@@ -28,15 +28,15 @@ public struct ModelProfile: Codable, Equatable, Sendable {
     }
 }
 
-/// What the assistant (the notch's Do mode and `offload agent`) may do. Defaults reproduce the
-/// original behaviour: look things up, operate the Mac, ask before anything irreversible.
+/// What the assistant (the notch's Do mode and `offload agent`) may do. By default it may look things up and operate
+/// the Mac, and asks before anything irreversible.
 public struct AgentSettings: Codable, Equatable, Sendable {
-    /// Which tools run freely, which ask, which are refused. See `PermissionPolicy`.
+    /// Which tools run freely, require approval, or are refused (see `PermissionPolicy`).
     public var permissions = PermissionPolicy(mode: .act)
-    /// Look around and show a plan first; act only once the user approves it.
+    /// Shows a plan first and acts only after the user approves it.
     public var planFirst = false
-    /// Lets the assistant read web pages and search the web. Off by default: what it asks for
-    /// leaves this Mac, and a page it reads is a way for someone else to talk to it.
+    /// Enables web search and page reading. Off by default: queries leave the Mac, and fetched pages are a
+    /// prompt-injection vector.
     public var webTools = false
     public var webAllowedDomains: [String] = []
     public var webBlockedDomains: [String] = []
@@ -54,23 +54,22 @@ public struct AgentSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// What the user tells Offload about themselves on the Profile page. The assistant is given it with every request,
-/// so it can address them by name, sign a reply, or fill in a form with their address without searching notes for it.
-/// Every field is optional; an empty profile adds nothing to any prompt.
+/// What the user enters about themselves on the Profile page. Included with every assistant request so it can use
+/// their name, signature or address without searching. All fields are optional; an empty profile adds nothing.
 public struct UserProfile: Codable, Equatable, Sendable {
     public var name = ""
-    /// What they like to be called, when that differs from the name.
+    /// What the user likes to be called, if different from `name`.
     public var preferredName = ""
     public var email = ""
     public var phone = ""
     public var address = ""
-    /// Job and where they work or study.
+    /// Job and workplace or school.
     public var occupation = ""
-    /// The languages they write in, in order of preference.
+    /// In order of preference.
     public var languages = ""
     /// Anything else the assistant should always know.
     public var notes = ""
-    /// A longer portrait of the user, usually what ChatGPT or Claude remember about them, pasted in (see `memoryQuestion`).
+    /// Longer free-text portrait, typically pasted from ChatGPT's or Claude's memory (see `memoryQuestion`).
     public var summary = ""
 
     public init(name: String = "", preferredName: String = "", email: String = "", phone: String = "", address: String = "",
@@ -87,7 +86,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         summary = try field(.summary)
     }
 
-    /// Each filled-in field with its label, in the order the Profile page shows them.
+    /// Non-empty fields with their labels, in Profile page order.
     public var entries: [(label: String, value: String)] {
         [("Name", name), ("Preferred name", preferredName), ("Email", email), ("Phone", phone), ("Address", address),
          ("Occupation", occupation), ("Languages", languages), ("Other things to know", notes), ("Personal summary", summary)]
@@ -97,8 +96,8 @@ public struct UserProfile: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { entries.isEmpty }
 
-    /// The profile as a section of a prompt, or nil when nothing is filled in. Long free text is capped so a pasted
-    /// essay cannot crowd out the task.
+    /// The profile as a prompt section, or nil when empty. Fields are truncated (see `promptLimit`) so long pasted
+    /// text cannot crowd out the task.
     public var promptSection: String? {
         let lines = entries.map { entry -> String in
             let value = String(entry.value.prefix(Self.promptLimit[entry.label] ?? 300))
@@ -109,12 +108,12 @@ public struct UserProfile: Codable, Equatable, Sendable {
             + lines.joined(separator: "\n")
     }
 
-    /// How much of a free-text field goes into a prompt. Other fields get 300 characters.
+    /// Per-label character limits in prompts; other fields get 300.
     static let promptLimit = ["Other things to know": 1_500, "Personal summary": 6_000]
-    /// How long a personal summary can be and still reach the assistant whole.
+    /// Maximum personal summary length that reaches the assistant untruncated.
     public static var summaryLimit: Int { promptLimit["Personal summary"]! }
 
-    /// The question the user asks ChatGPT or Claude, whose answer they paste in as their personal summary.
+    /// Question the user asks ChatGPT or Claude; the answer is pasted in as `summary`.
     public static let memoryQuestion = """
         Please write a summary of everything you know and remember about me, from your memory and our past \
         conversations: who I am, where I live, my work or studies, the people in my life, my interests and \
@@ -122,7 +121,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         the language I usually write to you in. Leave out passwords, card numbers and ID numbers.
         """
 
-    /// Where to ask it, with the question already filled in where the site allows that.
+    /// Returns a URL that opens `assistant` ("chatgpt" or "claude") with `memoryQuestion` prefilled.
     public static func memoryQuestionURL(for assistant: String) -> URL? {
         let q = memoryQuestion.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         switch assistant {
@@ -133,6 +132,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
     }
 }
 
+/// Which embedding model to use and how to reach it.
 public struct EmbeddingProfile: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable { case appleContextual, appleSentence, openaiCompatible, hashing }
     public var kind: Kind
@@ -145,6 +145,7 @@ public struct EmbeddingProfile: Codable, Equatable, Sendable {
     }
 }
 
+/// User configuration, stored as `config.json` in the support directory.
 public struct OffloadConfig: Codable, Equatable, Sendable {
     public var folders: [String] = []
     public var imessageChats: [String] = []
@@ -152,32 +153,29 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     public var mailEnabled = false
     public var calendarEnabled = false
     public var appleNotesEnabled = false
-    /// The SiYuan workspace's `data` folder, when SiYuan should be read.
+    /// The SiYuan workspace's `data` folder; nil disables SiYuan.
     public var siyuanPath: String?
     public var gmailEnabled = false
     public var googleCalendarEnabled = false
-    /// Answers questions, drafts replies, prepares suggestions and runs the agent. Reading sources
-    /// uses no model at all.
+    /// Model for answers, reply drafts, suggestions and the agent. Ingestion uses no language model.
     public var assistant: ModelProfile = .apple
     public var embedding: EmbeddingProfile = .default
     public var scheduleHour = 3
-    /// Keep the index following the chosen folders while the app runs (see `LiveSync`). Files are
-    /// read and indexed as they change, but only in folders that have already been read once.
+    /// Re-indexes files in chosen folders as they change while the app runs (see `LiveSync`); applies only to folders
+    /// already read once.
     public var liveSync = true
-    /// The first-run guide: where the user is, and whether they have finished (or skipped) it.
+    /// Onboarding progress, and whether it was finished or skipped.
     public var onboardingStep = 0
     public var onboardingCompleted = false
-    /// Apps (MCP servers) the assistant can use. See `MCPServerConfig`.
+    /// MCP servers the assistant can use (see `MCPServerConfig`).
     public var mcpServers: [MCPServerConfig] = []
     public var agent = AgentSettings()
-    /// What the user wrote about themselves on the Profile page.
     public var profile = UserProfile()
 
     public init() {}
 
-    /// Tolerant decoding: a config written by an older version simply lacks the newer keys, and the
-    /// compiler-generated decoder would reject it instead of using the defaults above. Keys this
-    /// version no longer has (`vaultPath`, `triage`, `knowledge`) are ignored.
+    /// Decodes leniently: missing keys (configs from older versions) take the defaults, which the synthesized decoder
+    /// would reject. Unknown keys from older versions (`vaultPath`, `triage`, `knowledge`) are ignored.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = OffloadConfig()
@@ -202,11 +200,8 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     }
 }
 
-/// Where everything lives.
-///
-/// The default directory is `~/Library/Application Support/Offload`. `OFFLOAD_HOME` (or an
-/// explicit `support`) relocates the whole installation — database, config and logs —
-/// which is how development and tests run without touching real user data.
+/// File locations. Defaults to `~/Library/Application Support/Offload`; `OFFLOAD_HOME` or an explicit `support`
+/// relocates everything (database, config, logs), which development and tests use to avoid real user data.
 public struct AppPaths: Sendable {
     public static let defaultDirectoryName = "Offload"
     public let support: URL
@@ -224,7 +219,7 @@ public struct AppPaths: Sendable {
     public var database: URL { support.appendingPathComponent("offload.sqlite") }
     public var config: URL { support.appendingPathComponent("config.json") }
     public var logs: URL { support.appendingPathComponent("logs", isDirectory: true) }
-    /// Examples of how the user writes, for reply drafts (see `WritingStyle`).
+    /// Samples of the user's writing, used for reply drafts (see `WritingStyle`).
     public var writingStyle: URL { support.appendingPathComponent("writing-style.md") }
 
     public func loadConfig() throws -> OffloadConfig {
@@ -240,6 +235,7 @@ public struct AppPaths: Sendable {
     }
 }
 
+/// Generic-password Keychain storage for API keys and tokens, readable only on this device while unlocked.
 public enum Keychain {
     static let service = "dev.offload.keys"
 

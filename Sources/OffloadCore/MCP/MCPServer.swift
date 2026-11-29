@@ -1,18 +1,12 @@
 import Foundation
 
-/// A Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0), exposing what
-/// Offload indexed to MCP clients such as Claude Desktop and Claude Code. Runs locally, as a child
-/// process of the client: nothing is uploaded anywhere and there is no hosted relay.
-///
-/// It offers three read-only tools. Every tool call goes
-/// through the same `ToolDispatcher` as the assistant's own calls, under a read-only policy, so a
-/// client can never reach a tool that changes anything, and everything returned is redacted (the
-/// client is a model this app does not control).
+/// A local stdio MCP server (newline-delimited JSON-RPC 2.0) exposing Offload's index to clients such as Claude Code.
+/// Its three tools run through `ToolDispatcher` under a read-only policy, with all output redacted, because the client
+/// is a model this app does not control.
 public final class MCPServer: @unchecked Sendable {
     public static let serverName = "offload"
     public static let serverVersion = "0.2.0"
-    /// What this server offers; a test keeps it equal to the registry, because the Claude command-line
-    /// model allows exactly these (and nothing else) when it is wired to this server.
+    /// Kept equal to the registry by a test, because `ClaudeCLIModel` allows exactly these tools.
     public static let toolNames = ["get_profile", "search_memory", "read_item"]
 
     let registry: ToolRegistry
@@ -23,14 +17,13 @@ public final class MCPServer: @unchecked Sendable {
             MemoryTools.getProfile(profile), MemoryTools.searchMemory(memory), MemoryTools.readItem(memory),
         ])
         self.registry = registry
-        // Chunks were redacted at ingestion; everything returned still passes through the same scan
-        // as text sent to a hosted model (the client is a model this app does not control).
+        // Chunks are already redacted at ingestion; output is scanned again as for any hosted model.
         self.dispatcher = ToolDispatcher(registry: registry, policy: .readOnly, hooks: [OutputRedactionHook()], observer: observer)
     }
 
     // MARK: - Transport
 
-    /// Reads requests from stdin until EOF. Diagnostics go to stderr only: stdout is the protocol.
+    /// Serves requests from stdin until EOF. Stdout carries only protocol messages.
     public func runStdio() async {
         while let line = readLine(strippingNewline: true) {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
@@ -40,12 +33,12 @@ public final class MCPServer: @unchecked Sendable {
         }
     }
 
-    /// Handles one JSON-RPC message; returns the response line, or nil for notifications.
+    /// Handles one JSON-RPC message and returns the response line, or nil for notifications.
     public func handle(_ line: String) async -> String? {
         guard let data = line.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return Self.error(id: NSNull(), code: -32700, message: "Parse error")
         }
-        let id = obj["id"]            // number, string, or absent (notification)
+        let id = obj["id"]            // Number, string, or absent (notification).
         guard let method = obj["method"] as? String else {
             return id == nil ? nil : Self.error(id: id!, code: -32600, message: "Invalid Request")
         }

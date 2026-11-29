@@ -20,20 +20,19 @@ public struct ToolResultBlock: Sendable, Equatable {
     }
 }
 
+/// One message in a conversation sent to a `LanguageModel`.
 public struct ChatMessage: Sendable, Equatable {
     public enum Role: String, Sendable { case system, user, assistant }
     public var role: Role
     public var text: String
-    /// Encoded images (JPEG or PNG). Only sent to models whose `capabilities.vision` is true.
+    /// Encoded images (JPEG or PNG), sent only to models with `capabilities.vision`.
     public var images: [Data]
-    /// Native tool calling only: the calls an assistant message made...
+    /// Native tool calling: the tool calls made in an assistant message.
     public var toolCalls: [ModelToolCall]
-    /// ...and, in the user message that follows, their results.
+    /// Native tool calling: results for the preceding assistant message's tool calls (user messages only).
     public var toolResults: [ToolResultBlock]
-    /// The provider's own content blocks for an assistant message, to be sent back exactly as they
-    /// arrived. Anthropic models that think return signed `thinking` blocks that must be replayed
-    /// unchanged; editing anything before them (or dropping one from the middle) is an error. Empty
-    /// for every other provider, and cleared whenever the history is rewritten.
+    /// Raw provider content blocks of an assistant message, replayed verbatim: Anthropic's signed `thinking` blocks
+    /// must be sent back unchanged, with nothing before them edited. Empty for other providers; cleared on compaction.
     public var providerBlocks: [JSONValue]
 
     public init(_ role: Role, _ text: String, images: [Data] = [], toolCalls: [ModelToolCall] = [], toolResults: [ToolResultBlock] = [], providerBlocks: [JSONValue] = []) {
@@ -48,8 +47,8 @@ public struct ChatMessage: Sendable, Equatable {
 }
 
 extension Array where Element == ChatMessage {
-    /// The conversation as one prompt, for a backend that takes a single piece of text (a command-line program):
-    /// the system messages joined, and the turns labelled by who said them (just the text when there is one).
+    /// The conversation as one prompt for CLI backends: joined system text, and turns prefixed "User:"/"Assistant:"
+    /// (a lone turn is passed bare).
     var flattened: (system: String?, prompt: String) {
         let system = filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
         let turns = filter { $0.role != .system }
@@ -58,15 +57,15 @@ extension Array where Element == ChatMessage {
     }
 }
 
+/// Input to `LanguageModel.complete` and `completeWithTools`.
 public struct CompletionRequest: Sendable {
     public var messages: [ChatMessage]
     public var temperature: Double?
     public var maxTokens: Int?
-    /// Ask the provider for a JSON object where it has a native mode; callers still validate.
+    /// Requests a JSON object where the provider has a native mode; callers still validate the output.
     public var jsonMode: Bool
-    /// The model may look things up in what Offload indexed (and the user's profile) itself while it
-    /// answers, when the backend can do that (`capabilities.canLookUp`); every other backend ignores
-    /// this. Only the question-answering path sets it.
+    /// Lets the model query Offload's index and the user profile while answering, on backends with
+    /// `capabilities.canLookUp`; ignored elsewhere. Set only by question answering (`MemoryQA`).
     public var lookups: Bool
 
     public init(messages: [ChatMessage], temperature: Double? = nil, maxTokens: Int? = nil, jsonMode: Bool = false, lookups: Bool = false) {
@@ -74,31 +73,28 @@ public struct CompletionRequest: Sendable {
     }
 }
 
+/// What a backend supports; callers use it to choose prompts, protocols, and redaction.
 public struct ModelCapabilities: Sendable {
     public var vision: Bool
     /// Conservative budget for one request's prompt, in characters.
     public var contextChars: Int
     /// True when inference stays on this Mac (on-device, or a server on localhost).
     public var isLocal: Bool
-    /// The provider takes tool definitions and returns structured tool calls (`completeWithTools`).
-    /// Off for models that only produce text: the agent then uses its JSON text protocol.
+    /// Supports native tool calling (`completeWithTools`); otherwise the agent uses its JSON text protocol.
     public var nativeTools: Bool
-    /// The backend can search what Offload indexed on its own during a request
-    /// (a subscription command-line tool wired to Offload's read-only MCP server).
+    /// Can search Offload's index during a request (a subscription CLI connected to the read-only MCP server).
     public var canLookUp: Bool
-    /// The backend can carry out a whole task itself, calling the assistant's tools back in this process
-    /// through a `ToolHost` (`runTask`), instead of being asked for one action per turn.
+    /// Runs whole tasks itself (`runTask`), calling the assistant's tools back through a `ToolHost`.
     public var runsOwnLoop: Bool
-    /// A backend that runs its own loop can be shown screenshots the tools return, while still ignoring images in an
-    /// ordinary request (`vision`). Opt-in: a screenshot cannot be scanned for card numbers or passwords before it is sent.
+    /// Sends tool screenshots to a backend that runs its own loop, independently of `vision`. Opt-in, because
+    /// screenshots cannot be scanned for card numbers or passwords.
     public var taskVision: Bool
     public init(vision: Bool = false, contextChars: Int, isLocal: Bool, nativeTools: Bool = false, canLookUp: Bool = false, runsOwnLoop: Bool = false, taskVision: Bool = false) {
         self.vision = vision; self.contextChars = contextChars; self.isLocal = isLocal; self.nativeTools = nativeTools; self.canLookUp = canLookUp; self.runsOwnLoop = runsOwnLoop; self.taskVision = taskVision
     }
 }
 
-/// Tokens a request used, as the provider reports them. Cache fields make prompt caching measurable:
-/// if `cacheReadInputTokens` stays zero across the steps of one run, something in the prefix changes.
+/// Token usage reported by the provider. `cacheReadInputTokens` staying zero across a run means the prefix changes.
 public struct ModelUsage: Sendable, Equatable {
     public var inputTokens: Int
     public var outputTokens: Int
@@ -114,23 +110,22 @@ public struct ModelUsage: Sendable, Equatable {
 public struct DelegatedTask: Sendable {
     public var system: String
     public var task: String
-    /// Where the backend reaches this process's tools, and which ones it may call (names as the bridge lists them).
+    /// Where the backend reaches this process's tools; `tools` lists the bridge tool names it may call.
     public var endpoint: ToolHost.Endpoint
     public var tools: [String]
     public var timeout: TimeInterval
-    /// Pictures sent with the task (a screenshot the caller attached), for a backend with `taskVision`.
+    /// Images attached to the task (e.g. a screenshot), for backends with `taskVision`.
     public var images: [Data]
     public init(system: String, task: String, endpoint: ToolHost.Endpoint, tools: [String], timeout: TimeInterval = 900, images: [Data] = []) {
         self.system = system; self.task = task; self.endpoint = endpoint; self.tools = tools; self.timeout = timeout; self.images = images
     }
 }
 
-/// What a model said when it was offered tools: some text, and zero or more tool calls.
+/// A model's reply to a tool-enabled request: text plus zero or more tool calls.
 public struct ModelReply: Sendable, Equatable {
     public var text: String
     public var toolCalls: [ModelToolCall]
-    /// Why the model stopped, in one vocabulary for every provider: `end_turn`, `tool_use`,
-    /// `max_tokens` (cut off: any tool call may be incomplete), `refusal`. Nil when not reported.
+    /// Normalized stop reason: `end_turn`, `tool_use`, `max_tokens` (tool calls may be incomplete), `refusal`, or nil.
     public var stopReason: String?
     public var usage: ModelUsage?
     /// See `ChatMessage.providerBlocks`.
@@ -140,15 +135,14 @@ public struct ModelReply: Sendable, Equatable {
     }
 }
 
+/// A chat model backend: an HTTP API, a subscription CLI, or the on-device model.
 public protocol LanguageModel: Sendable {
     var name: String { get }
     var capabilities: ModelCapabilities { get }
     func complete(_ request: CompletionRequest) async throws -> String
-    /// One turn of a tool-using conversation through the provider's native tool calling. Only
-    /// called when `capabilities.nativeTools` is true.
+    /// Runs one turn with native tool calling. Called only when `capabilities.nativeTools` is true.
     func completeWithTools(_ request: CompletionRequest, tools: [ToolSpec]) async throws -> ModelReply
-    /// Carries out a whole task, calling tools back through `task.endpoint`, and returns its final message.
-    /// Only called when `capabilities.runsOwnLoop` is true.
+    /// Runs a whole task via `task.endpoint`; returns the final message. Called only if `capabilities.runsOwnLoop`.
     func runTask(_ task: DelegatedTask) async throws -> String
 }
 

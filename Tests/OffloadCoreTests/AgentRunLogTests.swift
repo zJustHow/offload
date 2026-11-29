@@ -1,7 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// What a notification's verdict, intent and predicted task are kept as, each on its own.
+/// A notification episode's rules verdict, recognized intent and predicted task are stored in separate columns.
 final class EpisodeIntentTests: XCTestCase {
     private func notification(_ store: KnowledgeStore, id: String = "notification:1", verdict: String = "intervene") throws {
         try store.recordEpisode(Episode(id: id, origin: "notification", app: "com.test.chat", proposed: verdict, verdict: verdict))
@@ -50,7 +50,7 @@ final class EpisodeIntentTests: XCTestCase {
         XCTAssertEqual(e.intent.flatMap { NotificationIntent.Kind(rawValue: $0) }, .followUp)
     }
 
-    /// Rows from when all of it went through `proposed` are filled in once, from what it still says.
+    /// Migration: rows that encoded all of this in `proposed` are backfilled once from that text.
     func testALogFromBeforeTheColumnsIsFilledIn() throws {
         let db = try Database.inMemory()
         try db.exec(
@@ -77,14 +77,14 @@ final class EpisodeIntentTests: XCTestCase {
         XCTAssertEqual(try row("e").verdict, "intervene"); XCTAssertNil(try row("e").intent, "the learned model decided, not the recognizer")
         XCTAssertNil(try row("f").verdict, "only notifications have a rules verdict")
         XCTAssertNil(try row("a").predictedTask, "a predicted task from then was never kept")
-        // Opening it again changes nothing, and a later answer is not undone by the upgrade.
+        // Reopening does not re-run the backfill or overwrite a later intent.
         try store.setIntent(id: "d", NotificationIntent(worthHelping: true, kind: .booking))
         _ = try KnowledgeStore(db: db)
         XCTAssertEqual(try row("d").intent, "booking")
     }
 }
 
-/// The run log: every run of the assistant, how it ended, and its steps, without what it typed or read.
+/// The agent run log: each run, its outcome and its steps, without typed text, observations or answers.
 final class AgentRunLogTests: XCTestCase {
     private func clock() -> (@Sendable () -> Date, Ticker) {
         let t = Ticker()
@@ -118,7 +118,7 @@ final class AgentRunLogTests: XCTestCase {
         XCTAssertTrue(run.steps.allSatisfy { ($0.seconds ?? -1) > 0 }, "each step's time is kept")
         XCTAssertEqual(try store.agentRun(id: run.id), run)
         XCTAssertEqual(try store.agentRuns(episodeID: "instruction:1").map(\.id), [run.id])
-        // What it typed, what it read and what it answered are not in the log.
+        // Typed text, observations and the summary are never stored.
         let everything = try store.db.query("SELECT group_concat(tool||title||state, ' ') FROM agent_steps", []) { $0.text(0) }.joined()
             + (try store.db.query("SELECT group_concat(COALESCE(detail,'')||surface, ' ') FROM agent_runs", []) { $0.text(0) }.joined())
         for secret in ["Friday works", "Opened Mail.", "Alvarez"] { XCTAssertFalse(everything.contains(secret), secret) }
@@ -129,7 +129,7 @@ final class AgentRunLogTests: XCTestCase {
         let r = AgentRunRecorder(store: store, surface: "offload.do", episodeID: nil)
         r.handle(.action(AgentAction(thought: "", tool: "screenshot")))
         r.handle(.finished(AgentResult(status: .cancelled, summary: "Stopped.", steps: 1)))
-        r.handle(.action(AgentAction(thought: "", tool: "click")))        // anything after the end is ignored
+        r.handle(.action(AgentAction(thought: "", tool: "click")))        // events after .finished are ignored
         let run = try XCTUnwrap(store.agentRuns().first)
         XCTAssertEqual(run.status, .cancelled)
         XCTAssertEqual(run.steps.map(\.state), [.unfinished])
@@ -181,7 +181,6 @@ final class Ticker: @unchecked Sendable {
 }
 
 extension AgentTests {
-    /// A real run, recorded as the app records it.
     func testARealRunIsLoggedStepByStep() async throws {
         let replies = Replies([
             #"{"thought":"look it up","tool":"search_memory","args":{"query":"landlord"}}"#,

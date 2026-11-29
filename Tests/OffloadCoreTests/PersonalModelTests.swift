@@ -9,7 +9,7 @@ final class PersonalModelTests: XCTestCase {
 
     private func ex(_ features: [String], _ accepted: Bool) -> PersonalIntentModel.Example { .init(features: features, accepted: accepted) }
 
-    /// Priya's messages are taken up, the deal sender's turned down, whatever they say.
+    /// Priya's offers are always accepted and the deal sender's always dismissed, with varying words.
     private func twoSenders(_ n: Int = 12) -> [PersonalIntentModel.Example] {
         (0..<n).flatMap { i in [
             ex(["S:priya", "A:chat", "bconfirm", "bdeck\(i % 3)"], true),
@@ -26,7 +26,7 @@ final class PersonalModelTests: XCTestCase {
     }
 
     func testOnlyAnUnseenCaseShowsWhetherItLearnedOrJustRemembered() {
-        // The sender is the clue here, but a word the model has only met in accepted offers also pulls up.
+        // With an unseen sender, words seen only in accepted offers must still raise the probability.
         let train = twoSenders()
         let m = PersonalIntentModel.train(train)
         let unseenButSimilar = m.probability(["S:stranger", "A:chat", "bconfirm", "bdeck1"])
@@ -67,7 +67,7 @@ final class PersonalModelTests: XCTestCase {
         XCTAssertEqual(pattern?.examples, 30)
         XCTAssertEqual(pattern?.beatsBaseline, true)
         XCTAssertGreaterThan(pattern?.accuracy ?? 0, 0.95)
-        // The answers have nothing to do with what the notifications look like.
+        // Random labels, unrelated to the features.
         var generator = SystemRandomNumberGenerator()
         let noise = (0..<40).map { i in ex(["S:s\(i % 4)", "b\(i)"], Bool.random(using: &generator)) }
         let flat = PersonalIntentModel.evaluate(noise)
@@ -76,7 +76,7 @@ final class PersonalModelTests: XCTestCase {
     }
 
     func testTheCheckDoesNotDependOnTheOrderOfTheLog() {
-        // Five senders in turn, answered by who they are: taking every fifth row for a fold would hold out one sender whole.
+        // Senders cycle with period 5, so folds of every fifth row would each hold out one sender entirely.
         let senders = [("a", true), ("b", true), ("c", false), ("d", false), ("e", true)]
         let cycling = (0..<40).map { i -> PersonalIntentModel.Example in
             let (name, takenUp) = senders[i % 5]
@@ -94,7 +94,7 @@ final class PersonalModelTests: XCTestCase {
 
     private func store() throws -> KnowledgeStore { try T.store() }
 
-    /// A notification as the decider would log it, then answered.
+    /// Logs a notification as the decider would, then resolves it with `outcome`.
     @discardableResult
     private func answered(_ store: KnowledgeStore, _ title: String, _ body: String, _ outcome: EpisodeOutcome, app: String? = nil, _ n: Int) throws -> String {
         let id = "notification:t\(n)-\(title)"

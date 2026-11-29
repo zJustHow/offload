@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// The monitor and the watch lease, against a fixture of the system notification database. These use real
-/// (short) pauses, because what they check is a loop that runs by itself.
+/// `NotificationMonitor` and the watch lease on a fixture database; uses real short sleeps, as the monitor self-polls.
 final class NotificationMonitorTests: XCTestCase {
     var dir: URL!
     var path: URL!
@@ -74,7 +73,7 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertEqual(handled.handled.count, 1)
         XCTAssertEqual(try store.episodes(origin: "notification").count, 1, "decided once, not once per watcher")
 
-        // The holder goes quiet (it crashed): the lease runs out and the other takes over.
+        // The holder stops renewing (crashed): the lease expires and the other watcher takes over.
         let later = t0.addingTimeInterval(200)
         let takeover = try await terminal.poll(now: later)
         XCTAssertNil(takeover.heldBy)
@@ -183,7 +182,7 @@ final class NotificationMonitorTests: XCTestCase {
         var intent: [NotificationIntent?] { lock.lock(); defer { lock.unlock() }; return intents }
     }
 
-    /// Without a model the rules' verdict stands: nothing is read, everything they let through is offered.
+    /// A monitor polling every 30 ms. Without a model the rules' verdict stands and all they let through is offered.
     private func monitor(_ store: KnowledgeStore, offered: Offered, model: LanguageModel? = nil) -> NotificationMonitor {
         NotificationMonitor(
             watcher: watcher(store, owner: "app:1"), interval: 0.03, recognizer: model.map { IntentRecognizer(model: $0) },
@@ -278,7 +277,7 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertEqual(try store.notificationAppsSeen(), ["com.test.alpha", "com.test.zed"])
     }
 
-    // MARK: Looking at what the rules let through
+    // MARK: Recognizing intent for what the rules let through
 
     func testSomethingWithNothingToHelpWithIsNotOfferedAndTheLogSaysSo() async throws {
         let store = try T.store()
@@ -384,10 +383,10 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertTrue(offered.value.isEmpty, "the answer came after the user switched it off")
     }
 
-    // MARK: The model that learns from the user's answers
+    // MARK: The personal model learned from the user's answers
 
-    /// Answered offers from two senders: `each` of Priya's, all taken up, and `deals` from the deal sender, turned down but for
-    /// `dealsAccepted` (one in twenty is not few enough for the rule about senders to skip them, so it is the small model's call).
+    /// Answered offers: `each` from Priya, all accepted; `deals` (default `each`) from Deals Daily, dismissed except
+    /// `dealsAccepted`. One in twenty is too many for the sender rule to skip them, so the personal model decides.
     private func answeredHistory(_ store: KnowledgeStore, each: Int, deals: Int? = nil, dealsAccepted: Int = 0) throws {
         func record(_ title: String, _ body: String, _ outcome: EpisodeOutcome, _ n: Int) throws {
             let id = "notification:h\(n)"

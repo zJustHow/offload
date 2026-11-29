@@ -1,5 +1,6 @@
 import Foundation
 
+/// Exit status and captured output of a finished subprocess.
 public struct ProcessResult: Sendable {
     public var status: Int32
     public var stdout: Data
@@ -9,7 +10,7 @@ public struct ProcessResult: Sendable {
     public var stderrText: String { String(decoding: stderr, as: UTF8.self) }
 }
 
-/// Lets a caller stop a program that `Subprocess.run` started (when the task that awaits it is cancelled).
+/// Stops a process started by `Subprocess.run`. A cancel issued before the process is attached applies on attach.
 public final class ProcessCanceller: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
@@ -21,7 +22,7 @@ public final class ProcessCanceller: @unchecked Sendable {
         if already { cancel() }
     }
 
-    /// Asks the program to quit (SIGTERM), and kills it (SIGKILL) if it is still running two seconds later.
+    /// Sends SIGTERM, then SIGKILL if the process is still running two seconds later.
     public func cancel() {
         lock.lock(); cancelled = true; let p = process; lock.unlock()
         guard let p else { return }
@@ -30,9 +31,8 @@ public final class ProcessCanceller: @unchecked Sendable {
     }
 }
 
-/// Runs an external program without a shell (arguments are an array, so nothing a prompt or a
-/// path contains can be interpreted as a command), feeding it stdin and collecting both output
-/// streams concurrently so a chatty child can never deadlock on a full pipe.
+/// Runs an executable without a shell, so prompt or path text is never interpreted as a command. Drains stdout and
+/// stderr concurrently so the child cannot deadlock on a full pipe.
 public enum Subprocess {
     public static func run(
         executable: URL, arguments: [String], stdin: Data? = nil, workingDirectory: URL? = nil,
@@ -74,8 +74,8 @@ public enum Subprocess {
         }
     }
 
-    /// `run`, stopped as soon as the task awaiting it is cancelled (see `ProcessCanceller`): a model's program does not
-    /// go on working, and using the user's subscription, for an answer nobody is waiting for. Throws `LLMError.cancelled` then.
+    /// Like `run`, but terminates the process if the awaiting task is cancelled, so a model CLI does not keep spending
+    /// the user's subscription on an abandoned request. Throws `LLMError.cancelled` in that case.
     public static func runUntilCancelled(
         executable: URL, arguments: [String], stdin: Data? = nil, workingDirectory: URL? = nil,
         environment: [String: String]? = nil, timeout: TimeInterval = 300
@@ -95,7 +95,7 @@ public enum Subprocess {
         var isSet: Bool { lock.lock(); defer { lock.unlock() }; return v }
     }
 
-    /// Finds a command-line tool: `PATH` first, then the places installers usually put it.
+    /// Finds an executable in `PATH`, then common install locations, then `extraDirectories`.
     public static func locate(_ name: String, extraDirectories: [String] = []) -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -107,7 +107,7 @@ public enum Subprocess {
         return nil
     }
 
-    /// A private, empty working directory for one call: the tool starts with nothing to read.
+    /// Creates a private (0700), empty working directory for one call, so the tool starts with nothing to read.
     static func makeScratchDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("offload-cli-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

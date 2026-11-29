@@ -1,7 +1,6 @@
 import Foundation
 
-/// The tools that read what Offload indexed and what the user wrote about themselves. The agent
-/// and the MCP server use the same ones, so a fix or a limit applies to both.
+/// Read-only tools over the index and the profile, shared by the agent and the MCP server.
 public enum MemoryTools {
     public static func searchMemory(_ memory: MemoryService) -> Tool {
         FunctionTool(ToolSpec(
@@ -29,7 +28,7 @@ public enum MemoryTools {
         }
     }
 
-    /// What the user wrote about themselves on the Profile page.
+    /// What the user wrote on the Profile page.
     public static func getProfile(_ profile: UserProfile) -> Tool {
         FunctionTool(ToolSpec(
             name: "get_profile",

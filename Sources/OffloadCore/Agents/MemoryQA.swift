@@ -1,14 +1,15 @@
 import Foundation
 
+/// An answer from `MemoryQA` with its cited sources.
 public struct Answer: Sendable {
     public var text: String
-    /// Source items the answer was grounded in (what the user can open to check it).
+    /// Cited sources as "title (uri)", deduplicated.
     public var sources: [String]
     public var hits: [SearchHit]
 }
 
-/// Answers a question from memory only, citing where each fact came from. Retrieval is hybrid
-/// search over the raw excerpts of everything read.
+/// Answers questions from memory and the user's profile only, citing sources. Retrieval is hybrid search over raw
+/// excerpts.
 public final class MemoryQA: @unchecked Sendable {
     private let memory: MemoryService
     private let model: LanguageModel
@@ -22,8 +23,7 @@ public final class MemoryQA: @unchecked Sendable {
         var opts = SearchOptions()
         opts.limit = 8
         let hits = try await memory.search(question, options: opts)
-        // A model that can look things up itself gets to try even when the first search found nothing, and so does
-        // one that has the profile, which may hold the answer ("what is my address?").
+        // With no hits, still ask the model if it can search itself or the profile might hold the answer.
         let canLookUp = model.capabilities.canLookUp
         guard !hits.isEmpty || canLookUp || !profile.isEmpty else {
             return Answer(text: "I could not find anything about that in what Offload has read.", sources: [], hits: [])
@@ -53,8 +53,7 @@ public final class MemoryQA: @unchecked Sendable {
         let text = try await model.complete(CompletionRequest(
             messages: [.system(system), .user("Memory excerpts:\n\(context)\n\nQuestion: \(question)")], temperature: 0.2, maxTokens: 900, lookups: canLookUp))
         let (body, used) = Self.splitUsed(text, hitCount: hits.count)
-        // Only the excerpts the answer says it used are cited; if the model forgot the line, fall
-        // back to the best few rather than listing everything that was retrieved.
+        // Cite only excerpts listed in `USED:`; without that line, fall back to the top three hits.
         let cited = used ?? Array(0..<min(3, hits.count))
         let sources = cited.compactMap { i -> String? in
             let h = hits[i]
@@ -64,7 +63,7 @@ public final class MemoryQA: @unchecked Sendable {
         return Answer(text: body, sources: sources.filter { seen.insert($0).inserted }, hits: hits)
     }
 
-    /// Separates the trailing `USED: ...` line from the answer. Returns nil indexes when absent.
+    /// Splits off a trailing `USED: ...` line, returning the body and zero-based hit indexes (nil if absent).
     static func splitUsed(_ text: String, hitCount: Int) -> (String, [Int]?) {
         var lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
         guard let last = lines.last, last.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("USED:") else {

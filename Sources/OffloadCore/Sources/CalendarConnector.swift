@@ -1,6 +1,7 @@
 import EventKit
 import Foundation
 
+/// One calendar event, independent of where it came from.
 public struct CalendarEventData: Sendable, Equatable {
     public var id: String
     public var title: String
@@ -18,11 +19,12 @@ public struct CalendarEventData: Sendable, Equatable {
     }
 }
 
-/// Where events come from. EventKit in the app; a fixture in tests.
+/// Supplies calendar events in a date range (EventKit, Google Calendar, or a test fixture).
 public protocol CalendarEventSource: Sendable {
     func events(from: Date, to: Date) async throws -> [CalendarEventData]
 }
 
+/// Reads Apple Calendar through EventKit; requests full access on first use.
 public struct EventKitSource: CalendarEventSource {
     public init() {}
 
@@ -42,14 +44,13 @@ public struct EventKitSource: CalendarEventSource {
     }
 }
 
-/// One item per event in a window around today. Calendars change in ways a "newest item" pointer
-/// cannot track (reschedules, deletions), so the whole window is re-listed every time and the
-/// pipeline reconciles it by fingerprint; events that drop out of the window leave the index.
+/// One item per event in a window around today (`daysBack`/`daysAhead`). Reschedules and deletions cannot be tracked
+/// incrementally, so the whole window is re-listed each time and reconciled by fingerprint; events leaving the window
+/// are removed from the index.
 public struct CalendarConnector: Connector {
     public let source: CalendarEventSource
     public let kind: SourceKind = .calendar
-    /// Distinct per source: two calendars must never share a bucket, or each would delete the
-    /// other's items when it reconciles.
+    /// Must be unique per source: calendars sharing a bucket would delete each other's items on reconcile.
     public let bucket: String
     public let listsAllItems = true
     public var daysBack = 30
@@ -59,8 +60,7 @@ public struct CalendarConnector: Connector {
 
     public init(source: CalendarEventSource = EventKitSource(), bucket: String = "calendar:apple") { self.source = source; self.bucket = bucket }
 
-    /// The events fetched by the last `list()`, so `load()` is a dictionary lookup rather than a
-    /// second (and per-event) round trip to EventKit or Google.
+    /// Events from the last `list()`, so `load()` is a lookup rather than a per-event fetch.
     final class EventCache: @unchecked Sendable {
         private let lock = NSLock(); private var events: [String: CalendarEventData] = [:]
         func replace(_ list: [CalendarEventData]) { lock.lock(); events = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); lock.unlock() }

@@ -1,16 +1,13 @@
 import Foundation
 
-/// Writes one run of the assistant to the run log (see `AgentRunRecord`) as its events arrive: each action becomes a
-/// step, worded as the notch words it, and the run's end says how it ended. Steps are written as they happen, so a
-/// run the app did not live to finish still shows how far it got.
-///
-/// Feed it every event of the run (`handle`). Writing to the log must never stop a run, so a write that fails is
-/// dropped.
+/// Records one assistant run in the run log (`AgentRunRecord`) from its events: each action becomes a step titled as in
+/// the notch, and `.finished` sets the outcome. Steps are written immediately, so a run cut short by the app exiting
+/// still shows its progress. Write failures are ignored so logging never stops a run.
 public final class AgentRunRecorder: @unchecked Sendable {
     private let store: KnowledgeStore
     private let now: @Sendable () -> Date
     private let lock = NSLock()
-    /// nil when the run could not be started in the log: then nothing is written.
+    /// nil if the run row could not be created; nothing is written then.
     public let runID: String?
     private var index = 0
     private var finished = false
@@ -20,6 +17,7 @@ public final class AgentRunRecorder: @unchecked Sendable {
         runID = try? store.beginAgentRun(surface: surface, episodeID: episodeID, at: now())
     }
 
+    /// Records `event`; call it for every event of the run.
     public func handle(_ event: AgentEvent) {
         lock.lock(); defer { lock.unlock() }
         guard let runID, !finished else { return }

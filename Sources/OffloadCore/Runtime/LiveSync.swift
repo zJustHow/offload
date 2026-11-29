@@ -1,17 +1,12 @@
 import Foundation
 
-/// Keeps the search index following the chosen folders while the app runs: a file that is added,
-/// edited, moved or deleted is reflected in the chunks, keyword index and vectors within seconds,
-/// instead of at the next nightly cycle.
+/// Re-indexes files in the configured folders within seconds of being added, edited, moved or deleted, while the app
+/// runs.
 ///
-/// Starting also does a catch-up: whatever changed while nothing was watching (the app was closed, the
-/// Mac was asleep, the folder was on a disconnected drive) is reconciled once, so the index is right
-/// from the first second rather than after the next nightly run.
-///
-/// Changes are applied by `Runtime.syncChanged`, which takes turns with a running cycle. Paths that
-/// arrive while a sync is busy are merged and handled in the next round. Folders that cannot be
-/// watched (they do not exist yet) are simply covered by the cycle, which stays the full,
-/// authoritative reconciliation.
+/// On start it optionally enqueues every existing root once, to catch up on changes made while nothing was watching.
+/// Changes are applied by `Runtime.syncChanged`, which is serialized with the nightly cycle; paths arriving during a
+/// sync are merged into the next batch. Folders that cannot be watched are left to the cycle, which remains the
+/// authoritative full reconciliation.
 public final class LiveSync: @unchecked Sendable {
     private let runtime: Runtime
     private let quietPeriod: TimeInterval
@@ -22,7 +17,8 @@ public final class LiveSync: @unchecked Sendable {
     private var pending = Set<String>()
     private var draining: Task<Void, Never>?
 
-    /// `onSynced` is called after every batch that changed something or failed.
+    /// `quietPeriod` is the event debounce in seconds. `onSynced` is called after each batch that changed something or
+    /// reported a source error.
     public init(runtime: Runtime, quietPeriod: TimeInterval = 5, catchUpOnStart: Bool = true, onSynced: (@Sendable (IngestReport) -> Void)? = nil) {
         self.runtime = runtime
         self.quietPeriod = quietPeriod
@@ -40,12 +36,12 @@ public final class LiveSync: @unchecked Sendable {
         let w = FolderWatcher(roots: roots, quietPeriod: quietPeriod) { [weak self] paths in self?.enqueue(paths) }
         guard w.start() else { return false }
         watcher = w
-        // After the watcher is running, so a change made during the catch-up is not missed: it is
-        // queued behind it and handled in the next round.
+        // Enqueued after the watcher starts so changes made during the catch-up land in the next batch.
         if catchUpOnStart { enqueue(roots.filter { FileManager.default.fileExists(atPath: $0) }) }
         return true
     }
 
+    /// Stops watching and cancels any in-flight batch.
     public func stop() {
         watcher?.stop()
         watcher = nil
@@ -55,7 +51,8 @@ public final class LiveSync: @unchecked Sendable {
 
     var isWatching: Bool { watcher != nil }
 
-    /// Queues paths for the next sync. Also the entry point tests use in place of real events.
+    /// Queues paths under the configured folders for the next batch and starts draining if idle. Tests call it
+    /// directly in place of file system events.
     func enqueue(_ paths: [String]) {
         let connectors = runtime.folderConnectors()
         let relevant = paths.filter { p in connectors.contains { $0.scopedPath(for: p) != nil } }
@@ -66,7 +63,8 @@ public final class LiveSync: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Takes everything queued so far, or clears `draining` and returns nil when there is nothing.
+    /// Returns and clears the queued paths, or clears `draining` and returns nil when the queue is empty. Doing both
+    /// under the lock guarantees `enqueue` either joins this drain or starts a new one.
     private func takeBatch() -> [String]? {
         lock.lock(); defer { lock.unlock() }
         if pending.isEmpty { draining = nil; return nil }

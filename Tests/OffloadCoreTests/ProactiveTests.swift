@@ -94,7 +94,7 @@ final class ProactiveTests: XCTestCase {
         XCTAssertTrue(calls.value.isEmpty)
     }
 
-    /// Who the user is comes from what they wrote on the Profile page; there is no knowledge base to take it from.
+    /// The judge prompt describes the user from the Profile page, and has no profile section without one.
     func testTheJudgeKnowsTheUserFromTheirProfile() async throws {
         let prompts = Box<[String]>([])
         let m = model(judge: ##"{"candidates":[]}"##, prepare: { _ in "" }, prompts: prompts)

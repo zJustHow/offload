@@ -1,7 +1,7 @@
 import Foundation
 
-/// gzip container reader. Apple Notes stores each note as a gzip stream; the DEFLATE payload is
-/// handed to the system decompressor after the variable-length gzip header is skipped.
+/// Minimal gzip reader for Apple Notes bodies: skips the variable-length header and inflates the DEFLATE payload with
+/// the system decompressor.
 enum Gzip {
     static func decompress(_ data: Data) throws -> Data {
         let b = [UInt8](data)
@@ -9,19 +9,19 @@ enum Gzip {
         let flags = b[3]
         var i = 10
         if flags & 0x04 != 0 { guard i + 2 <= b.count else { throw ConnectorError.unreadable("truncated gzip") }; i += 2 + (Int(b[i]) | Int(b[i + 1]) << 8) }
-        for bit: UInt8 in [0x08, 0x10] where flags & bit != 0 {   // file name, comment: zero-terminated
+        for bit: UInt8 in [0x08, 0x10] where flags & bit != 0 {   // FNAME, FCOMMENT: zero-terminated
             while i < b.count, b[i] != 0 { i += 1 }
             i += 1
         }
         if flags & 0x02 != 0 { i += 2 }
         guard i < b.count - 8 else { throw ConnectorError.unreadable("truncated gzip") }
-        let deflate = Data(b[i..<(b.count - 8)]) as NSData   // the last 8 bytes are CRC32 + size
+        let deflate = Data(b[i..<(b.count - 8)]) as NSData   // trailing 8 bytes: CRC32 + size
         do { return try deflate.decompressed(using: .zlib) as Data } catch { throw ConnectorError.unreadable("corrupt gzip data") }
     }
 }
 
-/// The few Protocol Buffers wire-format rules needed to pull text out of a note, without a schema
-/// or a dependency: varints, 32/64-bit values and length-delimited fields.
+/// Schema-less Protocol Buffers wire-format reader (varints, fixed 32/64-bit, length-delimited) for extracting note
+/// text without a dependency.
 enum ProtoReader {
     struct Field { let number: Int; let bytes: Data? }
 
@@ -49,13 +49,13 @@ enum ProtoReader {
             case 2:
                 guard let len = varint(), len <= UInt64(b.count - i) else { return out }
                 out.append(Field(number: number, bytes: Data(b[i..<(i + Int(len))]))); i += Int(len)
-            default: return out   // groups / unknown wire types: stop rather than guess
+            default: return out   // groups and unknown wire types: stop rather than guess
             }
         }
         return out
     }
 
-    /// Notes are `NoteStoreProto { document = 2 { note = 3 { note_text = 2 } } }`.
+    /// Extracts `note_text` from `NoteStoreProto { document = 2 { note = 3 { note_text = 2 } } }`.
     static func noteText(from data: Data) -> String? {
         guard let doc = fields(in: data).first(where: { $0.number == 2 })?.bytes,
             let note = fields(in: doc).first(where: { $0.number == 3 })?.bytes,
@@ -65,12 +65,10 @@ enum ProtoReader {
     }
 }
 
-/// Reads Apple Notes from its local Core Data store. The table has changed shape between macOS
-/// versions, so the connector asks the database which columns exist and selects only those.
-/// Password-protected notes, notes marked for deletion and the Recently Deleted folder are skipped.
-/// Needs Full Disk Access. The store layout comes from public reverse-engineering notes and could
-/// not be checked against a real database in the environment this was written in; it is covered by
-/// fixtures that follow that layout.
+/// Reads Apple Notes from its local Core Data store. Columns differ across macOS versions, so it selects only the
+/// columns that exist. Skips password-protected notes, notes marked for deletion and Recently Deleted. Requires Full
+/// Disk Access. The layout comes from public reverse-engineering notes, is unverified against a real database, and is
+/// covered by fixtures.
 public struct AppleNotesConnector: Connector {
     public let databaseURL: URL
     public let kind: SourceKind = .note
@@ -85,7 +83,7 @@ public struct AppleNotesConnector: Connector {
     public init(databaseURL: URL = AppleNotesConnector.defaultDatabase) { self.databaseURL = databaseURL; self.snapshot = SnapshotBox(url: databaseURL) }
 
     public func list() async throws -> [WorkItemRef] {
-        let db = try snapshot.refresh()   // one copy per run; `load` reuses it
+        let db = try snapshot.refresh()   // one copy per run, reused by `load`
         let cols = Set(try db.query("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)", []) { $0.text(1) })
         guard cols.contains("ZNOTEDATA") else { throw ConnectorError.unreadable("this does not look like an Apple Notes database") }
         func col(_ alias: String, _ name: String, fallback: String = "NULL") -> String { cols.contains(name) ? "\(alias).\(name)" : fallback }
@@ -124,7 +122,7 @@ public struct AppleNotesConnector: Connector {
             WHERE \(match)
             """, [param]) { ($0.blob(0), $0.optText(1)) }
         guard let (blob, folder) = rows.first, !blob.isEmpty else { throw ConnectorError.unreadable("note no longer exists") }
-        // Some notes are stored uncompressed; accept both.
+        // Some notes are stored uncompressed.
         let proto = blob.starts(with: [0x1F, 0x8B]) ? try Gzip.decompress(blob) : blob
         guard let text = ProtoReader.noteText(from: proto) else { throw ConnectorError.unreadable("could not read this note's contents") }
         let clean = text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// Answers every request from a closure and remembers what was sent, so the request a provider
-/// would receive can be inspected without a network.
+/// `URLProtocol` stub: answers from a closure and records each request, so provider requests can be checked offline.
 final class StubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest, Data) -> (Int, Data))?
     nonisolated(unsafe) static var sent: [(request: URLRequest, body: Data)] = []
@@ -170,7 +169,7 @@ final class NativeToolHTTPTests: XCTestCase {
         XCTAssertEqual(r.providerBlocks[0]["type"], "thinking")
         XCTAssertEqual(r.providerBlocks[0]["signature"], "SIG==")
 
-        // The next request carries that assistant turn exactly as it came, thinking block first.
+        // The next request replays that assistant turn unchanged, thinking block first.
         var history = conversation
         history.append(.assistant(r.text, toolCalls: r.toolCalls, providerBlocks: r.providerBlocks))
         history.append(.toolResults([ToolResultBlock(toolCallID: "toolu_7", name: "click", text: "clicked")]))

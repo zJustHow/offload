@@ -1,5 +1,6 @@
 import Foundation
 
+/// Progress of one source during an ingest run.
 public struct IngestProgress: Sendable {
     public var bucket: String
     public var done: Int
@@ -8,12 +9,13 @@ public struct IngestProgress: Sendable {
     public var lastVerdict: Verdict
 }
 
+/// Counts and errors from an ingest run.
 public struct IngestReport: Sendable, Equatable {
     public var listed = 0
     public var skippedUpToDate = 0
-    /// Items read and indexed.
+    /// Items loaded and indexed.
     public var survivors = 0
-    /// Items with no text worth indexing.
+    /// Items with too little text to index.
     public var junk = 0
     public var failed = 0
     public var deleted = 0
@@ -21,7 +23,7 @@ public struct IngestReport: Sendable, Equatable {
     public var timedOutSources: [String] = []
     public var sourceErrors: [String: String] = [:]
 
-    /// Adds another report's counts into this one.
+    /// Adds another report's counts and errors to this one.
     public mutating func absorb(_ other: IngestReport) {
         listed += other.listed; skippedUpToDate += other.skippedUpToDate; survivors += other.survivors
         junk += other.junk; failed += other.failed; deleted += other.deleted
@@ -31,13 +33,9 @@ public struct IngestReport: Sendable, Equatable {
     }
 }
 
-/// Connector -> redact -> chunk -> index. No model reads, judges or summarizes an item: whatever
-/// has text is indexed as it is, after `PIIScan.redact`.
-///
-/// Incremental by construction: every item is identified by `(bucket, key)` and carries a content
-/// fingerprint, so a rerun only processes what is new or changed — including *edited* files, which
-/// a plain "newest item seen" pointer would miss. Each item is committed atomically, so an
-/// interruption (sleep, quit, crash) loses at most the item in flight.
+/// Connector -> `PIIScan.redact` -> chunk -> index; no model judges or summarizes items. Incremental: items are keyed
+/// by `(bucket, key)` with a content fingerprint, so reruns process only new or edited items. Each item commits
+/// atomically, so an interruption loses at most the item in flight.
 public final class IngestPipeline: @unchecked Sendable {
     private let store: KnowledgeStore
     private let indexer: Indexer
@@ -67,8 +65,7 @@ public final class IngestPipeline: @unchecked Sendable {
     ) async throws {
         let refs: [WorkItemRef]
         do { refs = try await connector.list() } catch {
-            // An unreadable source (permission revoked, folder gone) must not look like "the
-            // source is empty": that would delete everything previously learned from it.
+            // Never treat an unreadable source as empty: that would delete everything indexed from it.
             report.sourceErrors[connector.bucket] = "\(error)"
             return
         }
@@ -78,10 +75,8 @@ public final class IngestPipeline: @unchecked Sendable {
         if completed { try store.markRead(bucket: connector.bucket) }
     }
 
-    /// Applies file-system changes to just these paths, without listing the whole source: a path
-    /// that is gone has its items (and their chunks and vectors) deleted, one that is new or
-    /// changed is read and indexed like in a full run. Folders are reconciled as a whole,
-    /// so a moved or deleted folder is handled by the one path the file system reports for it.
+    /// Reconciles only `paths`: items under removed paths are deleted, new or changed files indexed. Folders are
+    /// reconciled whole, so a moved or deleted folder is handled from the one path FSEvents reports.
     public func sync(
         paths: [String], connector: PathScopedConnector, loadTimeout: TimeInterval = 30,
         progress: (@Sendable (IngestProgress) -> Void)? = nil
@@ -90,7 +85,7 @@ public final class IngestPipeline: @unchecked Sendable {
         var refs: [WorkItemRef] = [], existing: [ItemRecord] = []
         for scope in Self.outermost(paths.compactMap(connector.scopedPath(for:))) {
             do { refs += try connector.refs(under: scope) } catch {
-                // Same rule as a full run: an unreadable source is an error, never "empty".
+                // As in a full run, an unreadable source is an error, never empty.
                 report.sourceErrors[connector.bucket] = "\(error)"
                 return report
             }
@@ -101,15 +96,14 @@ public final class IngestPipeline: @unchecked Sendable {
         return report
     }
 
-    /// Drops duplicates and any path that lies inside another path of the set.
+    /// Removes duplicates and paths nested inside another path in the set.
     static func outermost(_ paths: [String]) -> [String] {
         let unique = Array(Set(paths)).sorted()
         return unique.filter { p in !unique.contains { $0 != p && p.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") } }
     }
 
-    /// `existing` is what the store holds for the part of the source that `refs` covers: anything in
-    /// it that `refs` no longer lists is deleted; whatever in `refs` is new or changed is processed.
-    /// Returns false when it stopped early (cancelled, out of time, or capped by `maxItems`).
+    /// Deletes `existing` items that `refs` no longer lists, then processes new or changed refs. Returns false if it
+    /// stopped early (cancelled, over budget, or capped by `maxItems`).
     private func reconcile(
         _ connector: Connector, refs: [WorkItemRef], existing: [ItemRecord], into report: inout IngestReport,
         budget: TimeInterval, loadTimeout: TimeInterval, maxItems: Int?, progress: (@Sendable (IngestProgress) -> Void)?
@@ -122,10 +116,9 @@ public final class IngestPipeline: @unchecked Sendable {
             }
         }
 
-        // Newest first: if the time budget runs out, what is left is the oldest material.
+        // Newest first, so an exhausted budget skips only old material. Stable: equal or missing dates keep the
+        // connector's order.
         var pending: [(WorkItemRef, String)] = []
-        // Stable by construction: equal (or missing) dates keep the connector's own order, which
-        // for sources like Gmail is already newest-first.
         let ordered = refs.enumerated().sorted {
             let a = $0.element.date ?? .distantPast, b = $1.element.date ?? .distantPast
             return a != b ? a > b : $0.offset < $1.offset
@@ -138,9 +131,10 @@ public final class IngestPipeline: @unchecked Sendable {
         if let maxItems { pending = Array(pending.prefix(maxItems)) }
 
         let started = Date()
-        for (index, (ref, id)) in pending.enumerated() {
+        for (index, (listed, id)) in pending.enumerated() {
             if Task.isCancelled { return false }
             if Date().timeIntervalSince(started) > budget { report.timedOutSources.append(connector.bucket); return false }
+            let ref = connector.details(listed)
             let verdict = try await process(ref, id: id, connector: connector, loadTimeout: loadTimeout, report: &report)
             progress?(IngestProgress(bucket: connector.bucket, done: index + 1, total: pending.count, lastTitle: ref.title, lastVerdict: verdict))
         }
@@ -160,7 +154,7 @@ public final class IngestPipeline: @unchecked Sendable {
         do {
             content = try await withTimeout(seconds: loadTimeout) { try await connector.load(ref) }
         } catch {
-            // Retryable: the next run will try this item again.
+            // Recorded as failed so the next run retries it.
             try store.commitItem(record(.failed, reason: "load: \(error)"), chunkTexts: [])
             report.failed += 1
             return .failed
@@ -177,7 +171,7 @@ public final class IngestPipeline: @unchecked Sendable {
             return .junk
         }
         let ids = try store.commitItem(record(.survivor, reason: nil), chunkTexts: texts)
-        // Vectors are best-effort; anything that fails is picked up later by `embedPending`.
+        // Embedding is best-effort; failures are retried later by `embedPending`.
         _ = try? await indexer.embed(ids: ids, texts: texts)
         report.survivors += 1
         report.chunks += ids.count
@@ -185,8 +179,7 @@ public final class IngestPipeline: @unchecked Sendable {
     }
 }
 
-/// Runs `operation`, throwing if it does not finish in time. (The operation is cancelled, but a
-/// blocking call inside it cannot be interrupted — hence the per-item timeout on top of a budget.)
+/// Runs `operation`, throwing after `seconds`. Cancellation cannot interrupt blocking calls inside it.
 func withTimeout<T: Sendable>(seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
     try await withThrowingTaskGroup(of: T.self) { group in
         group.addTask { try await operation() }

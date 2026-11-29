@@ -27,6 +27,7 @@ public extension SQLValue {
     static func bool(_ v: Bool) -> SQLValue { .int(v ? 1 : 0) }
 }
 
+/// Errors from opening the database or preparing and stepping statements.
 public enum DatabaseError: Error, CustomStringConvertible {
     case open(String)
     case prepare(message: String, sql: String)
@@ -41,7 +42,8 @@ public enum DatabaseError: Error, CustomStringConvertible {
     }
 }
 
-/// One result row. Column access is by index; helpers coerce NULL to sensible defaults.
+/// One result row, valid only inside the `query` mapping closure. Columns are accessed by index; non-optional
+/// accessors return 0, "", or empty data for NULL.
 public struct Row {
     fileprivate let stmt: OpaquePointer
 
@@ -63,9 +65,8 @@ public struct Row {
 
 private let SQLITE_TRANSIENT_DESTRUCTOR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-/// A small, serialized wrapper over the system SQLite. Every call takes a recursive lock so the
-/// handle can be shared across tasks; statements are prepared per call (the workloads here are
-/// batch-oriented, so statement caching is not worth the complexity).
+/// A serialized SQLite wrapper (WAL for files). A recursive lock lets one handle be shared across tasks and nested in
+/// `transaction`. Statements are prepared per call; caching is not worth it for these batch workloads.
 public final class Database: @unchecked Sendable {
     private var handle: OpaquePointer?
     private let lock = NSRecursiveLock()
@@ -148,8 +149,8 @@ public final class Database: @unchecked Sendable {
         return sqlite3_last_insert_rowid(handle)
     }
 
-    /// Runs `body` inside a transaction; commits on return, rolls back on throw. Nested calls join
-    /// the outer transaction.
+    /// Runs `body` in an immediate transaction; commits on return, rolls back on throw. Nested calls join the outer
+    /// transaction.
     public func transaction<T>(_ body: () throws -> T) throws -> T {
         lock.lock(); defer { lock.unlock() }
         if depth > 0 { return try body() }
@@ -167,7 +168,7 @@ public final class Database: @unchecked Sendable {
     }
     private var depth = 0
 
-    // MARK: - internals
+    // MARK: - Internals
 
     private func prepare(_ sql: String) throws -> OpaquePointer {
         var stmt: OpaquePointer?

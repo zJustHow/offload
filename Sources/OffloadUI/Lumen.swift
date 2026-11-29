@@ -1,17 +1,16 @@
 import SwiftUI
 
-/// The light of Spotlight's caret, as a style: a white core that gives off warm gold light below and a
-/// hint of cool blue-white above. The notch caret wears it (`GlowCaretView`), and so do the few things
-/// that mean "the assistant is alive and working": the breathing dot, the light sweeping through
-/// "Thinking…", and Offload's mark. Nothing else glows: on buttons, cards or body text it would stop
-/// meaning anything. These are the only hues the interface carries, and they stay pale and faint.
+/// The caret light, modeled on Spotlight's: a white core with warm gold below and faint cool blue-white above. Used
+/// by the text caret (`GlowCaretView`) and by elements that mean "the assistant is working": the breathing dot, the
+/// shimmer's lit letters, and Offload's mark. These are the interface's only hues; keep them pale and off buttons,
+/// cards and body text.
 public enum Lumen {
     public typealias RGB = (r: CGFloat, g: CGFloat, b: CGFloat)
-    /// Cool blue-white, above the light.
+    /// Cool blue-white, above the core.
     public static let coolRGB: RGB = (0.70, 0.86, 1.00)
-    /// Warm white, hugging the core.
+    /// Warm white, close around the core.
     public static let warmWhiteRGB: RGB = (1.00, 0.96, 0.84)
-    /// Warm gold, below the light: the strong one.
+    /// Warm gold, below the core; the strongest.
     public static let goldRGB: RGB = (1.00, 0.80, 0.42)
 
     public static var cool: Color { color(coolRGB) }
@@ -19,11 +18,10 @@ public enum Lumen {
     public static var gold: Color { color(goldRGB) }
     private static func color(_ c: RGB) -> Color { Color(.sRGB, red: c.r, green: c.g, blue: c.b) }
 
-    /// The hues (in degrees) the light spreads over: gold to warm white, and the cool blue. A pixel
-    /// tinted any other way, or more strongly, is a stray color, which is what the pixel tests look for.
+    /// Allowed hue ranges in degrees: gold to warm white, and cool blue. Pixel tests flag any other tint as stray.
     static let hueRanges: [ClosedRange<Double>] = [20...70, 180...240]
 
-    /// The hue of an sRGB color in degrees, or nil for black, white and grays.
+    /// Returns the hue of an sRGB color in degrees, or nil for grays.
     static func hue(r: CGFloat, g: CGFloat, b: CGFloat) -> Double? {
         let mx = max(r, g, b), mn = min(r, g, b), d = Double(mx - mn)
         guard d > 0.0001 else { return nil }
@@ -33,17 +31,16 @@ public enum Lumen {
         return h < 0 ? h + 360 : h
     }
 
-    /// The most saturated the light gets ((max - min) / max): its colors are pale, gold the strongest at
-    /// 0.58. Fading it over black keeps that ratio (give or take 8-bit rounding in its faintest pixels);
-    /// over gray it only drops. A saturated accent (system blue is 0.79) is a stray color even when its
-    /// hue is close.
+    /// Maximum allowed saturation, (max - min) / max. Gold, the strongest, is 0.58; fading over black keeps the ratio
+    /// (up to 8-bit rounding in faint pixels) and over gray lowers it. Saturated accents (system blue: 0.79) fail even
+    /// with a nearby hue.
     static let maxSaturation: Double = 0.70
 
-    /// Where the gold and the blue overlap they mix toward gray, through faint yellow-greens: any hue
-    /// on the arc between the two is the light's own, as long as it stays this close to gray.
+    /// Where gold and blue overlap they mix toward gray through faint yellow-greens, so any hue between the two ranges
+    /// is allowed up to this saturation.
     static let blendSaturation: Double = 0.12
 
-    /// Whether a tinted pixel belongs to this light (true for any gray too).
+    /// Returns whether a pixel's color is gray or within the light's hue and saturation limits.
     static func allows(r: CGFloat, g: CGFloat, b: CGFloat) -> Bool {
         guard let h = hue(r: r, g: g, b: b) else { return true }
         let mx = max(r, g, b), saturation = Double((mx - min(r, g, b)) / mx)
@@ -52,16 +49,15 @@ public enum Lumen {
     }
 }
 
-/// The light around a view, from its own shape: cool above, gold below, warm white close in.
-/// `radius` is how far it spreads; `intensity` 0...1 dims it (and can breathe with the view).
+/// A `Lumen` glow following the view's shape: cool above, gold below, warm white close in. `radius` sets the spread;
+/// `intensity` (0...1) scales the opacity and can be animated.
 struct LumenGlow: ViewModifier {
     var radius: CGFloat
     var intensity: Double
     func body(content: Content) -> some View {
         let i = min(max(intensity, 0), 1)
-        // Each `.shadow` also shadows the ones before it, so the order matters: the warm white goes on
-        // first, tight around the shape, and the cool and gold after it, pushed apart (cool up, gold
-        // down) so both read, as on the caret. Last-applied warm white would tint everything gold.
+        // Each `.shadow` also shadows the earlier ones, so order matters: tight warm white first, then cool and gold
+        // offset up and down so both read, as on the caret. Applied last, the warm white would tint everything.
         content
             .shadow(color: Lumen.warmWhite.opacity(0.5 * i), radius: radius * 0.3)
             .shadow(color: Lumen.cool.opacity(0.85 * i), radius: radius * 0.75, y: -radius * 0.55)
@@ -70,7 +66,7 @@ struct LumenGlow: ViewModifier {
 }
 
 public extension View {
-    /// Gives the view the caret's light (see `Lumen`). Keep it for what means "alive".
+    /// Applies the `Lumen` glow. Reserve it for elements that mean the assistant is working.
     func lumenGlow(radius: CGFloat = 6, intensity: Double = 1) -> some View {
         modifier(LumenGlow(radius: radius, intensity: intensity))
     }

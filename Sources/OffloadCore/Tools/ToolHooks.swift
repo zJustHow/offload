@@ -1,14 +1,13 @@
 import Foundation
 
-/// What a hook may say before a tool runs.
+/// A pre-tool hook's verdict.
 public struct PreToolResult: Sendable {
-    /// Force a refusal or a question, whatever the permission mode says. A hook cannot grant
-    /// permission: it can only take it away or ask for it.
+    /// Forces a refusal or a question. Hooks can never grant permission.
     public var override: PermissionOverride?
     public var reason: String?
-    /// Replaces the call's arguments (to scrub them, say).
+    /// Replacement arguments, e.g. scrubbed ones.
     public var updatedArguments: JSONObject?
-    /// Notes appended to the tool's output, so the model sees what a hook did.
+    /// Notes appended to the output so the model sees what the hook did.
     public var messages: [String]
 
     public init(override: PermissionOverride? = nil, reason: String? = nil, updatedArguments: JSONObject? = nil, messages: [String] = []) {
@@ -17,10 +16,8 @@ public struct PreToolResult: Sendable {
     public static let proceed = PreToolResult()
 }
 
-/// Code that runs around every tool call: before it (can refuse, ask, or rewrite the arguments),
-/// after it succeeds, and after it fails (can rewrite the output). This is where policies that
-/// belong to no single tool live: scrubbing identifiers out of what leaves the Mac, marking
-/// third-party text as data.
+/// Runs around every tool call: before (may refuse, ask, or rewrite arguments) and after success or failure (may
+/// rewrite output). Home of cross-tool policy such as redaction and labelling untrusted text.
 public protocol ToolHook: Sendable {
     func preToolUse(_ call: ToolCall, spec: ToolSpec) async -> PreToolResult
     func postToolUse(_ call: ToolCall, spec: ToolSpec, output: ToolOutput) async -> ToolOutput
@@ -33,9 +30,8 @@ public extension ToolHook {
     func postToolUseFailure(_ call: ToolCall, spec: ToolSpec, output: ToolOutput) async -> ToolOutput { output }
 }
 
-/// Runs everything a tool returns through `PIIScan.redact`. The MCP server uses it because its
-/// client is a model this app does not control; a hosted assistant model is already wrapped in
-/// `RedactingModel`, and the scan is idempotent, so doing both costs nothing.
+/// Redacts all tool output with `PIIScan.redact`, for consumers the app does not control (MCP server, `claude`
+/// bridge). Idempotent, so stacking it with `RedactingModel` is harmless.
 public struct OutputRedactionHook: ToolHook {
     public init() {}
     public func postToolUse(_ call: ToolCall, spec: ToolSpec, output: ToolOutput) async -> ToolOutput {
@@ -46,8 +42,8 @@ public struct OutputRedactionHook: ToolHook {
     }
 }
 
-/// Scrubs identifiers out of the arguments of tools that send them elsewhere (an MCP server is a
-/// separate program that may forward anything to the network). `appliesTo` picks the tools.
+/// Redacts identifiers in the arguments of tools selected by `appliesTo`, e.g. MCP tools, whose servers may forward
+/// anything to the network.
 public struct ArgumentRedactionHook: ToolHook {
     let appliesTo: @Sendable (ToolSpec) -> Bool
     public init(appliesTo: @escaping @Sendable (ToolSpec) -> Bool) { self.appliesTo = appliesTo }
@@ -73,8 +69,7 @@ public struct ArgumentRedactionHook: ToolHook {
     }
 }
 
-/// Text from outside (a web page, a third-party server) is labelled as data before the model reads
-/// it, next to the standing rule in the system prompt that nothing it reads is an instruction.
+/// Labels output of `untrusted` tools as data, backing the system prompt's rule that nothing read is an instruction.
 public struct UntrustedContentHook: ToolHook {
     public init() {}
     public func postToolUse(_ call: ToolCall, spec: ToolSpec, output: ToolOutput) async -> ToolOutput {
@@ -85,21 +80,19 @@ public struct UntrustedContentHook: ToolHook {
     }
 }
 
-/// One finished (or refused) tool call, as the audit log sees it. Never contains arguments or
-/// output text, only their sizes: the log is for "what ran", not for the contents.
+/// A tool call as the audit log records it: never arguments or output text, only the output size.
 public struct ToolEvent: Sendable, Equatable {
     public enum Result: String, Sendable { case ran, failed, declined, denied, invalid, unknown }
     public var tool: String
     public var tier: AccessTier
     public var result: Result
-    /// The user (or an approval rule) was asked before it ran.
     public var asked: Bool
     public var outputCharacters: Int
     public var seconds: Double
 }
 
 public enum ToolAudit {
-    /// An observer that writes one line per call to `log`.
+    /// An observer that logs one line per call.
     public static func logger(_ log: AppLog = .shared) -> @Sendable (ToolEvent) -> Void {
         { e in
             let line = "tool \(e.tool) tier=\(e.tier.rawValue) result=\(e.result.rawValue) asked=\(e.asked) chars=\(e.outputCharacters) time=\(String(format: "%.2f", e.seconds))s"

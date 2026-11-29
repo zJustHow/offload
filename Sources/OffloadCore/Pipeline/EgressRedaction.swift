@@ -1,21 +1,15 @@
 import Foundation
 
-/// The one place where text leaves this Mac for a hosted provider.
+/// Wraps a hosted model so everything it is sent passes through `PIIScan.redact` first.
 ///
-/// Ingestion already redacts chunks, but plenty of text reaches a model without ever passing
-/// through the index: the profile the user wrote, the text on screen that a reply draft or an agent
-/// reads, search queries, and chunks indexed before a pattern was added. Rather than patch every
-/// call site, hosted models and remote embedders are wrapped so that everything they are sent goes
-/// through `PIIScan.redact` first. Local models are returned untouched.
-///
-/// Limits worth knowing: this is the same regex set as ingestion, so it has the same blind spots
-/// (names, addresses, free-text medical detail), and images cannot be scanned at all.
+/// Covers text that bypasses the index (profile, on-screen text, queries, chunks indexed before a pattern existed).
+/// Same regexes and blind spots as ingestion (names, addresses, medical detail); images are not scanned.
 public struct RedactingModel: LanguageModel {
     let inner: LanguageModel
 
     public init(_ inner: LanguageModel) { self.inner = inner }
 
-    // Forwarded unchanged: callers compare model names and read the capabilities.
+    // Forwarded unchanged: callers compare model names and read capabilities.
     public var name: String { inner.name }
     public var capabilities: ModelCapabilities { inner.capabilities }
 
@@ -23,12 +17,12 @@ public struct RedactingModel: LanguageModel {
         try await inner.complete(redact(request))
     }
 
-    /// Tool results and the arguments of earlier tool calls are text the model is shown too.
+    /// Also redacts tool results and earlier tool-call arguments, which the model sees as well.
     public func completeWithTools(_ request: CompletionRequest, tools: [ToolSpec]) async throws -> ModelReply {
         try await inner.completeWithTools(redact(request), tools: tools)
     }
 
-    /// The instructions and the task are scrubbed here; what the tools return is scrubbed by the host's hooks.
+    /// Redacts the instructions and task text; tool output is redacted by the tool host's hooks.
     public func runTask(_ task: DelegatedTask) async throws -> String {
         var redacted = task
         redacted.system = PIIScan.redact(task.system).text
@@ -42,8 +36,7 @@ public struct RedactingModel: LanguageModel {
             var m = message
             m.text = PIIScan.redact(message.text).text
             m.toolResults = message.toolResults.map { r in var r = r; r.text = PIIScan.redact(r.text).text; return r }
-            // Provider blocks: scrub what the model said and the arguments it sent; the signed thinking
-            // blocks are opaque and are left exactly as they came.
+            // Redact text and tool-use arguments in provider blocks; signed thinking blocks must stay unchanged.
             m.providerBlocks = message.providerBlocks.map { block in
                 var changed = false
                 switch block["type"]?.asString {
@@ -70,7 +63,7 @@ public struct RedactingModel: LanguageModel {
     }
 }
 
-/// Embedders send every text they embed to wherever they run; a remote one gets the redacted text.
+/// Wraps a remote embedder so every text is redacted before it is sent.
 public struct RedactingEmbedder: Embedder {
     let inner: Embedder
 
@@ -84,13 +77,13 @@ public struct RedactingEmbedder: Embedder {
 }
 
 public extension LanguageModel {
-    /// `self` when inference stays on this Mac (or is already wrapped), a `RedactingModel` otherwise.
+    /// Returns `self` when inference is local or already wrapped, otherwise a `RedactingModel`.
     func redactingIfHosted() -> LanguageModel {
         capabilities.isLocal || self is RedactingModel ? self : RedactingModel(self)
     }
 }
 
 public extension URL {
-    /// True for a server on this machine, the only kind of endpoint treated as local.
+    /// True for loopback hosts, the only endpoints treated as local.
     var isLoopbackHost: Bool { ["localhost", "127.0.0.1", "::1"].contains(host ?? "") }
 }

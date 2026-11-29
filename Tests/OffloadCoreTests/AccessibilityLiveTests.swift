@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// Reads the accessibility tree of whatever app is in front, and nothing else: no click, no key, no focus change. It
-/// shows what the model would be given, so it is skipped unless asked for:
+/// Prints the front app's accessibility tree as the model sees it (read-only). Needs Accessibility; opt-in:
 ///
 ///     OFFLOAD_LIVE_AX=1 swift test --filter AccessibilityLiveTests
 final class AccessibilityLiveTests: XCTestCase {

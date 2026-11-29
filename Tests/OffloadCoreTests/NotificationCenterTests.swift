@@ -1,13 +1,11 @@
 import XCTest
 @testable import OffloadCore
 
-/// The fixture follows the layout the reader documents (`app`, `record` with a binary property list in
-/// `data`), which `offload notifications probe` showed to be what a real macOS 27.2 database looks
-/// like. What these tests pin down is the reader's and the watcher's behaviour against that layout.
+/// Reader and watcher against a fixture in the documented layout, confirmed on macOS 27.2 with `notifications probe`.
 final class NotificationCenterTests: XCTestCase {
     var dir: URL!
     var path: URL!
-    /// Kept open, like the notification service keeps its own: new rows sit in the write-ahead log.
+    /// Kept open, as the notification service keeps its own, so new rows sit in the WAL.
     var db: Database!
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let chat = "com.test.chat"
@@ -129,13 +127,13 @@ final class NotificationCenterTests: XCTestCase {
         XCTAssertTrue(try reader.read(excluding: Set(batch.items.map(\.key) + batch.unreadable)).items.isEmpty)
     }
 
-    /// The payload shapes `probe` printed on a real macOS 27.2 Mac (names and types; the values are made up).
+    /// Payload shapes `probe` printed on macOS 27.2 (real keys and types, made-up values).
     func testDecodesThePayloadShapesSeenOnARealMac() throws {
         func plist(_ value: Any) throws -> Data { try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0) }
         let blob = Data([1, 2, 3])
         let stamp = 800_000_000.0
 
-        // A message: everything the system adds around title, body and thread.
+        // A message, with every extra key the system adds.
         let message = try XCTUnwrap(NotificationCenterReader.decode(try plist([
             "app": "com.apple.MobileSMS", "date": stamp, "intl": true, "itbh": 1, "itsp": 0, "orig": 1, "srce": blob, "styl": 1, "uuid": blob, "sum": "summary",
             "req": ["body": "Are you free?", "cate": "MessageExtension", "date": stamp, "dest": 7, "durl": "x", "iden": "I", "peop": ["p1"],
@@ -151,7 +149,7 @@ final class NotificationCenterTests: XCTestCase {
         ] as [String: Any])))
         XCTAssertEqual([subtitleOnly.title, subtitleOnly.subtitle, subtitleOnly.body], ["Xcode", "Build finished", ""])
 
-        // A scheduled one: a body only, no title, no thread and no date at the top; the date can sit in `req`.
+        // Scheduled: body only, no title or thread, and the date only inside `req`.
         let scheduled = try XCTUnwrap(NotificationCenterReader.decode(try plist([
             "app": "com.test.reminders", "orig": 1, "srce": blob, "uuid": blob,
             "req": ["body": "Stand-up in 5", "dest": 1, "iden": "I", "soun": [String: Any](), "trig": ["timi": 300, "type": 1], "usda": blob, "date": stamp] as [String: Any],
@@ -223,7 +221,7 @@ final class NotificationCenterTests: XCTestCase {
 
     private struct Refused: Error {}
 
-    /// A decider that fails for notifications whose text contains `failing`, to see what the watcher does about it.
+    /// A decider that throws for notifications whose body contains `failing`.
     private final class FlakyDecider: NotificationDeciding, @unchecked Sendable {
         let inner: NotificationDecider
         var failing: String?
@@ -325,7 +323,7 @@ final class NotificationCenterTests: XCTestCase {
         let before = try await w.poll(now: now)
         XCTAssertEqual(before.handled.count, 3)
 
-        // Cleared, and two new ones arrive before the next poll: they take row numbers 1 and 2 again.
+        // Cleared, then two new ones arrive before the next poll and reuse row numbers 1 and 2.
         try db.run("DELETE FROM record")
         let a = try add(body: "four"), b = try add(body: "five")
         XCTAssertEqual([a, b], [1, 2])
@@ -365,7 +363,7 @@ final class NotificationCenterTests: XCTestCase {
         let w = watcher(store, decider: flaky)
         _ = try await w.poll(now: now)
 
-        // A refusal in the middle is skipped once a later one works.
+        // A failure followed by a success is marked seen and not retried.
         let bad = try add(body: "BAD first"), good = try add(body: "fine")
         let middle = try await w.poll(now: now)
         XCTAssertEqual(middle.handled.count, 1)
@@ -374,7 +372,7 @@ final class NotificationCenterTests: XCTestCase {
         let badKey = try key(of: bad), goodKey = try key(of: good)
         XCTAssertTrue(seen.contains(badKey) && seen.contains(goodKey))
 
-        // A failure with nothing after it stays, and is picked up when the deciding works again.
+        // A trailing failure stays unseen and is retried on the next poll.
         let tail = try add(body: "BAD last")
         let stuck = try await w.poll(now: now)
         XCTAssertTrue(stuck.handled.isEmpty)
@@ -429,7 +427,7 @@ final class NotificationCenterTests: XCTestCase {
         _ = try await w.poll(now: now)
         try add(body: "first"); try add(body: "second")
         _ = try await w.poll(now: now)
-        // A day later, with nothing done about either, and a new one arrives.
+        // A day later, with no action on either, a new one arrives.
         let later = now.addingTimeInterval(24 * 3_600)
         try add(body: "third", minutesAgo: -24 * 60)
         let report = try await w.poll(now: later)

@@ -112,7 +112,7 @@ final class EpisodeTests: XCTestCase {
         let edited = card("Edited"), same = card("Same"), plain = card("Plain")
         try store.replaceReadyCards([edited, same, plain], now: now)
         try store.setCardStatus(id: edited.id, status: "done", finalText: "Confirmed. Sending the signed copy tomorrow morning.", now: now)
-        try store.setCardStatus(id: same.id, status: "done", finalText: "  Hi, confirming the term sheet.  ", now: now)   // the prepared text: no edit
+        try store.setCardStatus(id: same.id, status: "done", finalText: "  Hi, confirming the term sheet.  ", now: now)   // same text, trimmed: no edit
         try store.setCardStatus(id: plain.id, status: "done", now: now)
         let e = try XCTUnwrap(store.episode(id: "card:" + edited.id))
         XCTAssertEqual(e.outcome, .accepted, "there is no separate outcome for an edit")
@@ -170,7 +170,7 @@ final class EpisodeTests: XCTestCase {
         let store = try KnowledgeStore(db: db)
         let columns = try db.query("PRAGMA table_info(episodes)", [], { $0.text(1) })
         for gone in ["shown", "kind", "edit_ratio", "links"] { XCTAssertFalse(columns.contains(gone), gone) }
-        // What watching for replies had concluded: an answer stays an answer, and a guess goes back to waiting.
+        // Outcomes from the removed reply watcher: handledManually/superseded become accepted, `nothing` is pending.
         XCTAssertEqual(try ["f", "g", "h"].map { try store.episode(id: $0)?.outcome }, [.accepted, .accepted, .pending])
         XCTAssertEqual(try db.scalarText("SELECT outcome FROM episodes WHERE id = 'h'"), "pending")
         XCTAssertNil(try store.episode(id: "h")?.outcomeAt)
@@ -181,7 +181,7 @@ final class EpisodeTests: XCTestCase {
         XCTAssertEqual(try db.query("SELECT outcome FROM episodes WHERE id IN ('a', 'b') ORDER BY id", [], { $0.text(0) }), ["expired", "expired"], "rewritten in the table, not just read that way")
         _ = try KnowledgeStore(db: db)                       // opening it again changes nothing
         XCTAssertEqual(try store.episode(id: "a")?.outcome, .expired)
-        // A stray row written in the old words, before the upgrade reached it, is still read as what they became.
+        // Rows written later with old outcome names still decode to the new ones.
         try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('x', 1700000000, 'card', 'offload.cards', 'expiredSeen')")
         try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('y', 1700000000, 'card', 'offload.cards', 'edited')")
         try db.run("INSERT INTO episodes(id, created_at, origin, app, outcome) VALUES('z', 1700000000, 'notification', 'com.test.chat', 'handledManually')")
@@ -249,7 +249,7 @@ final class EpisodeTests: XCTestCase {
     func testInstructionsSayNothingAboutNotifications() throws {
         for i in 0..<10 { _ = try store.recordInstruction("Task \(i) for the assistant", surface: "offload.do", at: now) }
         XCTAssertEqual(try store.precedents(app: "com.test.chat", sender: "").count, 0, "and they are not precedents for one")
-        // A task about something that just arrived still marks that notification, not the instruction.
+        // A self-issued task about a fresh notification is linked to that notification, not to an instruction.
         try notify("Priya Shah", "Orion term sheet needs your confirmation", minutesAgo: 2, id: "n")
         XCTAssertEqual(try store.linkSelfTask("Confirm the Orion term sheet with Priya", at: now), "n")
         XCTAssertEqual(try store.episode(id: "n")?.outcome, .selfTask)

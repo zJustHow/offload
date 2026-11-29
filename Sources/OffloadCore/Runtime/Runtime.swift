@@ -1,5 +1,6 @@
 import Foundation
 
+/// Outcome of one `Runtime.runCycle` run.
 public struct CycleReport: Sendable {
     public var ingest = IngestReport()
     public var cards = 0
@@ -10,7 +11,7 @@ public struct CycleReport: Sendable {
     public var warnings: [String] = []
 }
 
-/// Progress is reported from several tasks; this keeps the running totals consistent.
+/// Accumulates `CycleProgress` under a lock, since progress arrives from several tasks.
 private final class ProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var state = CycleProgress()
@@ -22,21 +23,21 @@ private final class ProgressTracker: @unchecked Sendable {
     }
 }
 
-/// Wires configuration into live objects. One `Runtime` is built per process (CLI command, app
-/// launch, scheduled run) and owns the database connection.
+/// Builds the live objects from configuration. One per process (CLI command, app launch, scheduled run); owns the
+/// database connection.
 public final class Runtime: @unchecked Sendable {
     public let paths: AppPaths
     public let config: OffloadConfig
     public let store: KnowledgeStore
     public let embedder: Embedder
-    /// The configured model as it was built (redacting, when hosted): what the assistant's own run talks to.
+    /// The configured model (redacting when hosted), used by the assistant's own runs.
     public let baseAssistantModel: LanguageModel
-    /// What every other request goes to: the same model, given the assistant's tools, read-only (see `ToolingModel`).
+    /// The model for all other requests: `baseAssistantModel` with the assistant's tools, read-only (`ToolingModel`).
     public var assistantModel: LanguageModel {
         ToolingModel(inner: baseAssistantModel) { [weak self] in await self?.makeRequestAgent() }
     }
-    /// The Mac a request's tools may look at (the screen, the front window's controls), or nil when they may not.
-    /// The app sets it once it knows the permissions; the command line leaves it nil.
+    /// Supplies the computer controller request tools may use to inspect the screen, or nil if not permitted.
+    /// Set by the app once permissions are known; nil in the CLI.
     public var requestComputer: (@Sendable () -> ComputerController?)? {
         get { requestComputerLock.lock(); defer { requestComputerLock.unlock() }; return _requestComputer }
         set { requestComputerLock.lock(); _requestComputer = newValue; requestComputerLock.unlock() }
@@ -47,16 +48,14 @@ public final class Runtime: @unchecked Sendable {
     public let searcher: HybridSearcher
     public let indexer: Indexer
     public let history: CycleHistory
-    /// Why a configured model or embedder was replaced by the built-in one, if it was.
+    /// Reasons a configured model or embedder was replaced by the built-in one.
     public let fallbackNotes: [String]
-    /// Reading sources is one job at a time: a full cycle and live sync take turns, so a file that
-    /// changed during a cycle is not read and indexed by both at once.
+    /// Serializes ingestion so a cycle and live sync never read and index the same changed file concurrently.
     private let ingestGate = AsyncMutex()
-    /// The user's MCP servers, connected on first use and kept for the life of this runtime.
+    /// The user's MCP servers, connected on first use and kept until `shutdownAssistantTools`.
     let assistantTools = AssistantToolState()
 
-    /// `assistant` overrides the configured model; it exists so tests (and embedders of the library)
-    /// can supply their own implementation.
+    /// `assistant` overrides the configured model (for tests and library embedders).
     public init(paths: AppPaths = AppPaths(), config: OffloadConfig? = nil, assistant: LanguageModel? = nil) throws {
         self.paths = paths
         let cfg = try config ?? paths.loadConfig()
@@ -64,16 +63,15 @@ public final class Runtime: @unchecked Sendable {
         try FileManager.default.createDirectory(at: paths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         self.store = try KnowledgeStore(path: paths.database.path)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.database.path)
-        // The index holds raw text; keep it out of Time Machine and Spotlight.
+        // The index holds raw text: exclude it from Time Machine and Spotlight.
         var dir = paths.support
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
         FileManager.default.createFile(atPath: paths.support.appendingPathComponent(".metadata_never_index").path, contents: Data())
 
-        // A model that cannot be built (its tool was uninstalled, its key is gone) must not take the
-        // whole app down: fall back to the built-in one and say so.
+        // A model that cannot be built (CLI uninstalled, key missing) falls back to the built-in one with a note.
         var notes: [String] = []
-        // Claude may look things up itself, or carry out the assistant's tasks.
+        // The Claude CLI reaches lookup and task tools through the bundled `offload` MCP server.
         var helper: ClaudeCLIModel.MemoryServer?
         let wantsLookups = cfg.assistant.provider == .claudeCLI && cfg.assistant.memoryTools == true
         let wantsTasks = cfg.assistant.provider == .claudeCLI && cfg.assistant.agentTools == true
@@ -98,10 +96,10 @@ public final class Runtime: @unchecked Sendable {
         self.memory = MemoryService(store: store, searcher: searcher)
     }
 
-    // MARK: Factories
+    // MARK: - Factories
 
-    /// Hosted models come back wrapped in `RedactingModel`, so nothing sent to a provider skips
-    /// `PIIScan`; local models are returned as they are.
+    /// Builds the model for `p`. Hosted models are wrapped in `RedactingModel` so nothing reaches a provider without
+    /// passing `PIIScan`; local models are returned unwrapped.
     public static func makeModel(_ p: ModelProfile, memoryServer: ClaudeCLIModel.MemoryServer? = nil, taskServer: ClaudeCLIModel.MemoryServer? = nil) throws -> LanguageModel {
         try buildModel(p, memoryServer: memoryServer, taskServer: taskServer).redactingIfHosted()
     }
@@ -130,18 +128,19 @@ public final class Runtime: @unchecked Sendable {
         case .openaiCompatible:
             guard let base = p.baseURL.flatMap(URL.init(string:)), let model = p.model else { throw LLMError.unavailable("embedding profile needs baseURL and model") }
             let embedder = OpenAICompatibleEmbedder(baseURL: base, model: model, apiKey: p.keyAccount.flatMap { Keychain.get(account: $0) })
-            // A remote endpoint receives every chunk and search query: send it redacted text.
+            // A remote endpoint sees every chunk and query, so it gets redacted text.
             return base.isLoopbackHost ? embedder : RedactingEmbedder(embedder)
         }
     }
 
-    // MARK: Sources
+    // MARK: - Sources
 
-    /// One connector per chosen folder.
+    /// Returns one connector per configured folder.
     public func folderConnectors() -> [FilesConnector] {
         config.folders.map { FilesConnector(root: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)) }
     }
 
+    /// Returns a connector for every enabled source.
     public func connectors() -> [Connector] {
         var out: [Connector] = folderConnectors()
         if !config.imessageChats.isEmpty { out.append(IMessageConnector(selectedChatIDs: Set(config.imessageChats))) }
@@ -158,16 +157,14 @@ public final class Runtime: @unchecked Sendable {
         return out
     }
 
-    // MARK: Live sync
+    // MARK: - Live sync
 
-    /// Brings the raw index (chunks, keyword and vector indexes) in line with what changed on
-    /// disk at `paths` (a folder path means everything beneath it): new and edited files are read and indexed, deleted ones are removed with
-    /// their chunks and vectors.
+    /// Re-indexes what changed on disk under `paths` (a folder means everything beneath it): new and edited files are
+    /// read and indexed; deleted ones are removed with their chunks and vectors.
     @discardableResult
     public func syncChanged(paths: [String]) async -> IngestReport {
         var total = IngestReport()
-        // Only folders the user has already read once: the first read of a folder is a deliberate,
-        // visible step (onboarding or a cycle), never something that starts by itself.
+        // Only folders already read once: a folder's first read is a deliberate step (onboarding or a cycle).
         let connectors = folderConnectors().filter { connector in
             paths.contains { connector.scopedPath(for: $0) != nil } && ((try? store.hasBeenRead(bucket: connector.bucket)) ?? false)
         }
@@ -178,18 +175,16 @@ public final class Runtime: @unchecked Sendable {
                 do { total.absorb(try await pipeline.sync(paths: paths, connector: connector)) }
                 catch { total.sourceErrors[connector.bucket] = "\(error)" }
             }
-            // Anything whose embedding failed while indexing is retried here rather than waiting for the night.
+            // Retry failed embeddings now rather than waiting for the nightly cycle.
             _ = try? await indexer.embedPending()
         }
         return total
     }
 
-    // MARK: The nightly cycle
+    // MARK: - Nightly cycle
 
-    /// Read what is new -> index -> prepare suggestions. Each stage
-    /// is independent: a failure in one is reported and does not stop the ones after it. Cancelling
-    /// the surrounding task stops at the next item; everything already read stays read, and the next
-    /// run carries on from there.
+    /// Reads new items, embeds pending chunks, and prepares suggestions. A failing stage is reported and does not stop
+    /// later stages. Cancellation stops at the next item; what was already read stays read and the next run resumes.
     public func runCycle(
         skipProactive: Bool = false, maxItemsPerSource: Int? = nil, progress: (@Sendable (CycleProgress) -> Void)? = nil
     ) async -> CycleReport {

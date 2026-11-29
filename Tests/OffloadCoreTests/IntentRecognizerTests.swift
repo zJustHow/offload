@@ -30,7 +30,7 @@ final class IntentRecognizerTests: XCTestCase {
         XCTAssertEqual(IntentRecognizer.parse(##"{"help":true,"kind":"reply","summary":"\##(String(repeating: "x", count: 500))"}"##)?.summary.count, 140)
     }
 
-    /// What the real on-device model wrote, nearly JSON but not quite.
+    /// Output captured from the real on-device model: almost, but not quite, valid JSON.
     func testNearlyJSONIsStillUnderstood() {
         XCTAssertEqual(IntentRecognizer.parse(##"{"help":false,"kind":other,"summary":receipt"}"##), NotificationIntent(worthHelping: false))
         XCTAssertEqual(IntentRecognizer.parse(##"{"help":false,"kind":other}"##), NotificationIntent(worthHelping: false))
@@ -152,9 +152,8 @@ final class IntentRecognizerTests: XCTestCase {
     }
 }
 
-/// Runs the recognizer against the system's on-device model, on a handful of realistic notifications. Skipped where
-/// the model is unavailable. A 3B model is not deterministic, so this checks that its answers can be read and that
-/// most are right, and prints each one.
+/// Smoke test on Apple's on-device model (skipped if unavailable). The ~3B model is nondeterministic, so this checks
+/// that answers parse and most are right.
 final class IntentRecognizerSmokeTests: XCTestCase {
     func testTheRealOnDeviceModelTellsARequestFromAThankYou() async throws {
         try XCTSkipUnless(AppleOnDeviceModel.availability.available, "Apple on-device model unavailable: \(AppleOnDeviceModel.availability.reason)")
@@ -190,8 +189,7 @@ final class IntentRecognizerSmokeTests: XCTestCase {
     }
 }
 
-/// The same on-device model, shown history: does it move the way the user's past answers say, and does the task it
-/// predicts read like the user's own requests? Each case is run without and with its history, and both are printed.
+/// The on-device model with history: does it follow past answers and phrase tasks like the user? Prints both runs.
 final class IntentRecognizerHistorySmokeTests: XCTestCase {
     func testHistoryMovesTheRealOnDeviceModelTheWayThePastSays() async throws {
         try XCTSkipUnless(AppleOnDeviceModel.availability.available, "Apple on-device model unavailable: \(AppleOnDeviceModel.availability.reason)")

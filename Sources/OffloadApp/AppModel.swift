@@ -8,16 +8,16 @@ import SwiftUI
 
 enum SettingsTab: String, CaseIterable { case general, profile, sources, models, privacy, schedule, advanced }
 
-/// An app that has sent notifications, for choosing which ones the assistant offers help with.
+/// An app that has sent notifications, as listed in Settings.
 struct NotificationAppChoice: Identifiable, Equatable { var id: String; var name: String }
 
-/// The app's one shared state: configuration, the runtime built from it, the cycle that reads your
-/// data, and the windows. Everything is on the main actor; long work runs in tasks that report back.
+/// The app's shared state: configuration, runtime, sync cycle, notch, and windows. Long work runs in tasks that report
+/// back to the main actor.
 @MainActor
 final class AppModel: ObservableObject {
     let paths = AppPaths()
     @Published private(set) var runtime: Runtime? {
-        // A request's tools may look at the screen (never act on it) while the user has given the permissions for it.
+        // Request tools get a read-only screen view, only with Screen Recording and Accessibility.
         didSet {
             runtime?.requestComputer = {
                 ComputerPermissions.screenRecording && ComputerPermissions.accessibility ? MacComputerController(excludingOwnWindows: true) : nil
@@ -34,17 +34,17 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(doubleTapEnabled, forKey: "doubleTapEnabled"); updateDoubleTap() }
     }
 
-    /// Off until the user turns it on: reading every notification is the user's call.
+    /// Opt-in, since it reads every notification.
     @Published var notificationWatchEnabled = UserDefaults.standard.bool(forKey: "notificationWatchEnabled") {
         didSet { UserDefaults.standard.set(notificationWatchEnabled, forKey: "notificationWatchEnabled"); restartNotificationWatch() }
     }
     @Published private(set) var notificationStatus = NotificationMonitor.Status()
-    /// The apps the user has switched on: their notifications get an offer of help. Every other app is only logged.
+    /// Bundle IDs that get offers of help; other apps' notifications are only logged.
     @Published private(set) var notificationLiveApps: Set<String> = []
     @Published private(set) var notificationApps: [NotificationAppChoice] = []
-    /// Whether the small model learned from the user's answers may decide when it is sure.
+    /// Whether the personal model may decide on its own when confident.
     @Published private(set) var notificationLearned = false
-    /// Whether the recognizer may see what the user did and asked for before (see `KnowledgeStore.intentHistory`).
+    /// Whether the intent recognizer may see past episodes (see `KnowledgeStore.intentHistory`).
     @Published private(set) var notificationHistory = true
 
     let notch = NotchModel()
@@ -62,8 +62,7 @@ final class AppModel: ObservableObject {
     private lazy var notchController = NotchWindowController(model: notch)
     private let edgeGlow = ScreenEdgeGlowController()
     private var assistantTask: Task<Void, Never>?
-    /// Bumped whenever the notch's work changes hands (a new run, Stop, closing it): steps from a request that is still
-    /// finishing after it was stopped carry an older number and are dropped, so they never land in the next run.
+    /// Incremented when the notch's work changes hands (new run, Stop, dismiss); late steps of older work are dropped.
     private var stepGeneration = 0
     private var hotkeyMonitors: [Any] = []
     var permissionTask: Task<Void, Never>?
@@ -72,9 +71,8 @@ final class AppModel: ObservableObject {
         AppLog.shared.configure(directory: paths.logs)
         AppLog.shared.info("Offload launched")
         reload()
-        // Windows are NOT created here. This initializer runs while SwiftUI is computing the App's
-        // state, and building an NSHostingView inside that update re-enters SwiftUI and aborts the
-        // process. Setting up on the next run-loop turn is safely outside it.
+        // Windows are created on the next run-loop turn: this initializer runs inside a SwiftUI graph update, and
+        // creating an NSHostingView there re-enters SwiftUI and aborts the process.
         DispatchQueue.main.async { [weak self] in self?.finishSetup() }
     }
 
@@ -83,9 +81,9 @@ final class AppModel: ObservableObject {
         notchController.onNotchClick = { [weak self] in self?.notch.present() }
         notch.onSubmit = { [weak self] text in self?.submitted(text) }
         notch.onDraftAction = { [weak self] action, text in self?.handleDraft(action, text) }
-        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses, which bumps `stepGeneration`
+        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses, incrementing `stepGeneration`
         notch.onPromptEnd = { [weak self] prompt, outcome in self?.promptEnded(prompt, outcome) }
-        notch.onDismiss = { [weak self] in   // closed without sending: the offer, or the suggested reply, led nowhere
+        notch.onDismiss = { [weak self] in   // closed without sending
             self?.stepGeneration += 1
             self?.acceptedOffer = nil
             if self?.pendingScreenReply != nil { self?.pendingScreenReply = nil; AppLog.shared.info("double-tap: suggestion dismissed") }
@@ -100,7 +98,7 @@ final class AppModel: ObservableObject {
         if !config.onboardingCompleted { showOnboarding() }
     }
 
-    // MARK: Configuration and runtime
+    // MARK: - Configuration and runtime
 
     func reload() {
         do {
@@ -114,8 +112,7 @@ final class AppModel: ObservableObject {
         } catch { startupError = "\(error)"; AppLog.shared.error("could not start: \(error)") }
     }
 
-    /// (Re)starts following the chosen folders, if the user turned that on. Always stops the old
-    /// watcher first: it holds the previous runtime, which is being replaced.
+    /// Restarts live folder sync if enabled. The old watcher is always stopped: it holds the replaced runtime.
     private func restartLiveSync() {
         liveSync?.stop()
         liveSync = nil
@@ -130,12 +127,10 @@ final class AppModel: ObservableObject {
         if sync.start() { liveSync = sync } else { AppLog.shared.info("live sync is on, but there is no folder to watch yet") }
     }
 
-    /// Whether the assistant model runs on this Mac. For the apps the user switched on it reads each notification, so with a
-    /// hosted one their text (cleaned of card numbers, passwords and the like first) goes to that provider.
+    /// Whether the assistant model is local. If not, enabled apps' notification text (redacted) goes to the provider.
     var assistantIsLocal: Bool { runtime?.assistantModel.capabilities.isLocal ?? true }
 
-    /// (Re)starts reading notifications in the background, if the user turned that on. Always stops the old
-    /// monitor first: it holds the previous runtime, which is being replaced.
+    /// Restarts the notification monitor if enabled. The old monitor is always stopped: it holds the replaced runtime.
     private func restartNotificationWatch() {
         notificationMonitor?.stop()
         notificationMonitor = nil
@@ -150,9 +145,9 @@ final class AppModel: ObservableObject {
         refreshNotificationApps()
     }
 
-    // MARK: Offering help with a notification
+    // MARK: - Offering help with a notification
 
-    /// The apps that have sent a notification, with whether each is switched on, for the settings screen.
+    /// Reloads the notification app list and related toggles shown in Settings.
     func refreshNotificationApps() {
         guard let store = runtime?.store else { return }
         let live = (try? store.notificationLiveApps()) ?? []
@@ -182,21 +177,17 @@ final class AppModel: ObservableObject {
         refreshNotificationApps()
     }
 
-    /// An offer the user accepted, until they send the task it put in the input (or close the notch). What they send is
-    /// written back to the offer's episode: what an accepted offer led to is what the recognizer learns to predict.
+    /// An accepted offer, kept until its task is sent (and recorded as the episode's action) or the notch closes.
     private struct AcceptedOffer { var id: String; var suggested: String }
     private var acceptedOffer: AcceptedOffer?
-    /// The screen a double tap read, while the notch shows the reply it suggests and waits for the user to send it (or
-    /// close the notch). Sending drafts the reply from this screen, with what they sent as the instruction.
+    /// The screen a double tap read, kept while its suggested reply waits to be sent.
     private struct ScreenReply { var visible: String; var screenshot: Data }
     private var pendingScreenReply: ScreenReply?
-    /// Joins an offer's suggested task to the notification it is about, in the task put in the input.
+    /// Separates an offer's suggested task from the appended notification text.
     private static let offerContextMark = " — about this "
 
-    /// A notification the rules let through, and the recognizer found something to help with (or could not say), is offered
-    /// in the notch. The notification's text lives only in the prompt, on screen. The task put in the input is what the
-    /// recognizer predicted the user would ask (from their history, when it may use it), or else words from the kind of
-    /// help, followed by the notification it is about.
+    /// Offers help in the notch with a notification the recognizer flagged (or could not classify). The task is the
+    /// predicted request, or a phrase for the intent kind, plus the notification text, which exists only on screen.
     private func offerHelp(with handled: NotificationWatcher.Handled, intent: NotificationIntent?) {
         let e = handled.notification.event
         let source = Self.appName(e.app)
@@ -220,8 +211,7 @@ final class AppModel: ObservableObject {
             task: suggested + context, group: e.app + "\u{1F}" + e.title))
     }
 
-    /// What the user did about a prompt is what the log learns from. Accepting opens the assistant with the task in its
-    /// input, for the user to change and send; nothing runs until they do.
+    /// Records the prompt's outcome. Accepting puts the task in the notch input; nothing runs until it is sent.
     private func promptEnded(_ prompt: NotchModel.Prompt, _ outcome: NotchModel.PromptOutcome) {
         let recorded: EpisodeOutcome
         switch outcome { case .accepted: recorded = .accepted; case .dismissed: recorded = .dismissed; case .expired: recorded = .expired }
@@ -229,20 +219,19 @@ final class AppModel: ObservableObject {
         if outcome == .accepted {
             notch.present()
             notch.input = prompt.task
-            // Split from the task itself: prompts about the same thing merge, keeping the first id but the newest task.
+            // Parsed from the task: merged prompts keep the first id but the newest task.
             acceptedOffer = AcceptedOffer(id: prompt.id, suggested: Self.request(in: prompt.task))
         }
     }
 
-    /// The user's part of an offer's task: everything before the notification it is about.
+    /// Returns the request part of an offer's task, i.e. the text before `offerContextMark`.
     private static func request(in task: String) -> String {
         let head = task.range(of: offerContextMark).map { String(task[..<$0.lowerBound]) } ?? task
         return head.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The task sent from an accepted offer becomes that offer's `action`: what the user asked for, without the
-    /// notification text the input carried (the log never keeps what a notification said). Whether they sent the
-    /// suggested task as it was is noted beside the verdict, as a measure of how good the predictions are.
+    /// Resolves the offer's episode with the sent request as its `action` (without the notification text, which is
+    /// never logged) and records whether the suggested task was sent unchanged.
     private func recordAcceptedOffer(_ offer: AcceptedOffer, sent text: String, in store: KnowledgeStore) {
         let request = Self.request(in: text)
         let kept = request == offer.suggested
@@ -250,7 +239,7 @@ final class AppModel: ObservableObject {
         try? store.setTaskKept(id: offer.id, kept)
     }
 
-    /// An app's name as the user knows it, from its bundle identifier.
+    /// Returns an app's display name for a bundle identifier, falling back to the identifier's last component.
     static func appName(_ bundleID: String) -> String {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
@@ -258,8 +247,7 @@ final class AppModel: ObservableObject {
         return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
     }
 
-    /// Changes the configuration, saves it, and rebuilds what depends on it (after a running cycle
-    /// finishes, never underneath it).
+    /// Applies and saves `change`, then rebuilds the runtime (deferred while a cycle runs).
     func update(_ change: (inout OffloadConfig) -> Void) {
         var new = config
         change(&new)
@@ -283,7 +271,7 @@ final class AppModel: ObservableObject {
         cards = (try? rt.store.cards()) ?? []
     }
 
-    // MARK: The cycle (reading, indexing, suggestions)
+    // MARK: - Sync cycle (reading, indexing, suggestions)
 
     func startCycle() {
         guard let rt = runtime, !cycleRunning else { return }
@@ -325,14 +313,14 @@ final class AppModel: ObservableObject {
     }
 
 
-    /// `finalText`: the draft as the user edited it, when they did. Only that is kept, never the draft before.
+    /// `finalText` is the user's edited draft, if any; the original draft is not kept.
     func setCard(_ card: Card, status: String, finalText: String? = nil) {
         try? runtime?.store.setCardStatus(id: card.id, status: status, finalText: finalText)
         refreshCounts()
         refreshHome()
     }
 
-    // MARK: Windows
+    // MARK: - Windows
 
     func showHome() {
         refreshHome()
@@ -361,7 +349,7 @@ final class AppModel: ObservableObject {
         if id == "onboarding" { permissionTask?.cancel(); onboarding = nil }
     }
 
-    // MARK: Launch at login
+    // MARK: - Launch at login
 
     var launchAtLogin: Bool {
         get { SMAppService.mainApp.status == .enabled }
@@ -372,11 +360,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Assistant (notch)
+    // MARK: - Assistant (notch)
 
     private func installHotkey() {
-        // ⌘⇧Space: a combination that types no character, because a global monitor can observe a key
-        // press but cannot swallow it.
+        // ⌘⇧Space types no character, which matters because a global monitor cannot swallow key presses.
         let match: (NSEvent) -> Bool = { $0.keyCode == 49 && $0.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift] }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in if match(e) { Task { @MainActor in self?.notch.present() } } }) { hotkeyMonitors.append(g) }
         if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
@@ -385,11 +372,10 @@ final class AppModel: ObservableObject {
         }) { hotkeyMonitors.append(l) }
     }
 
-    /// The tools that act on this Mac: while the assistant uses one, the whole display glows.
+    /// Tools that act on the Mac; using one turns on the screen-edge glow.
     private static let computerActions: Set<String> = ["click", "type", "key", "scroll", "press", "set_value", "open_app", "open_url", "open_source"]
 
-    /// What the user sent from the notch: the reply a double tap suggested, when one is waiting, or else a request for
-    /// the assistant.
+    /// Drafts the pending double-tap reply if there is one; otherwise runs the assistant.
     private func submitted(_ text: String) {
         if let reply = pendingScreenReply {
             pendingScreenReply = nil
@@ -399,25 +385,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Replaces the notch's work with `body`: the old task is cancelled, and its late steps dropped (`stepGeneration`).
+    /// Cancels the notch's current task and runs `body` instead.
     private func startNotchTask(_ body: @escaping @MainActor () async -> Void) {
         assistantTask?.cancel()
         stepGeneration += 1
         assistantTask = Task { @MainActor in await body() }
     }
 
-    /// Seconds since `start`, for the log.
     private static func elapsed(since start: Date) -> String { String(format: "%.1fs", Date().timeIntervalSince(start)) }
 
-    /// One path for everything typed in the notch: the assistant decides from the words whether to answer from
-    /// memory or operate the Mac (a reply is drafted into the app's own field and sent only once the user approves).
-    /// What it can use depends on the permissions the user gave, never on a guess: without Screen Recording and
-    /// Accessibility it cannot operate the Mac. Sending, and filling in sensitive information, need the user's OK.
+    /// Runs the agent on a notch request. Computer control requires Screen Recording and Accessibility; sending and
+    /// entering sensitive data need the user's approval.
     private func runAssistant(_ text: String) {
         guard let rt = runtime else { notch.fail("Not ready: \(startupError ?? "no configuration")"); return }
-        // What the user asks for is a case where they wanted help, in their own words: an answer to the offer they
-        // accepted, or a request of their own.
-        // The run is logged against that episode (see `AgentRunRecorder`).
+        // The run is logged against the accepted offer's episode, or a new instruction episode.
         let episodeID: String?
         if let offer = acceptedOffer {
             acceptedOffer = nil
@@ -429,7 +410,7 @@ final class AppModel: ObservableObject {
         startNotchTask { [self] in
             let canSee = ComputerPermissions.screenRecording
             let canAct = canSee && ComputerPermissions.accessibility
-            _ = try? rt.store.linkSelfTask(text)   // a task about something that just arrived: a notification worth noticing
+            _ = try? rt.store.linkSelfTask(text)   // marks a matching recent notification as a missed case
 
             let (agent, toolNotice) = await rt.makeAgent(
                 computer: canAct ? MacComputerController() : nil,
@@ -438,7 +419,7 @@ final class AppModel: ObservableObject {
                 approval: { [notch] request in await notch.requestApproval(.init(request)) },
                 askChoice: { [notch] question, options in await notch.requestAnswer(question: question, options: options) })
             if let toolNotice { AppLog.shared.warning(toolNotice) }
-            // Events arrive on their own tasks, so one may land after the run has ended: it must not turn the glow back on.
+            // Events arrive on separate tasks, possibly after the run; they must not re-enable the glow.
             let run = RunFlag()
             defer { run.ended = true; edgeGlow.hide() }
             let recorder = AgentRunRecorder(store: rt.store, surface: "offload.assistant", episodeID: episodeID)
@@ -447,7 +428,7 @@ final class AppModel: ObservableObject {
                 switch event {
                 case .action(let a):
                     Task { @MainActor in
-                        if !run.ended, Self.computerActions.contains(a.tool) { edgeGlow.show() }   // it has the mouse now
+                        if !run.ended, Self.computerActions.contains(a.tool) { edgeGlow.show() }
                         if let step = AgentActivity.describe(a) { notch.beginStep(step.title, symbol: step.symbol) }
                     }
                 case .actionEnded(let failed): Task { @MainActor in notch.endStep(failed: failed) }
@@ -474,7 +455,7 @@ final class AppModel: ObservableObject {
 
     @MainActor private final class RunFlag { var ended = false }
 
-    // MARK: Double tap (help with what is on screen)
+    // MARK: - Double tap (help with what is on screen)
 
     private func updateDoubleTap() {
         if doubleTapEnabled {
@@ -482,18 +463,13 @@ final class AppModel: ObservableObject {
         } else { doubleTap.stop() }
     }
 
-    /// The steps a double tap shows before any tool is called, worded like the assistant's own.
+    /// Notch steps for a double tap, besides those for tool calls.
     private static let lookingStep = (title: "Looking at your screen", symbol: "eye")
     private static let recognizingStep = (title: "Working out what you need", symbol: "sparkles")
     private static let draftingStep = (title: "Drafting a reply", symbol: "keyboard")
 
-    /// A double tap asks for help with what is on screen without saying what for. The notch opens at once on the work,
-    /// step by step and with Stop, as a request the user sent: it looks at the screen (without the assistant's own
-    /// windows), then the intent recognizer says what the user most likely wants, with any tool it calls shown as a step.
-    /// Nothing is done on the recognizer's word alone: the notch then opens its input with the task it predicted, for
-    /// the user to change, send, or close. A suggested reply, once sent, is drafted from the screen that was read and
-    /// shown with Copy and Insert; any other task goes to the assistant. When it finds nothing to do, or cannot say, the
-    /// input opens empty.
+    /// Reads the screen (without Offload's windows), showing steps and Stop in the notch, and asks the recognizer what
+    /// the user wants. The input then opens with the predicted task, if any; nothing runs until the user sends it.
     private func startHelpWithScreen() {
         let log = AppLog.shared
         log.info("double-tap: triggered")
@@ -505,17 +481,17 @@ final class AppModel: ObservableObject {
             notch.present(); notch.fail("To help with what is on your screen I need Screen Recording and Accessibility permission. Allow them in System Settings, then try again.")
             return
         }
-        // Read before the notch shows anything: the app in front is still the one the user was in.
+        // Read before the notch appears, while the user's app is still frontmost.
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         guard notch.beginWork(status: Self.lookingStep.title) else { log.info("double-tap: ignored, the notch is in use"); return }
         startNotchTask { [self] in await helpWithScreen(rt, app: app) }
     }
 
     private func helpWithScreen(_ rt: Runtime, app: String) async {
-        // One line per outcome, with counts and kinds only: never what was on screen, the task, or the draft.
+        // Logs counts and kinds only, never screen content, the task, or the draft.
         let log = AppLog.shared, started = Date()
         func elapsed() -> String { Self.elapsed(since: started) }
-        // Stop cancels this task and closes the notch; either way the work is no longer the user's to see.
+        // True once cancelled or the notch no longer shows the work (Stop does both).
         func stopped() -> Bool {
             guard Task.isCancelled || !notch.isShowingWork else { return false }
             log.info("double-tap: stopped (\(elapsed()))")
@@ -526,8 +502,7 @@ final class AppModel: ObservableObject {
         let shot: Data, visible: String
         do {
             shot = try await MacComputerController(excludingOwnWindows: true).screenshot()
-            // Vision runs synchronously and takes seconds the first time (it loads its models): off the main actor, so
-            // the notch's animation keeps going meanwhile.
+            // Vision OCR is synchronous and slow on first use; off the main actor, the notch keeps animating.
             visible = await Task.detached(priority: .userInitiated) { (try? OCR.recognize(imageData: shot)) ?? "" }.value
         } catch {
             log.error("double-tap: could not read the screen: \(error)")
@@ -551,8 +526,7 @@ final class AppModel: ObservableObject {
         }
         if stopped() { return }
 
-        // Whatever the recognizer found, nothing more happens until the user sends it: the input opens with the task in
-        // it, for them to change, send, or close.
+        // Nothing further runs until the user sends the input.
         guard let intent, intent.worthHelping else {
             notch.finishWork()
             log.info("double-tap: opened the notch empty (\(elapsed()))")
@@ -564,8 +538,8 @@ final class AppModel: ObservableObject {
         log.info("double-tap: opened the notch with a suggested \(isReply ? "reply" : "task") (\(elapsed()))")
     }
 
-    /// Shows the tool calls of a request the user is watching (see `Agent.requestEvents`) as steps in the open notch,
-    /// as in the assistant's own runs. Between calls the step the request is part of (`stage`) is the one in progress.
+    /// Returns an `Agent.requestEvents` handler showing tool calls as notch steps, returning to `stage` between calls.
+    /// Events arriving after `stepGeneration` changes are ignored.
     private func notchSteps(returningTo stage: (title: String, symbol: String)) -> @Sendable (AgentEvent) -> Void {
         let generation = stepGeneration
         return { [weak self] event in
@@ -585,8 +559,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Drafts the reply a double tap suggested, once the user sent it: from the screen it read, with what they sent as
-    /// the instruction. The draft is shown in the notch with Copy and Insert; nothing reaches their field until Insert.
+    /// Drafts the double-tap reply from the captured screen and shows it with Copy and Insert.
     private func draftScreenReply(_ reply: ScreenReply, instruction: String) {
         guard let rt = runtime else { notch.fail("Not ready: \(startupError ?? "no configuration")"); return }
         let log = AppLog.shared, started = Date()
@@ -610,9 +583,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Copy puts the draft on the clipboard. Insert pastes it into the field the user was in, once the
-    /// notch has let go of the keyboard; without Accessibility permission it falls back to the
-    /// clipboard (and asks for the permission), so the text is never lost.
+    /// Copies the draft, or pastes it into the user's field (copying instead, and requesting access, without
+    /// Accessibility).
     private func handleDraft(_ action: NotchModel.DraftAction, _ text: String) {
         switch action {
         case .copy:
@@ -625,19 +597,19 @@ final class AppModel: ObservableObject {
                 NSPasteboard.general.setString(text, forType: .string)
                 return
             }
-            // The notch is still the key window until its collapse animation ends (0.45 s); ⌘V sent
-            // before that would land on the notch instead of in the user's field.
+            // The notch stays key until it orders out; an earlier ⌘V would land in the notch. The extra 0.1 s lets the
+            // previous app become key again.
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 650_000_000)
+                try? await Task.sleep(for: .seconds(IntelligenceStyle.notchOrderOutDelay + 0.1))
                 Paster.paste(text)
             }
         }
     }
 
     #if DEBUG
-    /// Debug builds only: `OFFLOAD_DEBUG_NOTCH=input|thinking|answer` shows the notch a moment after
-    /// launch (without calling any model), and `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings[:<tab>]|chats`
-    /// opens a window, so the real windows can be inspected.
+    /// Launch hooks for inspecting real windows: `OFFLOAD_DEBUG_NOTCH=input|thinking|answer` (no model is called),
+    /// `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings[:<tab>]|chats`, and `OFFLOAD_DEBUG_DUMP` (prints
+    /// windows and activation policy to stderr).
     private func debugHooks() {
         let env = ProcessInfo.processInfo.environment
         if let state = env["OFFLOAD_DEBUG_NOTCH"] {
@@ -676,7 +648,7 @@ final class AppModel: ObservableObject {
 
 // MARK: - Helpers
 
-/// Puts text in the focused field via the pasteboard (and restores the previous clipboard).
+/// Pastes text into the focused field via ⌘V, then restores the previous clipboard string.
 enum Paster {
     @MainActor static func paste(_ text: String) {
         let pb = NSPasteboard.general
@@ -695,7 +667,7 @@ enum Paster {
     }
 }
 
-/// Detects two quick presses of the right Command key (and nothing else in between).
+/// Detects two quick presses of the right Command key with no other key in between.
 final class DoubleTapMonitor {
     private var monitor: Any?
     private var lastRelease: TimeInterval = 0

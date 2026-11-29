@@ -1,5 +1,6 @@
 import Foundation
 
+/// A prepared suggestion for the user to review; never acted on automatically.
 public struct Card: Sendable, Codable, Equatable, Identifiable {
     public enum Kind: String, Sendable, Codable { case reply, followUp, reminder, booking, research }
     public enum Confidence: String, Sendable, Codable { case low, medium, high }
@@ -8,7 +9,7 @@ public struct Card: Sendable, Codable, Equatable, Identifiable {
     public var kind: Kind
     public var title: String
     public var why: String
-    /// The artifact the user reviews: a draft message, a numbered plan, or a short briefing.
+    /// What the user reviews: a draft message, a numbered plan, or a short briefing.
     public var preparedContent: String
     public var sources: [String]
     public var confidence: Confidence
@@ -16,11 +17,8 @@ public struct Card: Sendable, Codable, Equatable, Identifiable {
 }
 
 extension KnowledgeStore {
-    /// Replaces the previous deck of ready cards with `cards`; dismissed and done cards are kept.
-    ///
-    /// Every card is also a case in the decision log (`episodes`), and a card that leaves the deck
-    /// unanswered is closed there as `expired`. Without this, an ignored suggestion would simply vanish
-    /// and leave no trace.
+    /// Replaces all `ready` cards with `cards`, keeping dismissed and done ones. Each card is recorded as an episode;
+    /// a ready card removed while still pending is marked `expired`, so ignored suggestions stay in the log.
     public func replaceReadyCards(_ cards: [Card], now: Date = Date()) throws {
         try db.transaction {
             let staying = Set(cards.map { "card:" + $0.id })
@@ -46,9 +44,8 @@ extension KnowledgeStore {
         }.compactMap { $0 }
     }
 
-    /// `finalText` is what the user actually sent when they took a draft after editing it. The episode keeps that
-    /// and nothing of the draft before the edit; it is `accepted` either way. Text identical to the prepared content
-    /// is no edit, and is not stored a second time (the card has it).
+    /// Sets a card's status and resolves its pending episode (`dismissed`, or `accepted` for `done`). `finalText` is
+    /// what the user actually sent; it is stored as the episode's action only if it differs from the prepared content.
     public func setCardStatus(id: String, status: String, finalText: String? = nil, now: Date = Date()) throws {
         try db.transaction {
             try db.run("UPDATE cards SET status = ? WHERE id = ?", [.text(status), .text(id)])
@@ -67,14 +64,11 @@ extension KnowledgeStore {
     }
 }
 
-/// Prepares suggestions overnight: things the user probably wants help with, each researched
-/// against what is actually known and written up as something to review. Nothing here sends,
-/// books or changes anything — a card is only ever a proposal.
+/// Prepares suggestion cards at the end of an ingestion cycle. Never sends, books, or changes anything.
 ///
-/// Two passes, as in any careful assistant: first a cheap *judge* over the opening lines of recent
-/// items picks candidates (so the expensive step runs on a handful, not everything); then each
-/// candidate is *grounded* with a hybrid search of the user's sources, and dropped if the evidence
-/// does not support it. "Unverified" is a valid, honest outcome and is shown as low confidence.
+/// Two passes: a cheap *judge* picks candidates from the profile and the opening lines of recent items, so the
+/// expensive step runs on only a few; then each candidate is *grounded* with a hybrid search and dropped if the
+/// evidence shows it is stale. "Unverified" candidates are kept at low confidence.
 public final class ProactivePlanner: @unchecked Sendable {
     private let store: KnowledgeStore
     private let memory: MemoryService
@@ -88,6 +82,7 @@ public final class ProactivePlanner: @unchecked Sendable {
 
     public struct Candidate: Sendable, Equatable { var kind: Card.Kind; var title: String; var why: String; var query: String }
 
+    /// Judges, prepares, and stores up to `maxCards` cards, replacing the current ready deck. Returns the new cards.
     @discardableResult
     public func run(now: Date = Date()) async throws -> [Card] {
         let candidates = try await judge(now: now)
@@ -99,13 +94,14 @@ public final class ProactivePlanner: @unchecked Sendable {
         return cards
     }
 
-    // MARK: Pass 1: judge
+    // MARK: - Pass 1: judge
 
     func judge(now: Date) async throws -> [Candidate] {
         let budget = model.capabilities.contextChars
         var context = ""
         if let about = profile.promptSection { context += String(about.prefix(min(1_500, budget / 8))) + "\n\n" }
-        // Each item's first chunk, already redacted when it was indexed: the opening of a mail, an event, a document.
+        // First chunk of each item (redacted at ingestion): calendar events from 2 days ago to 14 days ahead, other
+        // items from the last 7 days.
         let recent = try store.db.query(
             """
             SELECT i.kind, i.title, c.text, i.item_date FROM items i
@@ -145,7 +141,7 @@ public final class ProactivePlanner: @unchecked Sendable {
         }
     }
 
-    // MARK: Pass 2: ground and prepare
+    // MARK: - Pass 2: ground and prepare
 
     func prepare(_ c: Candidate, now: Date) async throws -> Card? {
         var opts = SearchOptions(); opts.limit = 6; opts.perItemCap = 1
@@ -167,7 +163,7 @@ public final class ProactivePlanner: @unchecked Sendable {
         let numbers = (obj["sources"] as? [Any])?.compactMap { ($0 as? Int) ?? Int("\($0)") } ?? []
         let sources = numbers.compactMap { $0 >= 1 && $0 <= hits.count ? hits[$0 - 1].source?.uri : nil }
         var confidence = Card.Confidence(rawValue: (obj["confidence"] as? String ?? "").lowercased()) ?? .low
-        // Unverified, or grounded in nothing at all, can never be presented as confident.
+        // Unverified or unsourced cards are always low confidence.
         if verdict == "unverified" || sources.isEmpty { confidence = .low }
         return Card(
             id: Hashing.stableID("card", c.title, "\(Int(now.timeIntervalSince1970 / 86_400))"), createdAt: now, kind: c.kind,

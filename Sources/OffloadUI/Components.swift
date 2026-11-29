@@ -1,45 +1,40 @@
 import SwiftUI
 
-/// The shared building blocks, so every screen speaks the same visual language: flat, quiet and
-/// neutral, in the manner of ChatGPT's dark theme. One canvas, one raised surface, hairline borders,
-/// white pills for the one thing to press, and an outline for everything else. No gradients, no
-/// glow, no hue.
+/// Shared colors and metrics, modeled on ChatGPT's dark theme: one canvas, one raised surface, hairline borders,
+/// a white pill for the primary action and outlines for the rest. No gradients, glow or hue.
 ///
-/// Provenance, stated plainly. OpenAI publishes no design tokens, so every value here is read by
-/// eye from the product (and third-party write-ups put the main area near #212121 and the sidebar
-/// near #171717). Treat the grays as an approximation to tune, not as a spec.
+/// OpenAI publishes no design tokens; the values are read by eye (third-party write-ups put the canvas near #212121
+/// and the sidebar near #171717). Treat them as approximations to tune.
 public enum Theme {
-    /// The main area behind everything.
+    /// Main background.
     public static let canvas = Color(hex: 0x212121)
-    /// The sidebar, one step darker than the canvas.
+    /// Sidebar background, one step darker than `canvas`.
     public static let sidebar = Color(hex: 0x171717)
-    /// Raised things sitting on the canvas: cards, the composer, chips.
+    /// Raised elements on the canvas: cards, the composer, chips.
     public static let surface = Color(hex: 0x2F2F2F)
-    /// Hover / pressed / selected, one step above `surface`.
+    /// Hover, pressed and selected states, one step above `surface`.
     public static let surfaceRaised = Color(hex: 0x3C3C3C)
     public static let border = Color.white.opacity(0.10)
     public static let borderStrong = Color.white.opacity(0.22)
     public static let text = Color(hex: 0xECECEC)
     public static let secondary = Color(hex: 0xB4B4B4)
     public static let tertiary = Color(hex: 0x8E8E8E)
-    /// "Good" and "needs attention" are told apart by their icon and wording, not by color.
+    /// Status colors. Deliberately identical: status is conveyed by icon and wording, not color.
     public static let good = Color(hex: 0xECECEC)
     public static let warn = Color(hex: 0xECECEC)
-    /// Corner radius of a card; the composer and buttons are fully round.
+    /// Card corner radius; the composer and buttons are capsules.
     public static let radius: CGFloat = 16
 }
 
-/// The flat canvas every window sits on.
+/// The flat canvas background for windows.
 public struct AppBackground: View {
     public init() {}
     public var body: some View { Theme.canvas.ignoresSafeArea() }
 }
 
-/// Frosted glass that blurs whatever is behind the window (the desktop, other apps), for a window's
-/// main area. `underWindowBackground` is the dark one: lighter materials turn pale gray over a bright
-/// desktop and wash out white text. It stays frosted while the window is in the background too,
-/// rather than turning into flat gray. `ImageRenderer` cannot draw it, so still renders use
-/// `AppBackground` instead.
+/// A behind-window blur for a window's main area. Uses the dark `underWindowBackground` material (lighter ones turn
+/// pale gray over a bright desktop and wash out white text) and stays active when the window is inactive.
+/// `ImageRenderer` cannot draw it, so still renders use `AppBackground`.
 public struct FrostedGlass: NSViewRepresentable {
     public init() {}
     public func makeNSView(context: Context) -> NSVisualEffectView {
@@ -54,13 +49,13 @@ public struct FrostedGlass: NSViewRepresentable {
 }
 
 public extension View {
-    /// A raised, borderless card: ChatGPT's way of grouping things on the canvas.
+    /// Places the view on a raised, borderless card.
     func surfaceCard(cornerRadius: CGFloat = Theme.radius) -> some View {
         background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
-/// The one thing to press: a white pill with black text.
+/// Primary action: a white pill with black text.
 public struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     public init() {}
@@ -76,7 +71,7 @@ public struct PrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Everything else: an outlined pill.
+/// Secondary action: an outlined pill.
 public struct QuietButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     public init() {}
@@ -93,7 +88,7 @@ public struct QuietButtonStyle: ButtonStyle {
     }
 }
 
-/// A text-only button for the small "Show in Finder" kind of action: the text color, underlined, with no blue link color.
+/// An underlined text button in the text color (no blue link color), for minor actions such as "Show in Finder".
 public struct PlainLinkButtonStyle: ButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
@@ -102,7 +97,7 @@ public struct PlainLinkButtonStyle: ButtonStyle {
     }
 }
 
-/// The round "send" arrow of ChatGPT's composer, as a picture (for a composer that is itself a button).
+/// A non-interactive round send arrow, for a composer that is itself a button.
 public struct SendGlyph: View {
     var enabled: Bool
     var size: CGFloat
@@ -116,7 +111,7 @@ public struct SendGlyph: View {
     }
 }
 
-/// A working send button: a white circle with a black arrow, gray and inert when there is nothing to send.
+/// A send button: a white circle with a black arrow, gray and disabled when `enabled` is false.
 public struct SendButton: View {
     var label: String
     var enabled: Bool
@@ -131,7 +126,7 @@ public struct SendButton: View {
     }
 }
 
-/// A switch drawn in SwiftUI (not the AppKit control) so it looks identical everywhere and renders in stills.
+/// A switch drawn in SwiftUI rather than AppKit, so it looks the same everywhere and renders in stills.
 public struct PillSwitch: View {
     @Binding var isOn: Bool
     var label: String
@@ -155,7 +150,7 @@ public struct PillSwitch: View {
     }
 }
 
-/// A `Toggle` drawn as the pill switch, so a toggle inside a native `Form` looks like the rest of the app. The label sits on the left.
+/// Draws a `Toggle` as a `PillSwitch` with the label on the left, so toggles in native forms match the app.
 public struct PillToggleStyle: ToggleStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
@@ -169,7 +164,7 @@ public struct PillToggleStyle: ToggleStyle {
     }
 }
 
-/// A small segmented control in ChatGPT's manner: a gray capsule with the chosen option raised inside it.
+/// A segmented control: a gray capsule with the selected option raised inside it.
 public struct PillPicker<Value: Hashable>: View {
     @Binding var selection: Value
     var options: [Value]
@@ -195,7 +190,7 @@ public struct PillPicker<Value: Hashable>: View {
     }
 }
 
-/// A round search field with a magnifier and a clear button, as at the top of ChatGPT's sidebar.
+/// A capsule search field with a magnifier and a clear button.
 public struct SearchField: View {
     @Binding var text: String
     var prompt: String
@@ -216,7 +211,7 @@ public struct SearchField: View {
     }
 }
 
-/// A text field drawn as a round gray field (for sheets and forms).
+/// Draws a text field as a gray capsule, for sheets and forms.
 public struct PillTextFieldStyle: TextFieldStyle {
     public init() {}
     public func _body(configuration: TextField<Self._Label>) -> some View {
@@ -226,8 +221,8 @@ public struct PillTextFieldStyle: TextFieldStyle {
     }
 }
 
-/// One line of a sidebar: a quiet icon and title that lights up under the pointer (and stays lit when chosen),
-/// like a chat in ChatGPT's history. With no `action` it is information only.
+/// A sidebar row: icon, title, optional status and trailing text. Highlights on hover and when `selected`; without
+/// an `action` it is a non-interactive label.
 public struct SidebarRow: View {
     var symbol: String?
     var title: String
@@ -262,6 +257,7 @@ public struct SidebarRow: View {
     }
 }
 
+/// A `HealthStatus` icon with a spoken label; states differ by symbol, not color.
 public struct StatusDot: View {
     var status: HealthStatus
     public init(_ status: HealthStatus) { self.status = status }
@@ -274,7 +270,7 @@ public struct StatusDot: View {
     private var label: String { status == .ok ? "Ready" : status == .needsAction ? "Needs attention" : status == .unavailable ? "Unavailable" : "Optional" }
 }
 
-/// A rounded square holding an SF Symbol, on a soft gray tile.
+/// An SF Symbol on a rounded gray tile. Hidden from accessibility.
 public struct SymbolBadge: View {
     var symbol: String
     var size: CGFloat
@@ -287,7 +283,7 @@ public struct SymbolBadge: View {
     }
 }
 
-/// Dots showing progress through a guided flow; the current one stretches.
+/// Progress dots for a guided flow; the current dot is elongated.
 public struct StepDots: View {
     var count: Int, current: Int
     public init(count: Int, current: Int) { self.count = count; self.current = current }
@@ -303,7 +299,7 @@ public struct StepDots: View {
     }
 }
 
-/// A screen's title: plain, semibold, no decoration.
+/// A screen title, semibold, marked as a header for accessibility.
 public struct Heading: View {
     var text: String, size: CGFloat
     public init(_ text: String, size: CGFloat = 28) { self.text = text; self.size = size }
@@ -312,7 +308,7 @@ public struct Heading: View {
     }
 }
 
-/// A thin determinate bar: white on a gray track.
+/// A thin determinate progress bar, white on a gray track.
 public struct ProgressBar: View {
     var fraction: Double
     public init(_ fraction: Double) { self.fraction = fraction }
@@ -329,6 +325,7 @@ public struct ProgressBar: View {
     }
 }
 
+/// A card showing a large value above a label.
 public struct StatTile: View {
     var value: String, label: String
     public init(_ value: String, _ label: String) { self.value = value; self.label = label }
@@ -343,7 +340,8 @@ public struct StatTile: View {
     }
 }
 
-/// A scroll view that becomes a top-aligned, clipped column in still renders (`ImageRenderer` cannot draw AppKit-backed scrolling).
+/// A scroll view that becomes a top-aligned, clipped column in still renders, since `ImageRenderer` cannot draw
+/// AppKit-backed scroll views.
 public struct AdaptiveScroll<Content: View>: View {
     @Environment(\.stillMotion) private var still
     var content: Content

@@ -5,7 +5,7 @@ import XCTest
 
 final class NotchGeometryTests: XCTestCase {
     func testRealMacBookProNotchNumbers() {
-        // Measured on this Mac: 1512x982 screen, menu-bar areas 663.5 wide on each side, 32 pt tall.
+        // Measured on a 14-inch MacBook Pro: 1512x982 screen, menu-bar areas 663.5 pt wide on each side, 32 pt tall.
         let g = NotchGeometry.compute(
             screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982), safeAreaTop: 32,
             topLeft: CGRect(x: 0, y: 950, width: 663.5, height: 32), topRight: CGRect(x: 848.5, y: 950, width: 663.5, height: 32))
@@ -21,7 +21,7 @@ final class NotchGeometryTests: XCTestCase {
     }
 
     func testTheNotchIsAsDeepAsItsDeepestMenuBarArea() {
-        // Some displays report the menu-bar areas a little deeper than the safe-area inset.
+        // Some displays report menu-bar areas slightly deeper than the safe-area inset.
         let g = NotchGeometry.compute(
             screenFrame: CGRect(x: 0, y: 0, width: 1728, height: 1117), safeAreaTop: 37,
             topLeft: CGRect(x: 0, y: 1079, width: 764, height: 38), topRight: CGRect(x: 964, y: 1079, width: 764, height: 38))
@@ -30,9 +30,8 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertEqual(g.rect.maxY, 1117, "still flush with the top edge")
     }
 
-    /// Notches differ between Macs, and in points they change with display scaling. Whatever the notch,
-    /// the surface hides as exactly that notch, opens out of it with the same clearance at its shoulders,
-    /// and keeps its proportions.
+    /// Notch sizes vary by Mac and display scaling. For any notch, the hidden surface matches it exactly, and open
+    /// surfaces clear its shoulders by the same margin and keep their proportions.
     func testEverySizeFollowsTheRealNotch() {
         let notches = [CGSize(width: 160, height: 30), CGSize(width: 185, height: 32), CGSize(width: 200, height: 38), CGSize(width: 250, height: 44)]
         let open = NotchModel.Phase.allCases.filter { $0 != .hidden }
@@ -50,16 +49,16 @@ final class NotchGeometryTests: XCTestCase {
                 XCTAssertGreaterThan(r.bottom, hidden.bottom, "\(phase): rounder open than tucked in")
             }
         }
-        // A 14-inch MacBook Pro's notch keeps the sizes it had before they followed the notch.
+        // Reference sizes for the 14-inch MacBook Pro notch.
         let mbp = CGSize(width: 185, height: 32)
         XCTAssertEqual(NotchLayout.size(phase: .input, notch: mbp).width, 500)
-        // The input is only the field now: 8 pt under the notch, the 46-pt field, 14 pt of padding, no footer row.
+        // The input is just the field: 8 pt below the notch, the 46-pt field, 14 pt of padding, no footer row.
         XCTAssertGreaterThanOrEqual(NotchLayout.size(phase: .input, notch: mbp).height, mbp.height + 8 + 46 + 14)
         XCTAssertLessThanOrEqual(NotchLayout.size(phase: .input, notch: mbp).height, mbp.height + 8 + 46 + 14 + 6, "no empty band under the field")
         XCTAssertEqual(NotchLayout.size(phase: .thinking, notch: mbp).width, 420)
         XCTAssertEqual(NotchLayout.size(phase: .answer, notch: mbp).width, 540)
         XCTAssertEqual(NotchLayout.radii(phase: .input, notchHeight: 32).bottom, 28, accuracy: 0.001)
-        // A wider notch gets a wider surface, and a long answer then needs fewer lines.
+        // A wider notch gets a wider surface, so a long answer needs fewer lines.
         let wide = CGSize(width: 250, height: 32)
         XCTAssertGreaterThan(NotchLayout.size(phase: .input, notch: wide).width, 500)
         XCTAssertLessThanOrEqual(NotchLayout.size(phase: .answer, notch: wide, answer: prose(300)).height, NotchLayout.size(phase: .answer, notch: mbp, answer: prose(300)).height)
@@ -73,8 +72,7 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertGreaterThan(g.width, 100)
     }
 
-    /// The clickable area must cover the visible surface as soon as it opens; when it did not, every click
-    /// and the Escape key fell through to the app underneath.
+    /// Regression: clicks and Escape fell through to the app underneath until the clickable area grew.
     @MainActor func testClickableAreaCoversTheOpenSurface() {
         let g = NotchGeometry.compute(screenFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080), safeAreaTop: 0, topLeft: nil, topRight: nil)
         let model = NotchModel()
@@ -107,13 +105,11 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertGreaterThan(NotchLayout.radii(phase: .input).bottom, NotchLayout.radii(phase: .hidden).bottom, "tight when tucked in, generous when open")
     }
 
-    /// Only the input and a question have a field, so only they show the caret; it goes the moment the user sends.
     func testOnlySurfacesWithAFieldShowTheCaret() {
         XCTAssertEqual(NotchModel.Phase.allCases.filter(NotchLayout.hasTextField), [.input, .question])
     }
 
-    /// The card is sized from a measurement of the answer, so the measurement has to match what SwiftUI
-    /// draws: a point short per line and the last line is dropped.
+    /// The answer card is sized from this measurement; a point short per line drops the last line.
     @MainActor func testAnswerMeasurementMatchesWhatIsDrawn() {
         let letter = "Dear Professor Kim,\n\nThank you for your note.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest,\nAlex"
         for text in [letter, "One line.", prose(400)] {
@@ -123,8 +119,7 @@ final class NotchGeometryTests: XCTestCase {
         }
     }
 
-    /// A drafted email is short but full of line breaks. Sized by its length alone, the card was too
-    /// short, and the text ran under the buttons instead of the card growing (or scrolling).
+    /// Regression: a short draft with many line breaks ran under the buttons instead of growing the card.
     func testAnswerCardGrowsForLineBreaksUntilItsMaximum() {
         let notch = CGSize(width: 185, height: 32)
         let oneLine = "Dear Professor Kim, thank you for the note."
@@ -149,8 +144,8 @@ final class GlassFadeTests: XCTestCase {
     }
 
     func testTheTopStaysSolidWhereTheSurfaceMeetsTheNotch() {
-        // The black only starts to thin at `solidUntil` of the height; the shortest open surface
-        // must still be solid over the whole notch band, or the camera cutout would show a seam.
+        // The black thins past `solidUntil`; even the shortest surface must stay solid over the notch band, or the
+        // camera cutout shows a seam.
         for notch in [CGSize(width: 160, height: 30), CGSize(width: 185, height: 38), CGSize(width: 250, height: 44)] {
             for phase in [NotchModel.Phase.input, .thinking, .working, .confirm, .question, .answer, .error, .prompt] {
                 let h = NotchLayout.size(phase: phase, notch: notch).height
@@ -258,7 +253,7 @@ final class NotchModelTests: XCTestCase {
         m.onSubmit = { submitted.append($0) }
         m.onDraftAction = { actions.append(($0, $1)) }
 
-        // There is no mode to pick: whitespace is ignored, and any request goes to the app as typed.
+        // Whitespace-only input is ignored; any other request goes to the app as typed.
         m.present(); m.input = "   "; m.submit()
         XCTAssertEqual(m.phase, .input)
         XCTAssertTrue(submitted.isEmpty)
@@ -306,12 +301,12 @@ final class NotchModelTests: XCTestCase {
         XCTAssertEqual(actions, 0, "an answer is not a draft")
         XCTAssertEqual(m.phase, .answer)
 
-        // A draft followed by an ordinary answer must not keep offering Insert.
+        // An ordinary answer after a draft no longer offers Insert.
         m.finishDraft("hello")
         XCTAssertTrue(m.isDraft)
         m.finish(answer: "later answer")
         XCTAssertFalse(m.isDraft)
-        // And reopening the notch clears the draft.
+        // Reopening clears the draft.
         m.finishDraft("hello again")
         m.present()
         XCTAssertFalse(m.isDraft)
@@ -374,7 +369,7 @@ final class NotchModelTests: XCTestCase {
         XCTAssertTrue(secondResult)
     }
 
-    // MARK: Checklist, plans, questions
+    // MARK: - Checklist, plans, questions
 
     func testTheChecklistShowsWhileWorkingGrowsTheSurfaceAndClearsWithTheTask() {
         let m = NotchModel()
@@ -537,7 +532,7 @@ final class StyleTests: XCTestCase {
                 XCTAssertTrue(stops.allSatisfy { (0...1).contains($0.location) })
             }
         }
-        // It really moves.
+        // The stops change over time and differ between layers.
         XCTAssertNotEqual(IntelligenceStyle.gradientStops(phase: 0, layer: 0).map(\.location), IntelligenceStyle.gradientStops(phase: 2, layer: 0).map(\.location))
         XCTAssertNotEqual(IntelligenceStyle.gradientStops(phase: 1, layer: 0).map(\.location), IntelligenceStyle.gradientStops(phase: 1, layer: 2).map(\.location), "layers are out of step")
     }
@@ -564,7 +559,7 @@ final class StyleTests: XCTestCase {
     }
 }
 
-/// Renders the real view and looks at the pixels: the notch must stay black, white and gray only.
+/// Pixel checks on the rendered notch view.
 @MainActor
 final class NotchRenderTests: XCTestCase {
     let geo = NotchGeometry.compute(
@@ -578,13 +573,13 @@ final class NotchRenderTests: XCTestCase {
         return r.cgImage.map { NSBitmapImageRep(cgImage: $0) }
     }
 
-    /// Brightest saturated pixel in a horizontal band (color on the black backdrop shows up here).
+    /// Returns the highest saturation in one pixel row over `xRange`.
     func colorfulness(_ img: NSBitmapImageRep, y: Int, xRange: ClosedRange<Int>) -> CGFloat {
         colorfulness(img, rows: [y], xRange: xRange, step: 1)
     }
 
-    /// The same over several rows, sampling every `step`-th column. With `allowingLumen`, pixels tinted
-    /// by the caret's light (`Lumen`'s gold and cool blue) do not count: only a stray color does.
+    /// Returns the highest saturation over `rows`, sampling every `step`-th column. With `allowingLumen`, colors
+    /// `Lumen` allows (its gold and cool blue) are ignored.
     func colorfulness<Rows: Sequence>(_ img: NSBitmapImageRep, rows: Rows, xRange: ClosedRange<Int>, step: Int, allowingLumen: Bool = false) -> CGFloat where Rows.Element == Int {
         var best: CGFloat = 0
         for y in rows {
@@ -598,9 +593,7 @@ final class NotchRenderTests: XCTestCase {
         return best
     }
 
-    /// Every state, drawn for real: nothing on screen may carry a hue but the caret's light. The notch is
-    /// black, white and gray (no colored glow around the edge, no accent colors on buttons or icons);
-    /// the breathing dot and the lit letters of the status glow in `Lumen`'s pale gold and blue.
+    /// Only `Lumen`'s pale gold and blue (breathing dot, shimmering status) may carry a hue.
     func testEveryStateIsBlackWhiteAndGrayOnly() throws {
         let w = Int(NotchView.canvas.width), h = Int(NotchView.canvas.height)
         func model(_ setup: (NotchModel) -> Void) -> NotchModel { let m = NotchModel(); setup(m); return m }
@@ -616,7 +609,7 @@ final class NotchRenderTests: XCTestCase {
         ]
         for (name, m) in states {
             let img = try XCTUnwrap(render(m), name)
-            // A coarse grid is enough: a colored glow or button covers hundreds of pixels.
+            // A coarse grid suffices: a colored glow or button covers hundreds of pixels.
             let worst = colorfulness(img, rows: stride(from: 0, to: h, by: 3), xRange: 0...(w - 1), step: 3, allowingLumen: true)
             XCTAssertLessThan(worst, 0.02, "\(name): no colored pixels anywhere, besides the caret's light")
         }
@@ -640,7 +633,7 @@ final class NotchRenderTests: XCTestCase {
     }
 
     func testNewSurfacesDrawContentInsideTheCanvas() throws {
-        // Each new state renders, with real text drawn on the black surface (not an empty or clipped box).
+        // Each state draws real text on the black surface, not an empty or clipped box.
         func lightPixels(_ img: NSBitmapImageRep, rows: ClosedRange<Int>, columns: ClosedRange<Int>) -> Int {
             var n = 0
             for y in rows { for x in columns {
@@ -668,11 +661,11 @@ final class NotchRenderTests: XCTestCase {
 }
 
 
-/// A prompt is the assistant speaking first: it must wait for a free surface, never answer for the user,
-/// and never take over from something the user started.
+/// Prompts (offers the assistant makes unasked) wait for a free surface, never answer for the user, and never take
+/// over from something the user started.
 @MainActor
 final class NotchPromptTests: XCTestCase {
-    /// What was reported to the app, in order.
+    /// Collects reported outcomes in order.
     final class Reported { var value: [String] = []; func mutate(_ change: (inout [String]) -> Void) { change(&value) } }
 
     private func prompt(_ id: String = "n1", detail: String = "Can you confirm the term sheet?", group: String? = nil) -> NotchModel.Prompt {
@@ -708,7 +701,7 @@ final class NotchPromptTests: XCTestCase {
         m.dismissPrompt()
         XCTAssertEqual(ended.value, ["a:accepted", "b:dismissed"])
         m.offer(prompt("c"))
-        m.dismiss()                                   // Escape, a click on Close: the same as "not now"
+        m.dismiss()                                   // Escape or Close counts as "not now"
         XCTAssertEqual(ended.value.last, "c:dismissed")
     }
 
@@ -793,7 +786,7 @@ final class NotchPromptTests: XCTestCase {
     func testAnotherSurfaceTakingOverLeavesAnAnswerAloneWhenTheTimerFires() async {
         let (m, ended) = model(duration: 0.05)
         m.offer(prompt("a"))
-        m.finish(answer: "Your flight is at 11:40")                // something else finished and took the surface
+        m.finish(answer: "Your flight is at 11:40")                // another surface takes over
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(m.phase, .answer, "a late timer must not close what the user is reading")
         XCTAssertEqual(m.answer, "Your flight is at 11:40")
@@ -812,7 +805,7 @@ final class NotchPromptTests: XCTestCase {
     }
 }
 
-/// The glowing caret's placement, against a real (off-screen) text view.
+/// Glowing caret tests against a real off-screen text view.
 @MainActor
 final class GlowCaretTests: XCTestCase {
     private func editor(_ text: String) -> (NSTextView, NSView) {
@@ -850,13 +843,12 @@ final class GlowCaretTests: XCTestCase {
     }
 
     func testTheBarNeverCoversALetter() {
-        // An empty field or the start of the text: the bar sits before the insertion point, as in
-        // Spotlight, so it does not cover the placeholder's first letter.
+        // At the start of text the bar sits before the insertion point (as in Spotlight), clear of the first letter.
         XCTAssertEqual(GlowCaretView.Side(text: "", location: 0), .before)
         XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 0), .before)
         XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 5), .after)
         XCTAssertEqual(GlowCaretView.Side(text: "hello", location: 2), .between)
-        // In a multi-line editor, each line's start and end count too.
+        // In a multi-line editor, each line's start and end count as well.
         XCTAssertEqual(GlowCaretView.Side(text: "one\ntwo", location: 4), .before, "start of the second line")
         XCTAssertEqual(GlowCaretView.Side(text: "one\ntwo", location: 3), .after, "end of the first line")
         let x: CGFloat = 100, w = GlowCaretView.width
@@ -889,7 +881,7 @@ final class GlowCaretTests: XCTestCase {
     }
 
     func testTheGlowIsLightWarmBelowAndCoolAbove() {
-        // Light colors (bright, never deep), so it reads as light with a tint rather than as color.
+        // Bright colors only, so the glow reads as tinted light rather than as color.
         for g in GlowCaretView.glow { XCTAssertGreaterThanOrEqual((g.r + g.g + g.b) / 3, 0.7); XCTAssertEqual(max(g.r, g.g, g.b), 1) }
         let below = GlowCaretView.glow.filter { $0.dy < 0 }, above = GlowCaretView.glow.filter { $0.dy > 0 }
         XCTAssertTrue(below.allSatisfy { $0.r > $0.b }, "warm gold along the lower half, as Spotlight's caret")
@@ -911,7 +903,7 @@ final class NotchPanelAppearanceTests: XCTestCase {
     }
 }
 
-/// Ordinary prose about `characters` long.
+/// Returns filler prose exactly `characters` long.
 func prose(_ characters: Int) -> String {
     String(String(repeating: "the quick brown fox jumps over a lazy dog ", count: characters / 42 + 1).prefix(characters))
 }

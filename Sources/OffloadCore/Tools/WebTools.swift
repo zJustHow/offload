@@ -1,13 +1,10 @@
 import Foundation
 import Darwin
 
-/// Reading the web is the one thing here that sends text out of the Mac *because a model asked*, and
-/// a page it reads is a way for a stranger to talk to it. So the tools are off unless the user turns
-/// them on, ask before every use (the user sees the exact address or query), refuse identifiers in
-/// what they send, refuse addresses that lead into the local network, and label everything they return
-/// as data.
+/// Domain lists for the web tools. These tools send text off the Mac at a model's request and let web pages address
+/// the model, so they are off by default, always ask, refuse identifiers and local addresses, and label output as data.
 public struct WebPolicy: Sendable, Equatable {
-    /// When non-empty, only these sites (and their subdomains) may be read.
+    /// When non-empty, only these domains (and their subdomains) may be read.
     public var allowedDomains: [String]
     public var blockedDomains: [String]
     public init(allowedDomains: [String] = [], blockedDomains: [String] = []) {
@@ -36,10 +33,12 @@ public protocol WebSearchProvider: Sendable {
     func search(_ query: String) async throws -> [WebSearchHit]
 }
 
+/// Keeps web requests off this Mac and the local network. The check and the connection resolve the host separately,
+/// so DNS rebinding is not defended against.
 public enum WebGuard {
     public typealias Resolver = @Sendable (String) -> [String]
 
-    /// Why this address may not be fetched, or nil when it may.
+    /// Returns why `url` may not be fetched, or nil if it may.
     public static func rejection(for url: URL, policy: WebPolicy, resolve: Resolver = WebGuard.resolve) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return "only http and https addresses can be read" }
         guard var host = url.host?.lowercased(), !host.isEmpty else { return "the address has no host" }
@@ -50,7 +49,7 @@ public enum WebGuard {
         }
         if let blocked = policy.blockedDomains.first(where: { matches(host, domain: $0) }) { return "\(blocked) is on the blocked list" }
         if !policy.allowedDomains.isEmpty, !policy.allowedDomains.contains(where: { matches(host, domain: $0) }) { return "\(host) is not on the allowed list" }
-        // A name can point at a private address; look at what it resolves to.
+        // A public name can resolve to a private address.
         let addresses = isLiteralAddress(host) ? [host] : resolve(host)
         if addresses.isEmpty { return "\(host) could not be found" }
         if addresses.contains(where: isPrivate) { return "that address leads into this computer or its local network" }
@@ -67,8 +66,8 @@ public enum WebGuard {
         return inet_aton(host, &v4) != 0 || inet_pton(AF_INET6, host, &v6) == 1
     }
 
-    /// Loopback, private, link-local, carrier-grade NAT, multicast and reserved ranges, in any spelling
-    /// (`127.1`, `2130706433`, `0x7f000001` all parse as IPv4 here, as they do in a browser).
+    /// Whether `address` is loopback, private, link-local, CGNAT, multicast or reserved, in any spelling (`127.1`,
+    /// `2130706433`, `0x7f000001`, IPv4-mapped IPv6). Unparseable input counts as private.
     public static func isPrivate(_ address: String) -> Bool {
         var v4 = in_addr()
         if inet_aton(address, &v4) != 0 { return isPrivateV4(UInt32(bigEndian: v4.s_addr)) }
@@ -84,7 +83,7 @@ public enum WebGuard {
             }
             return false
         }
-        return true   // not an address at all: refuse rather than guess
+        return true   // not an address: refuse rather than guess
     }
 
     private static func isPrivateV4(_ a: UInt32) -> Bool {
@@ -117,8 +116,7 @@ public enum WebGuard {
     }
 }
 
-/// Fetches over HTTPS or HTTP with a size cap, no cookies, no cache, and the same address checks
-/// applied again to every redirect.
+/// Fetches with a 2 MB cap, no cookies or cache, and `WebGuard` checks on the address and every redirect.
 public final class URLSessionWebTransport: NSObject, WebTransport, URLSessionTaskDelegate, @unchecked Sendable {
     static let maxBytes = 2_000_000
     private let policy: WebPolicy
@@ -164,7 +162,7 @@ public enum WebTools {
 
         @Sendable func addressProblem(_ s: String?) -> (URL?, String?) {
             guard let s, let url = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)) else { return (nil, "that is not a valid web address") }
-            // A card number can hide as `4111%201111%201111%201111`: look at the decoded address too.
+            // Also scans decoded forms: a card number can hide as `4111%201111%201111%201111`.
             let spellings = [s, s.removingPercentEncoding ?? s, (s.removingPercentEncoding ?? s).replacingOccurrences(of: "+", with: " ")]
             if spellings.contains(where: { !PIIScan.findings(in: $0).isEmpty }) { return (nil, "the address contains something that looks like a personal identifier, so it will not be sent") }
             return (url, WebGuard.rejection(for: url, policy: policy, resolve: resolve))
@@ -227,8 +225,8 @@ public enum WebTools {
     }
 }
 
-/// Web search through DuckDuckGo's HTML endpoint, which needs no account or key. It is a scraper:
-/// if the page layout changes the results come back empty, and it says so rather than guessing.
+/// Scrapes DuckDuckGo's HTML endpoint (no key needed). A page with no results it can parse and no "no results"
+/// notice throws, so a layout change is reported instead of looking like an empty search.
 public struct DuckDuckGoSearch: WebSearchProvider {
     let transport: WebTransport
     public init(transport: WebTransport) { self.transport = transport }
@@ -238,7 +236,17 @@ public struct DuckDuckGoSearch: WebSearchProvider {
         components.queryItems = [URLQueryItem(name: "q", value: query)]
         let r = try await transport.get(components.url!)
         guard (200..<300).contains(r.status) else { throw LLMError.http(status: r.status, body: "search failed") }
-        return Self.parse(String(decoding: r.data, as: UTF8.self))
+        let html = String(decoding: r.data, as: UTF8.self)
+        let hits = Self.parse(html)
+        if hits.isEmpty, !Self.saysNoResults(html) {
+            throw LLMError.badResponse("the search page was not recognized; its layout may have changed")
+        }
+        return hits
+    }
+
+    /// Whether the page is DuckDuckGo's own "no results" page.
+    static func saysNoResults(_ html: String) -> Bool {
+        html.range(of: "no-results", options: .caseInsensitive) != nil || html.range(of: "No results.", options: .caseInsensitive) != nil
     }
 
     static func parse(_ html: String) -> [WebSearchHit] {
@@ -264,7 +272,7 @@ public struct DuckDuckGoSearch: WebSearchProvider {
         return hits
     }
 
-    /// DuckDuckGo wraps results in a redirect (`//duckduckgo.com/l/?uddg=<encoded address>`).
+    /// Unwraps DuckDuckGo's redirect link (`//duckduckgo.com/l/?uddg=<address>`).
     static func target(of href: String) -> String? {
         let decoded = href.replacingOccurrences(of: "&amp;", with: "&")
         let absolute = decoded.hasPrefix("//") ? "https:" + decoded : decoded

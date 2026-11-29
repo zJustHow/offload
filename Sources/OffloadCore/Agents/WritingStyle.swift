@@ -1,17 +1,17 @@
 import Foundation
 
-/// A one-time snapshot of how the user writes: lines they sent, copied as they are from their own
-/// chats (no model is involved). Stored as a plain file in the support folder (`AppPaths.writingStyle`),
-/// so it is editable, never indexed, and used only by the reply drafter.
+/// One-time sample of the user's writing: their own "Me:" chat lines, copied verbatim with no model involved. Stored
+/// as an editable, unindexed file (`AppPaths.writingStyle`, mode 0600) and read only by the reply drafter.
 public enum WritingStyle {
+    /// Returns the file's trimmed contents, or nil if missing or empty.
     public static func read(at url: URL) -> String? {
         guard let s = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
 
-    /// Picks up to `limit` of the user's own chat lines, spread across conversations, skipping
-    /// very short, very long and duplicate lines. Nil when there is not enough material.
+    /// Returns up to `limit` of the user's chat lines, spread across chats, skipping lines outside 12–280 characters,
+    /// redacted lines, and duplicates. Returns nil if fewer than 8 qualify.
     public static func samples(from store: KnowledgeStore, limit: Int = 40) throws -> [String]? {
         let chunks = try store.db.query(
             "SELECT c.item_id, c.text FROM chunks c JOIN items i ON i.id = c.item_id WHERE i.kind = 'chat' AND i.verdict = 'survivor' ORDER BY c.id", []
@@ -25,7 +25,7 @@ public enum WritingStyle {
                 byChat[item, default: []].append(body)
             }
         }
-        // Round-robin over chats so one talkative conversation does not define the voice.
+        // Round-robin over chats so one long conversation does not dominate.
         var picked: [String] = []
         var index = 0
         let keys = byChat.keys.sorted()
@@ -38,8 +38,7 @@ public enum WritingStyle {
         return picked.count >= 8 ? picked : nil
     }
 
-    /// Writes the snapshot once. An existing file (including one the user emptied on purpose) is
-    /// never overwritten. Returns true when a file was written.
+    /// Writes the sample file if none exists; never overwrites, even a file the user emptied. Returns true if written.
     @discardableResult
     public static func createIfNeeded(at target: URL, store: KnowledgeStore) throws -> Bool {
         if FileManager.default.fileExists(atPath: target.path) { return false }
@@ -47,7 +46,7 @@ public enum WritingStyle {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let body = "# Writing examples\n\nMessages you sent, used to match your voice when drafting replies. Edit freely.\n\n" + samples.map { "- \($0)" }.joined(separator: "\n") + "\n"
         try body.write(to: target, atomically: true, encoding: .utf8)
-        // The user's own messages: readable by them only, like the database next to it.
+        // Owner-only, like the database: it contains the user's messages.
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
         return true
     }

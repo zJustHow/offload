@@ -1,26 +1,25 @@
 import Foundation
 
-// A Model Context Protocol *client*: lets the assistant use tools from MCP servers the user has
-// added (a calendar, a task manager, a browser). Only stdio servers are supported, speaking the
-// protocol's newline-delimited JSON-RPC 2.0. Everything a server returns is untrusted text.
+// MCP client: lets the assistant use tools from MCP servers the user added. Supports stdio servers only
+// (newline-delimited JSON-RPC 2.0). Everything a server returns is untrusted text.
 
+/// A user-configured MCP server.
 public struct MCPServerConfig: Codable, Equatable, Sendable {
     public var name: String
     public var command: String
     public var args: [String]
-    /// Extra environment for the server. A value of the form `keychain:<account>` is read from the
-    /// Keychain when the server starts, so a secret never sits in the config file.
+    /// Extra environment variables. A value `keychain:<account>` is read from the Keychain at launch, so secrets
+    /// stay out of the config file.
     public var env: [String: String]
     public var enabled: Bool
-    /// The assistant is not offered MCP tools if a required server failed, and says so.
+    /// When a required server fails, the assistant is offered no MCP tools at all (see `Runtime.assistantExtras`).
     public var required: Bool
-    /// The user vouches that every tool of this server only reads. Otherwise a tool counts as
-    /// read-only only when the server says so (`readOnlyHint`), and any other tool asks first.
+    /// The user vouches that every tool is read-only; otherwise only tools with `readOnlyHint` are.
     public var readOnly: Bool
-    /// Identifiers are scrubbed from the arguments sent to this server (default on).
+    /// Redacts identifiers from arguments sent to this server. Defaults to true.
     public var redactArguments: Bool
     public var timeoutSeconds: Double
-    /// When set, only these tools of the server are offered.
+    /// When set, only these tools (by the server's own names) are offered.
     public var allowedTools: [String]?
 
     public init(
@@ -42,18 +41,17 @@ public struct MCPServerConfig: Codable, Equatable, Sendable {
             timeoutSeconds: try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 60, allowedTools: try c.decodeIfPresent([String].self, forKey: .allowedTools))
     }
 
-    /// Two entries that start the same program with the same arguments are one server.
+    /// Identifies the launched program; entries with the same command and arguments are duplicates.
     var signature: String { ([command] + args).joined(separator: "\u{1}") }
 }
 
-/// How MCP names become tool names: `mcp__<server>__<tool>`, so two servers can both have a `search`
-/// tool and a tool can never impersonate a built-in one.
+/// Names MCP tools `mcp__<server>__<tool>`, so servers cannot collide or impersonate built-in tools.
 public enum MCPNaming {
     public static func normalize(_ name: String) -> String {
         String(name.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") ? $0 : "_" })
     }
 
-    /// Providers cap tool names (64 characters); a longer name is shortened with a stable hash.
+    /// Returns the qualified name, truncated with a stable hash suffix if longer than the providers' 64-character cap.
     public static func qualified(server: String, tool: String) -> String {
         let full = "mcp__\(normalize(server))__\(normalize(tool))"
         guard full.count > 64 else { return full }
@@ -84,20 +82,18 @@ public enum MCPClientError: Error, CustomStringConvertible, Sendable {
 
 // MARK: - Transport
 
-/// Where a connection's lines go and come from. A real server is a child process; tests use an
-/// in-process loopback.
+/// A line-based channel to an MCP server: a child process, or an in-process loopback in tests.
 protocol MCPTransport: AnyObject, Sendable {
-    /// One JSON message per element.
+    /// Incoming JSON messages, one per element.
     var incoming: AsyncStream<String> { get }
     func send(_ line: String) throws
     func close()
-    /// The tail of what the server wrote to stderr: the usual explanation of a crash.
+    /// The tail of the server's stderr, which usually explains a crash.
     var diagnostics: String { get }
 }
 
-/// A server run as a child process. Arguments are an array (no shell), the environment is built
-/// from a short allow-list plus what the user configured (so the app's own keys do not leak into a
-/// third-party program), and the working directory is an empty scratch folder.
+/// Runs a server as a child process in an empty directory, without a shell, and with only an allow-listed environment
+/// plus configured values, so the app's secrets do not leak to third-party code.
 final class MCPProcessTransport: MCPTransport, @unchecked Sendable {
     let incoming: AsyncStream<String>
     private let continuation: AsyncStream<String>.Continuation
@@ -130,7 +126,7 @@ final class MCPProcessTransport: MCPTransport, @unchecked Sendable {
         process.environment = env
         if let scratch { process.currentDirectoryURL = scratch }
         process.standardInput = stdin; process.standardOutput = stdout; process.standardError = stderr
-        signal(SIGPIPE, SIG_IGN)   // a server that exited must make a write fail, not kill this app
+        signal(SIGPIPE, SIG_IGN)   // Writing to an exited server must fail, not kill the app.
 
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -144,7 +140,7 @@ final class MCPProcessTransport: MCPTransport, @unchecked Sendable {
             self?.appendError(data)
         }
         process.terminationHandler = { [weak self] _ in
-            // The stdout handler normally sees end-of-file first; this covers a child that left the pipe open.
+            // The stdout handler normally sees EOF first; this covers a child whose pipe stays open (e.g. inherited).
             DispatchQueue.global().asyncAfter(deadline: .now() + 1) { self?.finish() }
         }
         do { try process.run() } catch { throw MCPClientError.spawnFailed("\(error.localizedDescription)") }
@@ -202,7 +198,7 @@ final class MCPProcessTransport: MCPTransport, @unchecked Sendable {
         return Subprocess.locate(command)
     }
 
-    /// Enough to run node, python and friends; deliberately not the app's own environment.
+    /// Minimal environment for node, python, etc.; deliberately does not inherit the app's environment.
     static func baseEnvironment() -> [String: String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let inherited = (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map(String.init)
@@ -215,7 +211,7 @@ final class MCPProcessTransport: MCPTransport, @unchecked Sendable {
     }
 }
 
-/// A transport that answers in-process, for tests (and for wiring `MCPServer` straight to a client).
+/// An in-process transport that passes each line to a handler, e.g. `MCPServer.handle`. Used in tests.
 final class MCPLoopbackTransport: MCPTransport, @unchecked Sendable {
     let incoming: AsyncStream<String>
     private let continuation: AsyncStream<String>.Continuation
@@ -238,7 +234,7 @@ final class MCPLoopbackTransport: MCPTransport, @unchecked Sendable {
     }
 
     func close() { lock.lock(); isClosed = true; lock.unlock(); continuation.finish() }
-    /// Simulates the server dying.
+    /// Simulates a server crash.
     func crash() { close() }
 }
 
@@ -262,9 +258,8 @@ struct MCPCallResult: Sendable {
     var isError: Bool
 }
 
-/// One server: the handshake, request/response matching with timeouts, and a reconnect when the
-/// process has died. Server-to-client requests are answered (`ping`) or refused (everything else:
-/// this client offers no sampling and no roots).
+/// One server connection: handshake, request matching with timeouts, and restart after the process dies. Server
+/// requests other than `ping` are refused (no sampling or roots).
 actor MCPConnection {
     static let clientVersion = "0.2.0"
     static let maxOutputCharacters = 40_000
@@ -278,9 +273,9 @@ actor MCPConnection {
     private var nextID = 1
     private(set) var capabilities: JSONValue = .null
     private(set) var toolsChanged = false
-    /// The handshake finished: requests other than `initialize` may be sent.
+    /// Whether the handshake has completed.
     private var ready = false
-    /// A connection being made right now, so two calls that arrive together share it.
+    /// The in-flight connection attempt, shared by concurrent callers.
     private var connecting: Task<Void, Error>?
 
     init(config: MCPServerConfig, makeTransport: @escaping @Sendable () throws -> MCPTransport) {
@@ -290,7 +285,7 @@ actor MCPConnection {
     var isConnected: Bool { transport != nil }
     var supportsResources: Bool { capabilities["resources"] != nil }
 
-    /// Connects if there is no working connection, and waits for the one already being made if there is one.
+    /// Connects if not connected, or awaits the attempt already in progress.
     func ensureConnected(timeout: TimeInterval) async throws {
         if transport != nil, ready { return }
         if let pendingConnection = connecting { return try await pendingConnection.value }
@@ -374,7 +369,7 @@ actor MCPConnection {
     }
 
     func callTool(_ name: String, arguments: JSONObject) async throws -> MCPCallResult {
-        try await ensureConnected(timeout: min(config.timeoutSeconds, 30))   // the process died: start it again
+        try await ensureConnected(timeout: min(config.timeoutSeconds, 30))   // Restarts the server if it died.
         let r = try await request("tools/call", ["name": .string(name), "arguments": .object(arguments)], timeout: config.timeoutSeconds)
         var parts: [String] = []
         for block in r["content"]?.asArray ?? [] {
@@ -432,7 +427,7 @@ actor MCPConnection {
     }
 
     private func transportClosed(_ t: MCPTransport) {
-        guard transport === t else { return }     // an old transport that was already replaced
+        guard transport === t else { return }     // Ignore a transport that was already replaced.
         transport = nil
         ready = false
         failAll(MCPClientError.closed(t.diagnostics))
@@ -443,7 +438,7 @@ actor MCPConnection {
         let method = o["method"]?.asString
         if let method {
             if let id = o["id"] {
-                // A request from the server. Only ping is meaningful to a client with no capabilities.
+                // Server-to-client request: only `ping` applies to a client with no capabilities.
                 let reply: JSONValue = method == "ping"
                     ? ["jsonrpc": "2.0", "id": id, "result": [:]]
                     : ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("Method not found: \(method)")]]

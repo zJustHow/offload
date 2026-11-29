@@ -1,18 +1,15 @@
 import Foundation
 
-/// The one way a request reaches a hosted model: with the assistant's tools.
+/// Wraps the assistant model so each plain request (intent recognizer, reply drafter, proactive planner, `MemoryQA`)
+/// is answered by a per-request `Agent` (`Agent.complete`) that may use the assistant's tools: memory, screen, web,
+/// connected apps.
 ///
-/// Every caller (the intent recognizer, the reply drafter, the proactive planner, question answering) sends its request
-/// as before; this wrapper hands it to an `Agent` built for that request (`Agent.complete`), so the model may look things
-/// up in memory, read the screen, use the web or a connected app on the way to its answer. The agent is read-only
-/// (`AgentOptions.readOnly`): a request returns a result, and anything that would change something (a click, typing,
-/// sending) is refused, so nothing is done that the user has not confirmed. Each tool call is written to the audit log.
-///
-/// A model that stays on this Mac, or one that can take no tools (no native tool calling and no loop of its own), is
-/// sent the request as it is. The assistant's own run (`Agent.run`) talks to `inner` directly.
+/// The agent is `readOnly`: acting tools (click, type, send) are refused, so a request never does anything the user
+/// has not approved. Tool calls go to the audit log. Local models and models with neither native tools nor their own
+/// loop get the request unchanged. `Agent.run` uses `inner` directly.
 public struct ToolingModel: LanguageModel {
     public let inner: LanguageModel
-    /// Builds the agent for one request; nil sends the request without tools.
+    /// Builds the agent for one request; returning nil sends the request without tools.
     let makeAgent: @Sendable () async -> Agent?
 
     public init(inner: LanguageModel, makeAgent: @escaping @Sendable () async -> Agent?) {
@@ -20,17 +17,16 @@ public struct ToolingModel: LanguageModel {
     }
 
     public var name: String { inner.name }
-    /// A backend that runs its own loop and may be shown pictures (`taskVision`) gets a request's screenshot with it,
-    /// so callers that attach one when the model can see (`vision`) attach it.
+    /// Reports `vision` for a delegated backend with `taskVision`, so callers attach their screenshot to the request.
     public var capabilities: ModelCapabilities {
         var c = inner.capabilities
         if usesTools, c.runsOwnLoop, c.taskVision { c.vision = true }
         return c
     }
 
-    /// Whether a request to this model goes out with tools.
+    /// Whether requests are sent with tools: hosted models with native tools or their own loop.
     public var usesTools: Bool {
-        // The inner model's own capabilities: `capabilities` above depends on this.
+        // Uses `inner.capabilities`, since `capabilities` depends on this property.
         let c = inner.capabilities
         return !c.isLocal && (c.runsOwnLoop || c.nativeTools)
     }

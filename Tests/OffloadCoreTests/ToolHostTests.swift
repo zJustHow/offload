@@ -43,7 +43,7 @@ final class ToolHostTests: XCTestCase {
         let endpoint = try host.start(); defer { host.stop() }
         XCTAssertThrowsError(try ToolHostClient(socketPath: endpoint.socketPath, token: "guess")) { XCTAssertTrue("\($0)".contains("refused") || "\($0)".contains("closed"), "\($0)") }
         XCTAssertTrue(probe.calls.isEmpty)
-        // And a raw client that skips the greeting is dropped without being answered.
+        // A raw client that skips the token handshake is disconnected without a reply.
         let raw = socket(AF_UNIX, SOCK_STREAM, 0); defer { close(raw) }
         var address = ToolHost.address(endpoint.socketPath)
         XCTAssertEqual(withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(raw, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }, 0)

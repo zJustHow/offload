@@ -1,24 +1,17 @@
 import Foundation
 
-/// One earlier case shown to the intent recognizer beside a new notification: what the user did when the same person
-/// (or the same app) wrote before, or something they asked the assistant for that is about the same thing.
-///
-/// Nothing here holds what a notification said: the log never kept it. A case carries what was offered (a kind of
-/// help), what the user answered, and what they asked for in their own words (`request`, redacted when it was stored).
+/// An earlier case shown to the intent recognizer beside a new notification. Holds no notification text (the log
+/// never stores it): only the help offered, the outcome, and the user's own redacted request.
 public struct IntentPrecedent: Sendable, Equatable {
     public enum Relation: String, Sendable {
-        /// A notification from the same sender in the same app.
         case samePerson
-        /// A notification from someone else in the same app.
         case sameApp
-        /// Something the user asked the assistant for that shares words with the new notification.
+        /// A request to the assistant sharing words with the notification.
         case similarRequest
     }
     public var relation: Relation
     public var outcome: EpisodeOutcome
-    /// The kind of help that was offered, when the log says (`reply`, `followUp`…).
     public var offered: NotificationIntent.Kind?
-    /// What the user asked the assistant for, in their own words.
     public var request: String?
     public var date: Date
 
@@ -28,13 +21,10 @@ public struct IntentPrecedent: Sendable, Equatable {
 }
 
 extension KnowledgeStore {
-    /// The few earlier cases worth showing beside `event`, most telling first, or none.
+    /// Up to `limit` earlier cases relevant to `event`, most informative first; often none.
     ///
-    /// The lookup is selective, after IntPro (arXiv 2603.03325): most notifications are clear on their own, and a small
-    /// model reads a short prompt better than a long one, so history is added only where there is some that bears on
-    /// this notification. Same person comes first (what they did about this sender is the best evidence), then requests
-    /// that share words with it (a shared name counts double, and it takes `minPoints`), then the same app. Cases still
-    /// pending say nothing and are left out.
+    /// Selective, after IntPro (arXiv 2603.03325): most notifications are clear alone and a small model prefers a short
+    /// prompt. Order: same sender (≤3), requests scoring ≥ `minPoints` (≤2), same app. Pending cases are excluded.
     public func intentHistory(for event: NotificationEvent, limit: Int = 4, minPoints: Int = 3, now: Date = Date()) throws -> [IntentPrecedent] {
         guard limit > 0 else { return [] }
         let sender = try senderKey(event.title)
@@ -47,8 +37,7 @@ extension KnowledgeStore {
             if p.relation == .samePerson { samePerson.append(p) } else { sameApp.append(p) }
         }
 
-        // What the user asked for by hand, scored against the new notification's words. Only recent requests are read:
-        // habits change, and the scan stays cheap.
+        // Only the last 180 days: habits change, and the scan stays cheap.
         let salt = try episodeSalt()
         let terms = EpisodeTerms.encode(title: event.title, body: event.body, salt: salt)
         let since = now.addingTimeInterval(-180 * 86_400)
@@ -66,17 +55,17 @@ extension KnowledgeStore {
         return Array((picked + sameApp).prefix(limit))
     }
 
-    /// The kind of help a notification's verdict (`offer: reply`, written by `NotificationWatcher.recordIntent`) names.
+    /// The help kind in a verdict like `offer: reply` (written by `NotificationWatcher.recordIntent`).
     static func offeredKind(_ verdict: String?) -> NotificationIntent.Kind? {
         guard let verdict, verdict.hasPrefix("offer: ") else { return nil }
         let word = verdict.dropFirst("offer: ".count).prefix { $0.isLetter }.lowercased()
         return NotificationIntent.Kind.allCases.first { $0.rawValue.lowercased() == word && $0 != .other }
     }
 
-    // MARK: Whether history may be used
+    // MARK: History consent
 
-    /// Whether the intent recognizer may see the user's history. Unset, it follows where the model runs: on for a
-    /// model on this Mac, off for one at a provider, since the history would go there with each notification.
+    /// Whether the intent recognizer may see history. Unset: on for a local model, off for a hosted one (which would
+    /// receive the history with every notification).
     public func notificationHistoryEnabled(modelIsLocal: Bool) -> Bool {
         switch (try? metaString("notifications.history")) ?? nil {
         case "1": return true

@@ -1,15 +1,15 @@
 import Foundation
 
-/// Removing what Offload has stored. Nothing here ever deletes the user's own files: source files
-/// are never touched.
+/// Deletes data Offload has stored. Never touches the user's source files.
 public enum Reset {
     public struct Options: OptionSet, Sendable {
         public let rawValue: Int
         public init(rawValue: Int) { self.rawValue = rawValue }
-        /// The search index, read-state, prepared suggestions and the writing examples (everything is rebuilt by the next run).
+        /// The database (index, read state, suggestions), Gmail metadata cache, cycle history and writing style; the
+        /// next run rebuilds them.
         public static let index = Options(rawValue: 1 << 0)
         public static let settings = Options(rawValue: 1 << 1)
-        /// Stored API keys, the Google sign-in, and anything else in the Keychain.
+        /// API keys and the Google sign-in stored in the Keychain (the accounts in `keychainAccounts`).
         public static let secrets = Options(rawValue: 1 << 3)
         public static let schedule = Options(rawValue: 1 << 4)
         public static let logs = Options(rawValue: 1 << 5)

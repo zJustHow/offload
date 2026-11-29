@@ -1,12 +1,8 @@
 import Foundation
 
-/// An MCP server (stdio, newline-delimited JSON-RPC) that owns no tools. It relays `tools/list` and
-/// `tools/call` to the Offload process that started the task, over a `ToolHost` socket, and returns
-/// what that process answers. `claude` runs it as a child (`offload mcp --host <socket>`); the token
-/// arrives in the environment (`OFFLOAD_HOST_TOKEN`), never on the command line.
-///
-/// Nothing here can run a tool, change a permission or approve anything: the process on the other end
-/// of the socket decides, with its own policy, prompts and hooks.
+/// A tool-less stdio MCP server that relays `tools/list` and `tools/call` over a `ToolHost` socket to the Offload
+/// process that started the task. `claude` runs it as `offload mcp --host <socket>`, with the token in
+/// `OFFLOAD_HOST_TOKEN`, never on the command line. All policy, prompts, and hooks are applied by the host.
 public final class MCPBridge: @unchecked Sendable {
     private let client: ToolHostClient
 
@@ -65,7 +61,7 @@ public final class MCPBridge: @unchecked Sendable {
                 if let image = r.image { content.append(["type": "image", "data": image.base64EncodedString(), "mimeType": image.starts(with: [0x89, 0x50]) ? "image/png" : "image/jpeg"]) }
                 return MCPServer.result(id: id, ["content": content, "isError": r.isError])
             } catch {
-                // The app is gone or the task was stopped: say so as a tool error, so the model can finish.
+                // The host is gone or the task was stopped: report a tool error so the model can finish.
                 return MCPServer.result(id: id, ["content": [["type": "text", "text": "Offload is not reachable: \(error)"]], "isError": true])
             }
         default:
@@ -74,7 +70,7 @@ public final class MCPBridge: @unchecked Sendable {
         }
     }
 
-    /// The socket calls block (an approval can take as long as the user does), so they run off the cooperative pool.
+    /// Runs a blocking socket call off the cooperative pool; a call can wait indefinitely on a user approval.
     private func blocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async { cont.resume(with: Result { try work() }) }

@@ -1,13 +1,13 @@
 import XCTest
 @testable import OffloadCore
 
-/// The history the intent recognizer may be shown: chosen selectively, never holding what a notification said.
+/// History shown to the intent recognizer: selected and ordered by relevance, never containing notification text.
 final class IntentHistoryTests: XCTestCase {
     var store: KnowledgeStore!
     let now = Date(timeIntervalSince1970: 1_790_000_000)
     override func setUp() async throws { store = try T.store() }
 
-    /// A notification the log has seen, answered with `outcome`, the way the watcher and the app write it.
+    /// Logs a notification episode and resolves it with `outcome`, as the watcher and the app do.
     @discardableResult
     func logged(_ title: String, _ body: String, app: String = "com.test.chat", minutesAgo: Double, outcome: EpisodeOutcome,
                 verdict: String = "offer: reply", asked: String? = nil) throws -> NotificationEvent {

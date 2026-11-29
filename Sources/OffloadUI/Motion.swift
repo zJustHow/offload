@@ -3,15 +3,16 @@ import SwiftUI
 private struct StillMotionKey: EnvironmentKey { static let defaultValue = false }
 
 public extension EnvironmentValues {
-    /// Forces still frames (previews and tests). The system's Reduce Motion setting has the same effect.
+    /// Forces still rendering for previews and tests: `MotionClock` rests (as under Reduce Motion) and
+    /// `AdaptiveScroll` draws a static column.
     var stillMotion: Bool {
         get { self[StillMotionKey.self] }
         set { self[StillMotionKey.self] = newValue }
     }
 }
 
-/// The one clock every continuous animation reads. With Reduce Motion on (or `stillMotion` set) it
-/// stops: content is drawn once at a pleasant fixed moment instead of animating forever.
+/// The clock for continuous animations. Passes `fixedPhase` if set; under Reduce Motion or `stillMotion` it passes
+/// `restingPhase`, a fixed pleasant frame; otherwise the current time in seconds.
 struct MotionClock<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.stillMotion) private var still
@@ -29,5 +30,5 @@ struct MotionClock<Content: View>: View {
     }
 }
 
-/// An animation that does nothing when the user asked for less motion.
+/// Returns `animation`, or nil when `reduceMotion` is true.
 public func intelligentAnimation(_ animation: Animation?, reduceMotion: Bool) -> Animation? { reduceMotion ? nil : animation }

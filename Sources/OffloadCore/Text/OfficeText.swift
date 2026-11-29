@@ -1,23 +1,19 @@
 import Compression
 import Foundation
 
-/// Plain text of Word (`.docx`) and PowerPoint (`.pptx`) files.
+/// Extracts plain text from Word (`.docx`) and PowerPoint (`.pptx`) files without third-party libraries, using a small
+/// ZIP reader (stored and DEFLATE entries) and a streaming XML pass over the text-bearing parts.
 ///
-/// Both formats are ZIP archives of XML parts, so no third-party library is needed: a small ZIP
-/// reader (stored and DEFLATE entries) and a streaming XML pass over the few parts that hold text.
+/// Files are treated as untrusted: every offset is bounds-checked, entries are inflated through a stream that stops at
+/// `maxEntryBytes` (so a ZIP bomb cannot exhaust memory), XML external entities are not resolved, and extraction stops
+/// after `maxChars` characters.
 ///
-/// These files come from folders the user chose but are still untrusted input, so nothing in the
-/// archive is taken on faith: every offset is bounds-checked, every entry is inflated through a stream
-/// that stops at `maxEntryBytes` (a ZIP bomb cannot exhaust memory), XML external entities are not
-/// resolved, and extraction stops once `maxChars` characters have been produced.
-///
-/// Word: the body, plus footnotes and endnotes. Paragraph, line-break, tab and table structure is kept
-/// as newlines and tabs. PowerPoint: slides in presentation order (not file-name order, which stops
-/// matching once slides are reordered), each introduced by "Slide N", followed by its speaker notes.
-/// Not handled: legacy `.doc` / `.ppt`, password-protected files (those are not ZIP archives), text
-/// inside charts, SmartArt and embedded objects, and ZIP64 archives.
+/// Word: body, footnotes and endnotes, with paragraphs, breaks, tabs and tables kept as newlines and tabs. PowerPoint:
+/// slides in presentation order (file names stop matching after reordering), each as "Slide N" plus speaker notes.
+/// Not supported: legacy `.doc`/`.ppt`, password-protected files (not ZIP archives), text in charts, SmartArt and
+/// embedded objects, and ZIP64.
 public enum OfficeText {
-    /// The most any single archive entry may inflate to.
+    /// Maximum inflated size of a single archive entry, in bytes.
     public static let maxEntryBytes = 32 * 1024 * 1024
 
     public static func docx(at url: URL, maxChars: Int = 200_000) throws -> String {
@@ -28,7 +24,7 @@ public enum OfficeText {
         try pptx(Data(contentsOf: url, options: .mappedIfSafe), maxChars: maxChars, maxEntryBytes: maxEntryBytes)
     }
 
-    // MARK: Word
+    // MARK: - Word
 
     static func docx(_ data: Data, maxChars: Int, maxEntryBytes: Int) throws -> String {
         let zip = try ZipArchive(data)
@@ -44,7 +40,7 @@ public enum OfficeText {
         return String(sections.filter { !$0.isEmpty }.joined(separator: "\n\n").prefix(maxChars))
     }
 
-    // MARK: PowerPoint
+    // MARK: - PowerPoint
 
     static func pptx(_ data: Data, maxChars: Int, maxEntryBytes: Int) throws -> String {
         let zip = try ZipArchive(data)
@@ -68,8 +64,8 @@ public enum OfficeText {
         return String(blocks.joined(separator: "\n\n").prefix(maxChars))
     }
 
-    /// Slide parts in the order of the deck: `presentation.xml` lists the slides by relationship id,
-    /// the relationships file maps ids to parts. Falls back to the numbers in the file names.
+    /// Returns slide parts in deck order: `presentation.xml` lists relationship IDs, which its `.rels` file maps to
+    /// parts. Falls back to the numbers in the file names.
     private static func orderedSlides(in zip: ZipArchive, limit: Int) throws -> [String] {
         if let presentation = try zip.contents(of: "ppt/presentation.xml", limit: limit),
            let relsData = try zip.contents(of: "ppt/_rels/presentation.xml.rels", limit: limit) {
@@ -93,14 +89,14 @@ public enum OfficeText {
         else { return "" }
         let notesPart = resolve(rel.target, relativeTo: directory)
         guard let xml = try zip.contents(of: notesPart, limit: limit) else { return "" }
-        // The notes page repeats the slide number as a field of its own; drop lines that are only digits.
+        // The notes page repeats the slide number as a separate field; drop digit-only lines.
         return try extract(xml, kind: .drawing, maxChars: maxChars)
             .split(separator: "\n", omittingEmptySubsequences: true)
             .filter { !$0.allSatisfy(\.isNumber) }
             .joined(separator: "\n")
     }
 
-    /// A relationship target (`../notesSlides/notesSlide1.xml`, or absolute `/ppt/...`) as an archive path.
+    /// Resolves a relationship target (`../notesSlides/notesSlide1.xml` or absolute `/ppt/...`) to an archive path.
     static func resolve(_ target: String, relativeTo directory: String) -> String {
         var parts = target.hasPrefix("/") ? [] : directory.split(separator: "/").map(String.init)
         for component in target.split(separator: "/") {
@@ -109,7 +105,7 @@ public enum OfficeText {
         return parts.joined(separator: "/")
     }
 
-    // MARK: XML text
+    // MARK: - XML text
 
     fileprivate static func extract(_ xml: Data, kind: TextExtractor.Kind, maxChars: Int) throws -> String {
         let collector = TextExtractor(kind: kind, maxChars: maxChars)
@@ -118,7 +114,7 @@ public enum OfficeText {
         parser.shouldResolveExternalEntities = false
         parser.delegate = collector
         let finished = parser.parse()
-        // Whatever was read before a parse error is still worth having; only nothing at all is a failure.
+        // Keep text read before a parse error; fail only if nothing was read.
         if !finished, !collector.truncated, collector.text.isEmpty { throw ConnectorError.unreadable("malformed XML") }
         return tidy(collector.text)
     }
@@ -133,14 +129,15 @@ public enum OfficeText {
 
 // MARK: - Text collection
 
+/// Collects text from WordprocessingML or DrawingML runs, turning structure into newlines and tabs.
 private final class TextExtractor: NSObject, XMLParserDelegate {
     enum Kind { case word, drawing }
 
     private let kind: Kind
     private let maxChars: Int
     private var stack: [String] = []
-    /// Stack depth at which an `mc:Fallback` began. Office writes shapes twice (a modern form and a
-    /// fallback for old readers); only the first is read, or text boxes would appear twice.
+    /// Stack depth where the current `mc:Fallback` began. Office writes shapes twice (modern form plus a fallback for
+    /// old readers); fallbacks are skipped so text boxes are not duplicated.
     private var skipping: Int?
     private var inText = false
     private var cellDepth = 0
@@ -169,7 +166,7 @@ private final class TextExtractor: NSObject, XMLParserDelegate {
         switch name {
         case "t": inText = true
         case "tc": cellDepth += 1
-        // In Word a tab or break is content only inside a run (`w:tabs/w:tab` defines tab stops).
+        // In Word, tabs and breaks are content only inside a run (`w:tabs/w:tab` defines tab stops).
         case "tab" where kind == .word && parent == "r": emit("\t", parser)
         case "br", "cr": if kind == .drawing || parent == "r" { emit("\n", parser) }
         default: break
@@ -185,7 +182,7 @@ private final class TextExtractor: NSObject, XMLParserDelegate {
         guard isContent(namespaceURI) else { return }
         switch name {
         case "t": inText = false
-        // Inside a table cell a paragraph break would split the row apart; a space keeps it on one line.
+        // Inside a table cell, end paragraphs with a space so the row stays on one line.
         case "p": emit(cellDepth > 0 ? " " : "\n", parser)
         case "tr": emit("\n", parser)
         case "tc":
@@ -201,6 +198,7 @@ private final class TextExtractor: NSObject, XMLParserDelegate {
     }
 }
 
+/// Parses `Relationship` entries from a `.rels` part.
 private final class RelationshipParser: NSObject, XMLParserDelegate {
     struct Relationship { var id: String; var type: String; var target: String }
     private var found: [Relationship] = []
@@ -219,7 +217,7 @@ private final class RelationshipParser: NSObject, XMLParserDelegate {
     }
 }
 
-/// The relationship ids of `<p:sldId id="256" r:id="rId2"/>`, in deck order.
+/// Parses the relationship IDs of `<p:sldId id="256" r:id="rId2"/>` elements, in deck order.
 private final class SlideIDParser: NSObject, XMLParserDelegate {
     private var ids: [String] = []
 
@@ -255,7 +253,7 @@ private struct ZipArchive {
         bytes = ByteReader(data: data)
         guard data.count >= 22 else { throw ConnectorError.unreadable("not a ZIP archive") }
 
-        // The end-of-central-directory record is at the very end, followed only by a comment.
+        // The end-of-central-directory record is at the end, followed only by a comment of up to 65,535 bytes.
         var end: Int?
         var i = data.count - 22
         while i >= max(0, data.count - 22 - 65_535) {
@@ -287,7 +285,7 @@ private struct ZipArchive {
 
     func has(_ name: String) -> Bool { entries[name] != nil }
 
-    /// The inflated bytes of one entry, or nil when the archive has no such entry.
+    /// Returns the inflated bytes of an entry, or nil when there is no such entry.
     func contents(of name: String, limit: Int) throws -> Data? {
         guard let entry = entries[name] else { return nil }
         if entry.isZip64 { throw ConnectorError.unreadable("ZIP64 entries are not supported") }
@@ -307,7 +305,7 @@ private struct ZipArchive {
         }
     }
 
-    /// Raw DEFLATE (which is what `COMPRESSION_ZLIB` decodes), stopping as soon as `limit` is exceeded.
+    /// Inflates raw DEFLATE data (what `COMPRESSION_ZLIB` decodes), failing as soon as output exceeds `limit`.
     static func inflate(_ input: Data, limit: Int) throws -> Data {
         if input.isEmpty { return Data() }
         let chunk = 64 * 1024
@@ -344,7 +342,7 @@ private struct ZipArchive {
     }
 }
 
-/// Little-endian reads that fail instead of trapping when a (possibly hostile) offset is out of range.
+/// Little-endian reader that throws instead of trapping on out-of-range (possibly hostile) offsets.
 private struct ByteReader {
     let data: Data
 

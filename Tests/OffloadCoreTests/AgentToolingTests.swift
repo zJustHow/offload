@@ -1,7 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// The agent loop on top of the tool layer: policy, approval, planning, hidden tools, native tool calling.
+/// The agent loop on top of the tool layer: policy, planning, external and deferred tools, native tool calling.
 final class AgentToolingTests: XCTestCase {
     var base: URL!
     var memory: MemoryService!

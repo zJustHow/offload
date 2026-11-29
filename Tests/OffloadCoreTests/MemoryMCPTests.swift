@@ -89,8 +89,7 @@ final class MemoryMCPTests: XCTestCase {
     }
 
     func testToolResultsAreRedactedBeforeTheyReachTheClient() async throws {
-        // Text that reached the index without the ingestion scan (an older database, a pattern added since): the MCP
-        // client is a hosted model, so the server scans what it returns as well.
+        // Text indexed unredacted (old database, newly added pattern) is redacted on the way to the hosted client.
         try store.commitItem(ItemRecord(id: "card", bucket: "b", kind: .note, uri: "/notes/Card.md", title: "Card", itemDate: nil, fingerprint: "1", verdict: .survivor, trust: .authored),
                              chunkTexts: ["The user pays with card 4111 1111 1111 1111, reference LD-55821."])
         let s = MCPServer(memory: memory)

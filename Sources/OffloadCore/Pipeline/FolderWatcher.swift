@@ -1,16 +1,9 @@
 import CoreServices
 import Foundation
 
-/// Reports which paths changed under some folders, once they have been quiet for a while.
-///
-/// FSEvents delivers every write of a file as it happens; reading a file mid-save (or mid-download)
-/// would index half of it, and a note being typed into would be re-read on every keystroke's
-/// autosave. So each path is held back until it has had no event for `quietPeriod`. Debouncing is
-/// per path, not global: one file that never stops changing cannot starve all the others.
-///
-/// Events can be lost (the machine sleeps, a volume goes away, the kernel drops events). In those
-/// cases FSEvents says so, and the affected folder is reported as a whole so the caller re-reads it.
-/// A full `cycle` remains the safety net for anything that still slips through.
+/// Reports changed paths under the roots once each has been quiet for `quietPeriod`, so files mid-save or
+/// mid-download are not indexed half-written. Debouncing is per path, so one busy file cannot starve the rest. When
+/// FSEvents drops events, the affected folder is reported for rescanning; a full cycle remains the safety net.
 public final class FolderWatcher: @unchecked Sendable {
     public let roots: [String]
     private let quietPeriod: TimeInterval
@@ -20,7 +13,7 @@ public final class FolderWatcher: @unchecked Sendable {
     private var lastSeen: [String: Date] = [:]
     private var timer: DispatchWorkItem?
 
-    /// `onChange` is called on a private queue with the paths that have settled, sorted.
+    /// `onChange` is called on a private queue with the settled paths, sorted.
     public init(roots: [String], quietPeriod: TimeInterval = 5, onChange: @escaping @Sendable ([String]) -> Void) {
         self.roots = roots
         self.quietPeriod = quietPeriod
@@ -29,7 +22,7 @@ public final class FolderWatcher: @unchecked Sendable {
 
     deinit { stop() }
 
-    /// Starts watching the roots that exist. Returns false when none could be watched.
+    /// Starts watching the roots that exist. Returns false if none could be watched.
     @discardableResult
     public func start() -> Bool {
         guard stream == nil else { return true }
@@ -66,7 +59,7 @@ public final class FolderWatcher: @unchecked Sendable {
 
     // MARK: - Debouncing (runs on `queue`)
 
-    /// Public for tests: feeds events as FSEvents would deliver them.
+    /// Records events as FSEvents delivers them. Internal so tests can call it directly.
     func record(paths: [String], flags: [FSEventStreamEventFlags]) {
         queue.async { [self] in
             let now = Date()
@@ -75,9 +68,8 @@ public final class FolderWatcher: @unchecked Sendable {
         }
     }
 
-    /// A folder's own "modified" event only means an entry came or went, which the entry's own
-    /// event already says; rescanning the whole folder for it would be wasted work. Created, removed
-    /// and renamed folders are real changes, and the "events were dropped" flags demand a rescan.
+    /// Ignores a folder's plain "modified" event (its entries report their own changes); keeps structural changes and
+    /// dropped-event flags.
     static func isRelevant(_ flags: FSEventStreamEventFlags) -> Bool {
         let isDirectory = flags & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
         guard isDirectory else { return true }

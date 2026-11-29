@@ -211,8 +211,7 @@ enum Commands {
         for w in report.warnings { err("warning: \(w)") }
     }
 
-    /// Keeps the index following the chosen folders until interrupted (what the app does when
-    /// "Keep search up to date as files change" is on).
+    /// Keeps the index in sync with the chosen folders until interrupted, like the app's live sync setting.
     static func watch(_ a: Args) async throws {
         let rt = try Runtime()
         let quiet = a.flags["quiet-period"].flatMap(Double.init) ?? 5
@@ -290,7 +289,7 @@ enum Commands {
             ComputerPermissions.requestScreenRecording(); ComputerPermissions.requestAccessibility()
         }
 
-        // Command-line rules are added to the configured ones; a command-line mode replaces the configured mode.
+        // Command-line rules extend the configured ones; a command-line `--mode` replaces the configured mode.
         var policy = rt.config.agent.permissions
         if let mode = a.flags["mode"] {
             guard let m = PermissionMode(rawValue: mode) else { fail("--mode must be one of: \(PermissionMode.allCases.map(\.rawValue).joined(separator: ", "))") }
@@ -303,7 +302,7 @@ enum Commands {
         if a.has("plan") { overrides.planFirst = true }
         overrides.useMCP = !a.has("no-mcp")
         let episodeID = try? rt.store.recordInstruction(task, surface: "offload.do")
-        // A task about something that just arrived is a notification the assistant should have noticed.
+        // Marks a matching recent notification as a missed case (see `KnowledgeStore.linkSelfTask`).
         _ = try? rt.store.linkSelfTask(task)
 
         let (agent, notice) = await rt.makeAgent(
@@ -331,7 +330,7 @@ enum Commands {
         out("\n\(result.status): \(result.summary)")
     }
 
-    /// Lists the tools an assistant would have, with the access each needs.
+    /// Lists the tools an assistant would have, with the access each requires.
     static func tools(_ a: Args) async throws {
         let rt = try Runtime()
         let registry = ToolRegistry([MemoryTools.searchMemory(rt.memory), MemoryTools.readItem(rt.memory)])
@@ -419,7 +418,7 @@ enum Commands {
             }
         case "dismiss", "done":
             guard a.positional.count >= 2 else { fail("usage: suggestions \(a.positional[0]) <id>") }
-            // `done <id> <text>`: what was actually sent after editing the draft; only that is kept.
+            // `done <id> <text>`: the text actually sent after editing; only that is kept, not the original draft.
             let sent = a.positional.dropFirst(2).joined(separator: " ")
             try rt.store.setCardStatus(id: a.positional[1], status: a.positional[0] == "dismiss" ? "dismissed" : "done", finalText: sent.isEmpty ? nil : sent)
             out("OK")
@@ -428,8 +427,8 @@ enum Commands {
     }
 
     static func mcp(_ a: Args) async throws {
-        // `--host <socket>`: not a server of its own but a relay to the Offload app or command that started a task
-        // (`claude` runs it). The token comes in the environment, never on the command line.
+        // `--host <socket>`: relays tool calls to the Offload app or command running the task, instead of serving the
+        // index (launched by `claude`). The token is passed in the environment, never on the command line.
         if let socket = a.flags["host"] {
             guard let token = ProcessInfo.processInfo.environment["OFFLOAD_HOST_TOKEN"], !token.isEmpty else { fail("OFFLOAD_HOST_TOKEN is not set") }
             err("offload mcp: relaying tool calls to the running Offload task")

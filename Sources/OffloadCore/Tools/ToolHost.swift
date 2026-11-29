@@ -1,16 +1,12 @@
 import Darwin
 import Foundation
 
-/// Lets another program (the `claude` command, through a small MCP bridge) call the assistant's tools
-/// **in this process**.
+/// Lets the `claude` command (via the `offload mcp --host` bridge) call the assistant's tools **in this process**,
+/// behind the same `ToolDispatcher`, so permissions, notch approvals, hooks, redaction, auditing, this app's screen
+/// permissions and the irreversibility backstop all apply. The bridge only relays.
 ///
-/// The tools are not copied into a separate server. They stay here, behind the same `ToolDispatcher`
-/// the assistant's own loop uses, so permission rules, approval prompts (the notch), hooks, redaction,
-/// the audit log, the screen permissions macOS gave this app, and the "this looks irreversible" backstop
-/// all still apply. The bridge is a thin relay: it asks, this process decides.
-///
-/// Transport: a Unix socket in a private folder (mode 0700; the socket itself 0600) that exists only for
-/// one task, with a random token the first message must carry. Messages are one JSON object per line.
+/// Transport: a per-task Unix socket (folder 0700, socket 0600); the first message must carry a random token.
+/// Newline-delimited JSON; calls run concurrently and replies echo the request `id`.
 public final class ToolHost: @unchecked Sendable {
     public struct Endpoint: Sendable, Equatable {
         public var socketPath: String
@@ -19,14 +15,14 @@ public final class ToolHost: @unchecked Sendable {
 
     private let dispatcher: ToolDispatcher
     private let exposed: Set<String>
-    /// Names as the bridge sees them -> the registry's name. Providers cap tool names, and the command adds a prefix.
+    /// Bridge alias -> registry name.
     private var aliasToName: [String: String] = [:]
     private var nameToAlias: [String: String] = [:]
 
-    /// Called before a call is dispatched / after it finished. The assistant uses them for its progress events.
+    /// Called around each dispatch; the agent uses them for progress events.
     public var beforeCall: (@Sendable (ToolCall) -> Void)?
     public var afterCall: (@Sendable (ToolResult) -> Void)?
-    /// A reason to refuse the call outright (a step limit, a user who has said no twice). Nil lets it through.
+    /// A reason to refuse before dispatch (step limit, repeated declines), or nil.
     public var gate: (@Sendable (ToolCall) -> String?)?
 
     private let lock = NSLock()
@@ -37,12 +33,11 @@ public final class ToolHost: @unchecked Sendable {
     private var clients: Set<Int32> = []
 
     static let maxAliasLength = 48
-    /// Short, because a Unix socket's address is limited to about 100 bytes (the per-user temporary folder is too long).
+    /// Short because `sun_path` holds 104 bytes; the per-user temporary folder is too long.
     static var parent = "/tmp"
     static let folderPrefix = "offload-h"
 
-    /// A task that was killed (not stopped) leaves its folder behind. Nothing secret is in it and nothing listens,
-    /// but it is tidier to sweep what is clearly abandoned: older than any task can last.
+    /// Removes folders left by killed tasks (harmless, but untidy). `age` exceeds any task's lifetime.
     static func removeStaleFolders(olderThan age: TimeInterval = 6 * 3600) {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: parent) else { return }
@@ -63,14 +58,12 @@ public final class ToolHost: @unchecked Sendable {
         }
     }
 
-    /// The command prefixes every tool with `mcp__offload__` and providers allow 64 characters in all, so a long
-    /// name (an external server's tool already carries its own prefix) is shortened, with a hash to keep it unique.
+    /// Shortens long names with a hash: `claude` adds `mcp__offload__` and providers cap names at 64 characters.
     static func alias(for name: String) -> String {
         guard name.count > maxAliasLength else { return name }
         return String(name.prefix(maxAliasLength - 9)) + "_" + String(Hashing.sha256Hex(name).prefix(8))
     }
 
-    /// Names the command should be allowed to call, as the bridge lists them.
     public var aliases: [String] { exposed.sorted().compactMap { nameToAlias[$0] } }
 
     // MARK: Lifecycle
@@ -108,7 +101,7 @@ public final class ToolHost: @unchecked Sendable {
         listener = -1; directory = nil; clients = []
         lock.unlock()
         guard wasRunning else { return }
-        // The accept loop notices `running` is false within a moment and closes the listening socket itself.
+        // The accept loop notices within one poll interval and closes the listening socket.
         for c in open { shutdown(c, SHUT_RDWR) }
         if let dir { try? FileManager.default.removeItem(at: dir) }
     }
@@ -123,7 +116,7 @@ public final class ToolHost: @unchecked Sendable {
         defer { close(fd) }
         var watched = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         while isRunning {
-            // Wake up regularly: closing a listening socket does not reliably interrupt a blocked accept on macOS.
+            // Closing a listening socket does not reliably interrupt a blocked `accept` on macOS, so poll.
             guard poll(&watched, 1, 200) > 0, watched.revents & Int16(POLLIN) != 0 else { continue }
             let client = accept(fd, nil, nil)
             if client < 0 { if errno == EINTR || errno == EAGAIN { continue }; return }
@@ -167,7 +160,7 @@ public final class ToolHost: @unchecked Sendable {
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
                 if !authenticated {
-                    // The first message must carry the token; anything else ends the connection without an answer.
+                    // No valid token: close without answering.
                     guard (object["hello"] as? String) == token else { return }
                     authenticated = true
                     connection.send(["hello": "ok"])
@@ -225,7 +218,7 @@ public final class ToolHost: @unchecked Sendable {
     }
 }
 
-/// The other end: what the MCP bridge uses to talk to a `ToolHost`. One request at a time.
+/// The bridge side of a `ToolHost` connection; one request at a time.
 public final class ToolHostClient: @unchecked Sendable {
     private let fd: Int32
     private let lock = NSLock()
@@ -245,7 +238,7 @@ public final class ToolHostClient: @unchecked Sendable {
 
     deinit { close(fd) }
 
-    /// The tools on offer: name, description, input schema, tier.
+    /// The exposed tools: name, description, input schema, tier.
     public func list() throws -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
         let id = takeID()

@@ -1,5 +1,6 @@
 import Foundation
 
+/// Decoded headers and plain-text body of one email.
 public struct ParsedMail: Sendable, Equatable {
     public var subject: String
     public var from: String
@@ -9,17 +10,16 @@ public struct ParsedMail: Sendable, Equatable {
     public var body: String
 }
 
-/// A small, defensive MIME reader for Apple Mail's `.emlx` files (a byte count line, the RFC 822
-/// message, then a property list). It handles what real mail needs — multipart nesting, quoted-
-/// printable and base64, RFC 2047 encoded headers, common Western and Chinese charsets — and
-/// ignores attachments. Anything it cannot decode becomes an empty body rather than garbage.
+/// Minimal MIME reader for Apple Mail `.emlx` files (a byte-count line, the RFC 822 message, then a property list).
+/// Handles nested multipart, quoted-printable, base64, RFC 2047 headers and common Western and Chinese charsets;
+/// ignores attachments. Undecodable parts yield an empty body rather than garbage.
 public enum EMLXParser {
     public static func parse(_ file: Data) -> ParsedMail? {
         guard let nl = file.firstIndex(of: 0x0A), let count = Int(String(decoding: file[file.startIndex..<nl], as: UTF8.self).trimmingCharacters(in: .whitespaces)), count > 0 else {
-            return parseRFC822(file)  // a bare message without the emlx wrapper
+            return parseRFC822(file)  // bare RFC 822 message without the emlx wrapper
         }
         let start = file.index(after: nl)
-        // The count can exceed what we have: scan() reads only the first few KB of each file.
+        // The count can exceed the data: `scan()` passes only the first 6,000 bytes.
         let end = file.index(start, offsetBy: count, limitedBy: file.endIndex) ?? file.endIndex
         return parseRFC822(file[start..<end])
     }
@@ -34,10 +34,10 @@ public enum EMLXParser {
             messageID: entity.header("message-id") ?? "", body: stripQuotedReply(body))
     }
 
-    // MARK: Entities
+    // MARK: - MIME entities
 
     struct Entity {
-        var headers: [String: String] = [:]   // lowercased name -> unfolded value
+        var headers: [String: String] = [:]   // lowercased name -> unfolded value; repeated headers keep the last
         var body = Data()
 
         init(_ raw: Data) {
@@ -78,7 +78,7 @@ public enum EMLXParser {
             return ((pieces.first ?? "text/plain").lowercased(), params)
         }
 
-        /// All readable text in this entity: text/plain parts preferred, HTML stripped as a fallback.
+        /// Returns the readable text of this entity, preferring text/plain parts and falling back to stripped HTML.
         func plainText() -> String {
             let (type, params) = contentType
             if headers["content-disposition"]?.lowercased().hasPrefix("attachment") == true { return "" }
@@ -110,8 +110,7 @@ public enum EMLXParser {
             for chunk in chunks.dropFirst() {
                 if chunk.hasPrefix("--") { break }
                 var c = chunk
-                // "\r\n" is ONE Character in Swift (a single grapheme cluster); removing two would eat
-                // the first letter of the part's first header.
+                // "\r\n" is a single Character (grapheme cluster) in Swift, so one removeFirst() drops it.
                 if c.hasPrefix("\r\n") || c.hasPrefix("\n") { c.removeFirst() }
                 parts.append(Data(c.utf8))
             }
@@ -119,7 +118,7 @@ public enum EMLXParser {
         }
     }
 
-    // MARK: Decoding helpers
+    // MARK: - Decoding helpers
 
     static func decodeQuotedPrintable(_ data: Data) -> Data {
         var out = [UInt8](); let b = [UInt8](data); var i = 0
@@ -147,7 +146,7 @@ public enum EMLXParser {
         return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
     }
 
-    /// RFC 2047: `=?charset?B|Q?text?=`
+    /// Decodes RFC 2047 encoded words (`=?charset?B|Q?text?=`) in a header value.
     static func decodeWords(_ s: String) -> String {
         guard s.contains("=?"), let re = try? NSRegularExpression(pattern: #"=\?([^?]+)\?([bBqQ])\?([^?]*)\?="#) else { return s }
         let ns = s as NSString
@@ -159,7 +158,7 @@ public enum EMLXParser {
             else { data = decodeQuotedPrintable(Data(payload.replacingOccurrences(of: "_", with: " ").utf8)) }
             out = (out as NSString).replacingCharacters(in: m.range, with: decodeCharset(data, charset))
         }
-        // Whitespace between adjacent encoded words is not content.
+        // Collapses whitespace left between adjacent encoded words, which is not content.
         return out.replacingOccurrences(of: #"(?<=\S) {2,}(?=\S)"#, with: " ", options: .regularExpression)
     }
 
@@ -173,8 +172,8 @@ public enum EMLXParser {
         return nil
     }
 
-    /// Drops quoted history ("> ..." lines and the "On ... wrote:" tail) so only what the sender
-    /// actually wrote is analyzed.
+    /// Removes quoted history ("> " lines, and everything from an "On ... wrote:" or "Original Message" marker on),
+    /// keeping only what the sender wrote.
     static func stripQuotedReply(_ body: String) -> String {
         var kept: [String] = []
         for line in body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
@@ -189,14 +188,16 @@ public enum EMLXParser {
     }
 }
 
-/// Reads Apple Mail's local message store (`~/Library/Mail/V*/…/*.emlx`). Needs Full Disk Access.
+/// Reads Apple Mail's local store (`~/Library/Mail/V*/…/*.emlx`), skipping junk, trash, drafts and outbox mailboxes.
+/// Requires Full Disk Access.
 public struct MailConnector: Connector {
     public let root: URL
     public let kind: SourceKind = .mail
     public var bucket: String { "mail:" + root.path }
+    /// Every message is listed (path, size and date only), so deleted messages leave the index. Headers are read in
+    /// `details`, only for messages about to be indexed; the pipeline's per-run budget takes the newest first and
+    /// catches up on older mail over later runs.
     public let listsAllItems = true
-    /// Newest messages first; older mail is picked up on later runs as the budget allows.
-    public var maxMessages = 800
     public var maxBodyChars = 8_000
 
     static let skippedMailboxes = ["junk", "spam", "trash", "deleted", "drafts", "垃圾", "已删除", "草稿", "outbox"]
@@ -215,20 +216,29 @@ public struct MailConnector: Connector {
         var found: [(URL, Date, Int)] = []
         for case let url as URL in walker {
             let name = url.lastPathComponent
-            guard name.hasSuffix(".emlx"), !name.hasSuffix(".partial.emlx") else { continue }  // partial = body not downloaded
+            // `.partial.emlx`: body not downloaded.
+            guard name.hasSuffix(".emlx"), !name.hasSuffix(".partial.emlx") else { continue }
             let lowerPath = url.path.lowercased()
             if Self.skippedMailboxes.contains(where: { lowerPath.contains($0 + ".mbox") || lowerPath.contains("/" + $0) }) { continue }
             let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             found.append((url, v?.contentModificationDate ?? .distantPast, v?.fileSize ?? 0))
         }
         found.sort { $0.1 > $1.1 }
-        return found.prefix(maxMessages).map { url, mtime, size in
-            let head = (try? FileHandle(forReadingFrom: url).read(upToCount: 6_000)) ?? Data()
-            let parsed = EMLXParser.parse(head) ?? nil  // headers are all that is needed here
-            return WorkItemRef(
-                key: url.path, fingerprint: "\(size)-\(Int(mtime.timeIntervalSince1970))", date: parsed?.date ?? mtime,
-                title: (parsed?.subject.isEmpty == false ? parsed!.subject : "(no subject)"), uri: url.path, trust: .correspondence)
+        return found.map { url, mtime, size in
+            WorkItemRef(
+                key: url.path, fingerprint: "\(size)-\(Int(mtime.timeIntervalSince1970))", date: mtime,
+                title: "(no subject)", uri: url.path, trust: .correspondence)
         }
+    }
+
+    /// Reads the subject and date from the first 6,000 bytes, which hold the headers.
+    public func details(_ ref: WorkItemRef) -> WorkItemRef {
+        guard let head = try? FileHandle(forReadingFrom: URL(fileURLWithPath: ref.key)).read(upToCount: 6_000),
+              let parsed = EMLXParser.parse(head) else { return ref }
+        var ref = ref
+        if !parsed.subject.isEmpty { ref.title = parsed.subject }
+        if let date = parsed.date { ref.date = date }
+        return ref
     }
 
     public func load(_ ref: WorkItemRef) async throws -> ItemContent {

@@ -1,5 +1,6 @@
 import Foundation
 
+/// A category of high-risk identifier; `rawValue` is the label used in `[REDACTED:<kind>]` placeholders.
 public enum PIIKind: String, Sendable, Hashable {
     case usSSN = "ssn"
     case cardNumber = "card"
@@ -10,13 +11,9 @@ public enum PIIKind: String, Sendable, Hashable {
     case password = "password"
 }
 
-/// Deterministic backstop behind the language model: a small on-device model will sometimes let an
-/// identifier through, and a regex does not get tired. Tuned to prefer over-redaction — a lost
-/// digit string costs little; a leaked card number costs a lot.
-///
-/// Two uses: `findings` decides whether a *summary* must be dropped (summaries are meant to carry
-/// no raw identifiers at all), and `redact` scrubs *raw text* before it is indexed for retrieval,
-/// where the surrounding context is still valuable.
+/// Regex detection of high-risk identifiers, with checksums where they exist. Tuned to over-redact: a lost digit string
+/// costs little, a leaked card number a lot. `redact` scrubs text before indexing or hosted use; `findings` serves
+/// callers that block or confirm an action instead.
 public enum PIIScan {
     private struct Rule {
         let kind: PIIKind
@@ -28,8 +25,7 @@ public enum PIIScan {
         try! NSRegularExpression(pattern: pattern, options: options)
     }
 
-    // The label-prefixed rules skip the "account" / "passport" inside our own `[REDACTED:...]`
-    // placeholders, so scanning already-redacted text again never eats what follows a placeholder.
+    // Label rules ignore "account"/"passport" inside `[REDACTED:...]`, so rescans never eat text after a placeholder.
     private static let rules: [Rule] = [
         Rule(kind: .usSSN, regex: rx(#"\b(\d{3})[- ](\d{2})[- ](\d{4})\b"#), validate: { m in
             let d = m.filter(\.isNumber)
@@ -61,7 +57,7 @@ public enum PIIScan {
 
     public static func containsHighRiskPII(_ text: String) -> Bool { !findings(in: text).isEmpty }
 
-    /// Replaces every validated match with `[REDACTED:<kind>]`.
+    /// Replaces every validated match with `[REDACTED:<kind>]` and returns the kinds found.
     public static func redact(_ text: String) -> (text: String, kinds: Set<PIIKind>) {
         var out = text
         var kinds = Set<PIIKind>()
@@ -72,7 +68,7 @@ public enum PIIScan {
             for m in matches {
                 let matched = ns.substring(with: m.range)
                 guard rule.validate(matched) else { continue }
-                // For label-prefixed patterns keep the label and redact only the value.
+                // For label-prefixed patterns, keep the label and redact only the value.
                 var range = m.range
                 if m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound, rule.kind == .passport || rule.kind == .bankAccount {
                     range = m.range(at: 1)

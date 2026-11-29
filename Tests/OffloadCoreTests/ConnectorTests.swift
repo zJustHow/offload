@@ -86,7 +86,7 @@ final class ConnectorTests: XCTestCase {
     }
 
     func testEMLXTruncatedHeadDoesNotTrap() throws {
-        // scan() reads only the first few KB, so the emlx byte count can exceed the data we have.
+        // `scan()` parses only the first 6,000 bytes, so the emlx length prefix can exceed the data.
         let big = emlx("From: a@x.com\nSubject: Large\n\n" + String(repeating: "x", count: 20_000))
         let mail = try XCTUnwrap(EMLXParser.parse(big.prefix(6_000)))
         XCTAssertEqual(mail.subject, "Large")
@@ -104,14 +104,31 @@ final class ConnectorTests: XCTestCase {
         try put("V10/acct/INBOX.mbox/uuid/Data/Messages/4.partial.emlx", subject: "Not downloaded")
         let c = MailConnector(root: tmp)
         let refs = try await c.list()
-        XCTAssertEqual(refs.map(\.title), ["Real mail"])
+        XCTAssertEqual(refs.map { c.details($0).title }, ["Real mail"])
         XCTAssertEqual(refs[0].trust, .correspondence)
         guard case .text(let t) = try await c.load(refs[0]) else { return XCTFail() }
         XCTAssertTrue(t.contains("Subject: Real mail"))
         XCTAssertTrue(t.contains("Body of Real mail"))
     }
 
-    // MARK: Chat windows & typedstream
+    /// Every message is listed, however many there are, so older mail is indexed over later runs instead of being
+    /// dropped from the index.
+    func testMailConnectorListsEveryMessageAndReadsHeadersOnlyInDetails() async throws {
+        for i in 0..<900 {
+            let url = tmp.appendingPathComponent("V10/acct/INBOX.mbox/uuid/Data/Messages/\(i).emlx")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try emlx("From: a@x.com\nSubject: Mail \(i)\nDate: Tue, 3 Mar 2026 10:15:00 +0000\n\nBody").write(to: url)
+        }
+        let c = MailConnector(root: tmp)
+        let refs = try await c.list()
+        XCTAssertEqual(refs.count, 900)
+        XCTAssertEqual(refs[0].title, "(no subject)", "listing reads no headers")
+        let detailed = c.details(refs[0])
+        XCTAssertTrue(detailed.title.hasPrefix("Mail "))
+        XCTAssertEqual(detailed.date, ISO8601DateFormatter().date(from: "2026-03-03T10:15:00Z"))
+    }
+
+    // MARK: Chat windows and typedstream
 
     func testChatWindowingSplitsOnSilenceAndSizeAndClipsLongMessages() {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -184,7 +201,7 @@ final class ConnectorTests: XCTestCase {
         guard case .conversation(let lines, let info) = try await c.load(refs[0]) else { return XCTFail() }
         XCTAssertEqual(lines, ["+15551230001: Lunch tomorrow at noon?", "Me: Sure, the usual place"])
         XCTAssertFalse(info.isGroup)
-        // New messages change the fingerprint so the window is re-analyzed.
+        // A new message changes the fingerprint, so the window is re-indexed.
         let before = refs[0].fingerprint
         let db = try Database(path: url.path)
         try db.run("INSERT INTO message(ROWID,text,is_from_me,date,handle_id) VALUES(9,'one more',0,?,1)", [.int64(Int64(Date(timeIntervalSince1970: 1_700_000_900).timeIntervalSinceReferenceDate * 1_000_000_000))])
@@ -193,7 +210,7 @@ final class ConnectorTests: XCTestCase {
         XCTAssertNotEqual(before, after[0].fingerprint)
     }
 
-    /// Regression: every `load` used to copy the whole database again (chat.db can be gigabytes).
+    /// Regression: one database snapshot per run, not one per `load` (chat.db can be gigabytes).
     func testAChatRunCopiesTheDatabaseOnceNotOncePerWindow() async throws {
         let url = try makeIMessageDB()
         let c = IMessageConnector(databaseURL: url, selectedChatIDs: ["iMessage;-;+15551230001", "iMessage;+;chat999"])
@@ -219,17 +236,14 @@ final class ConnectorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), before)
     }
 
-    // MARK: A source database that cannot be copied
+    // MARK: Source databases that cannot be copied
 
-    /// The connector error a body throws, or nil when it does not throw one.
     private func connectorError(_ body: () async throws -> Void) async -> ConnectorError? {
         do { try await body() } catch { return error as? ConnectorError }
         return nil
     }
 
-    /// Regression: a database that is simply not there (WhatsApp or Messages never used on this Mac)
-    /// was reported as "permission denied (Full Disk Access needed?)", which sends people to a switch
-    /// that cannot help. It is an unreadable source, and the message says the file is not found.
+    /// Regression: a missing database is `.unreadable` ("not found", with the path), not a Full Disk Access problem.
     func testAMissingDatabaseIsNotReportedAsAPermissionProblem() async throws {
         let missing = tmp.appendingPathComponent("absent/ChatStorage.sqlite")
         let cases: [(String, () async throws -> Void)] = [
@@ -247,7 +261,6 @@ final class ConnectorTests: XCTestCase {
         }
     }
 
-    /// The case the old message was written for must keep working: a file that exists but may not be read.
     func testARefusedReadIsStillReportedAsFullDiskAccess() async throws {
         try XCTSkipIf(getuid() == 0, "root can read a file that has no permissions")
         let url = try makeIMessageDB()
@@ -269,7 +282,7 @@ final class ConnectorTests: XCTestCase {
             NSError(domain: NSCocoaErrorDomain, code: code, userInfo: under.map { [NSUnderlyingErrorKey: $0] } ?? [:])
         }
         let classify = DatabaseSnapshot.classify
-        // What macOS actually reports (probed on macOS 27): an absent file, and a read the system refused.
+        // What macOS reports (probed on macOS 27) for a missing file and for a refused read.
         XCTAssertEqual(classify(cocoa(NSFileReadNoSuchFileError, under: posix(ENOENT))), .missing)
         XCTAssertEqual(classify(cocoa(NSFileWriteNoPermissionError, under: posix(EPERM))), .denied)
         // Either layer alone is enough.
@@ -280,7 +293,7 @@ final class ConnectorTests: XCTestCase {
         // The underlying cause wins over a generic Cocoa wrapper.
         XCTAssertEqual(classify(cocoa(NSFileWriteUnknownError, under: posix(EPERM))), .denied)
         XCTAssertEqual(classify(cocoa(NSFileWriteUnknownError, under: posix(ENOENT))), .missing)
-        // Not a permission problem and not a missing file: no switch in System Settings fixes these.
+        // Anything else is `.other`: no System Settings switch fixes it.
         XCTAssertEqual(classify(cocoa(NSFileWriteOutOfSpaceError, under: posix(ENOSPC))), .other)
         XCTAssertEqual(classify(posix(EIO)), .other)
         XCTAssertEqual(classify(NSError(domain: "somewhere.else", code: 1)), .other)

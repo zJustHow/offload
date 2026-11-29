@@ -1,7 +1,6 @@
 import Foundation
 
-/// A Sendable JSON value. Tool arguments used to be `[String: String]`, which cannot carry the
-/// arrays and nested objects that MCP tools and native tool calling use; this can.
+/// A Sendable JSON value; tool arguments use it so arrays and nested objects fit.
 public enum JSONValue: Sendable, Equatable {
     case null
     case bool(Bool)
@@ -28,7 +27,7 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, Ex
 }
 
 public extension JSONValue {
-    /// From the output of `JSONSerialization` (or any Foundation property-list-like value).
+    /// From `JSONSerialization` output or similar Foundation values.
     init(any value: Any?) {
         switch value {
         case nil, is NSNull: self = .null
@@ -78,9 +77,7 @@ public extension JSONValue {
     }
 
     // MARK: Lenient accessors
-    //
-    // Models are loose about types: `"x": "10"`, `"x": 10` and `"x": 10.0` all mean the same thing,
-    // and the old protocol accepted all three. These accessors keep that.
+    // Models are loose about types: `"10"`, `10` and `10.0` all read as 10.
 
     /// A scalar as text; nil for null, arrays and objects.
     var asString: String? {
@@ -130,14 +127,14 @@ public extension JSONValue {
 
     subscript(key: String) -> JSONValue? { asObject?[key] }
 
-    /// This object with one key set; any other kind of value is returned as it is.
+    /// This object with `key` set; other values unchanged.
     func replacing(_ key: String, with value: JSONValue) -> JSONValue {
         guard case .object(var o) = self else { return self }
         o[key] = value
         return .object(o)
     }
 
-    /// A one-line rendering for logs and confirmation text.
+    /// One line, truncated to `limit`, for logs and confirmations.
     func shortDescription(limit: Int = 80) -> String {
         let text: String
         switch self {
@@ -156,7 +153,7 @@ public extension Dictionary where Key == String, Value == JSONValue {
     func bool(_ key: String) -> Bool? { self[key]?.asBool }
     func stringArray(_ key: String) -> [String]? { self[key]?.asArray?.compactMap(\.asString) }
 
-    /// `key=value, key=value`, sorted, values shortened: how a call is shown to the user.
+    /// Sorted `key=value, …` with shortened values, as a call is shown to the user.
     func summary(limit: Int = 80) -> String {
         map { "\($0.key)=\($0.value.shortDescription(limit: limit))" }.sorted().joined(separator: ", ")
     }

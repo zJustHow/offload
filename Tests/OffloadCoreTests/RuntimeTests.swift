@@ -43,8 +43,7 @@ final class RuntimeTests: XCTestCase {
             XCTAssertEqual(standard.support.path, expected, "the default data directory is Offload's own")
             XCTAssertTrue(standard.database.path.hasPrefix(expected))
         }
-        // An explicitly relocated installation keeps everything inside itself: tests and dev runs
-        // must never write into the real home directory.
+        // A relocated support directory contains every path, so tests and dev runs never touch the real home.
         let relocated = AppPaths(support: self.home)
         XCTAssertTrue(relocated.writingStyle.path.hasPrefix(self.home.path))
         XCTAssertTrue(relocated.database.path.hasPrefix(self.home.path))
@@ -52,9 +51,8 @@ final class RuntimeTests: XCTestCase {
     }
 
     func testConfigFromAnOlderVersionStillLoads() throws {
-        // Written before notes/SiYuan/Gmail existed: the newer keys are simply absent. Retired keys
-        // ("egress", and the "triage"/"knowledge" models and "vaultPath" of the knowledge base) are
-        // still present in such files and must be ignored, not rejected.
+        // A config from before Apple Notes/SiYuan/Gmail: newer keys are absent, and retired keys ("egress"; the
+        // knowledge base's "triage"/"knowledge" models and "vaultPath") must be ignored, not rejected.
         let old = ##"{"folders":["/Users/x/Notes"],"mailEnabled":true,"triage":{"provider":"apple"},"knowledge":{"provider":"claudeCLI"},"vaultPath":"~/Offload Knowledge","egress":{"rawSnippetsToHostedModels":true},"scheduleHour":4}"##
         let cfg = try JSONDecoder().decode(OffloadConfig.self, from: Data(old.utf8))
         XCTAssertEqual(cfg.folders, ["/Users/x/Notes"])
@@ -107,7 +105,7 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(remote?.capabilities.isLocal, false)
     }
 
-    /// The whole system, offline: a folder goes in, everything with text comes out searchable, and no model reads it.
+    /// Offline end to end: every file with text becomes searchable without any model reading it.
     func testFullCycleIndexesEverythingWithoutAModel() async throws {
         let docs = home.appendingPathComponent("docs")
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
@@ -119,7 +117,7 @@ final class RuntimeTests: XCTestCase {
         var cfg = OffloadConfig()
         cfg.folders = [docs.path]
         cfg.embedding = EmbeddingProfile(kind: .hashing)
-        // The only model is the assistant's, which prepares suggestions; it must never be shown an item to judge or summarize.
+        // The assistant model only prepares suggestions; it must never see an item to judge or summarize.
         let assistant = MockModel { _ in ##"{"candidates":[]}"## }
         let live = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: assistant)
 
@@ -141,10 +139,9 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(again.ingest.survivors + again.ingest.junk, 0)
     }
 
-    /// A database written by the version with a knowledge base: its notes tables go, and what its model turned
-    /// away is read again.
+    /// Migration from the knowledge-base schema (v1): note tables dropped, model-rejected items removed to be re-read.
     func testADatabaseFromTheKnowledgeBaseVersionIsMigrated() throws {
-        // Everything else in the database is as this version leaves it; only what version 1 had on top is put back.
+        // Start from the current schema and add back only what version 1 had on top.
         let db = try Database.inMemory()
         _ = try KnowledgeStore(db: db)
         try db.exec("""

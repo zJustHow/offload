@@ -1,7 +1,7 @@
 import Foundation
 import OffloadCore
 
-// A small hand-rolled argument parser keeps the build free of third-party dependencies.
+/// Minimal command-line argument parser; hand-rolled to avoid third-party dependencies.
 struct Args {
     var positional: [String] = []
     var flags: [String: String] = [:]

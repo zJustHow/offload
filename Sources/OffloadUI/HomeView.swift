@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// A source's row in Home's sidebar.
 public struct HomeSource: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -12,6 +13,7 @@ public struct HomeSource: Identifiable, Equatable, Sendable {
     }
 }
 
+/// An item under "Needs attention", with an optional action link.
 public struct HomeAttention: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -23,6 +25,7 @@ public struct HomeAttention: Identifiable, Equatable, Sendable {
     }
 }
 
+/// An entry under "Recent activity".
 public struct HomeActivity: Identifiable, Equatable, Sendable {
     public var id: String
     public var date: Date
@@ -31,7 +34,7 @@ public struct HomeActivity: Identifiable, Equatable, Sendable {
     public init(id: String, date: Date, text: String, isWarning: Bool = false) { self.id = id; self.date = date; self.text = text; self.isWarning = isWarning }
 }
 
-/// Everything the dashboard shows. The app computes it; the view only draws it.
+/// Everything Home shows, computed by the app.
 public struct HomeData: Equatable, Sendable {
     public var itemsRead = 0
     public var suggestions = 0
@@ -43,6 +46,7 @@ public struct HomeData: Equatable, Sendable {
     public init() {}
 }
 
+/// Home's data and the callbacks for its actions.
 @MainActor
 public final class HomeModel: ObservableObject {
     @Published public var data = HomeData()
@@ -56,6 +60,7 @@ public final class HomeModel: ObservableObject {
     public init() {}
 }
 
+/// Home's computed wording.
 public enum HomeText {
     public static func greeting(at date: Date = Date(), calendar: Calendar = .current) -> String {
         switch calendar.component(.hour, from: date) {
@@ -66,7 +71,7 @@ public enum HomeText {
         }
     }
 
-    /// "just now", "5 minutes ago", "yesterday"…
+    /// Returns a relative time such as "just now" (under 45 s), "5 minutes ago" or "yesterday".
     public static func relative(_ date: Date, now: Date = Date()) -> String {
         let s = now.timeIntervalSince(date)
         if s < 45 { return "just now" }
@@ -75,6 +80,7 @@ public enum HomeText {
     }
 }
 
+/// The main window: a sidebar beside a centered column with the greeting, an assistant button and the stats.
 public struct HomeView: View {
     @ObservedObject var model: HomeModel
     var now: Date
@@ -89,7 +95,7 @@ public struct HomeView: View {
         HStack(spacing: 0) {
             sidebar(d)
             ZStack {
-                // The main area is frosted glass over whatever is behind the window; stills get the flat canvas.
+                // Frosted glass in the live app; stills use the flat canvas, which `ImageRenderer` can draw.
                 if fixedPhase != nil { AppBackground() } else { FrostedGlass().ignoresSafeArea() }
                 VStack(spacing: 0) {
                     topBar(d)
@@ -116,7 +122,7 @@ public struct HomeView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    // MARK: sidebar (the list on the left, as in ChatGPT: a "new" button, places to go, then what it knows)
+    // MARK: - Sidebar
 
     private func sidebar(_ d: HomeData) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -138,12 +144,12 @@ public struct HomeView: View {
             SidebarRow(symbol: "gearshape", title: "Settings") { model.onOpenSettings?() }
             SidebarRow(symbol: "questionmark.circle", title: "Welcome guide") { model.onShowGuide?() }
         }
-        .padding(.horizontal, 10).padding(.bottom, 12).padding(.top, 38)   // clears the window's traffic lights
+        .padding(.horizontal, 10).padding(.bottom, 12).padding(.top, 38)   // clears the window's traffic-light buttons
         .frame(width: Self.sidebarWidth).frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebar)
     }
 
-    // MARK: main column
+    // MARK: - Main column
 
     private func topBar(_ d: HomeData) -> some View {
         HStack {
@@ -166,7 +172,7 @@ public struct HomeView: View {
         .padding(.top, 14)
     }
 
-    /// ChatGPT's composer, as a button: a round field with the send arrow at its end. It opens the assistant.
+    /// A composer-shaped button that opens the notch assistant.
     private var composer: some View {
         Button { model.onOpenAssistant?() } label: {
             HStack(spacing: 12) {
@@ -191,7 +197,7 @@ public struct HomeView: View {
 
     @ViewBuilder private func tile(_ value: String, _ label: String, action: (() -> Void)?) -> some View {
         if let action { Button(action: action) { StatTile(value, label) }.buttonStyle(.plain).accessibilityHint("Opens it") }
-        else { StatTile(value, label) }   // information only: not a (dimmed) button
+        else { StatTile(value, label) }   // plain tile, not a disabled button
     }
 
     private func runningPanel(_ a: AnalysisState) -> some View {

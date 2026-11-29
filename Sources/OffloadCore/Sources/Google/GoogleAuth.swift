@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 import Network
 
-// MARK: - Plumbing (injectable so everything below is testable without the network)
+// MARK: - Injectable plumbing (lets tests run without the network or Keychain)
 
+/// Sends an HTTP request; injectable for tests.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
@@ -17,6 +18,7 @@ public struct URLSessionTransport: HTTPTransport {
     }
 }
 
+/// Key-value secret storage; injectable for tests.
 public protocol SecretStore: Sendable {
     func get(_ account: String) -> String?
     func set(_ value: String, account: String) throws
@@ -44,6 +46,7 @@ public enum GoogleError: Error, CustomStringConvertible {
     }
 }
 
+/// The user's OAuth client and refresh token, stored as JSON in the Keychain.
 public struct GoogleCredentials: Codable, Equatable, Sendable {
     public var clientID: String
     public var clientSecret: String
@@ -51,11 +54,10 @@ public struct GoogleCredentials: Codable, Equatable, Sendable {
     public var scopes: [String]
 }
 
-/// Google sign-in for a *desktop application*: the system browser, a loopback redirect on
-/// `127.0.0.1` and PKCE, with read-only scopes. The user supplies their own OAuth client (created
-/// in their Google Cloud console) because an app cannot ship a shared one that Google would allow
-/// to read arbitrary mailboxes without a security review. Only the refresh token and client
-/// credentials are stored, in the Keychain.
+/// Google OAuth for a desktop app: system browser, loopback redirect on `127.0.0.1`, PKCE and read-only scopes. The
+/// user supplies their own OAuth client from Google Cloud console, since a shared client able to read arbitrary
+/// mailboxes would need Google's security review. Only the client credentials and refresh token are persisted, in the
+/// Keychain; access tokens are kept in memory.
 public actor GoogleAuth {
     public static let gmailScope = "https://www.googleapis.com/auth/gmail.readonly"
     public static let calendarScope = "https://www.googleapis.com/auth/calendar.readonly"
@@ -79,7 +81,7 @@ public actor GoogleAuth {
 
     public func signOut() { secrets.delete(Self.account); cached = nil }
 
-    /// A valid access token, refreshing it (once per hour or so) from the stored refresh token.
+    /// Returns a cached access token valid for at least 60 more seconds, or refreshes it from the stored refresh token.
     public func accessToken(forceRefresh: Bool = false) async throws -> String {
         if !forceRefresh, let c = cached, c.expires > Date().addingTimeInterval(60) { return c.token }
         guard let creds = credentials() else { throw GoogleError.notSignedIn }
@@ -92,7 +94,8 @@ public actor GoogleAuth {
         return token
     }
 
-    /// Opens Google's consent page via `openURL`, waits for the redirect, and stores the result.
+    /// Opens Google's consent page via `openURL`, waits up to `timeout` seconds for the redirect, verifies `state`,
+    /// exchanges the code, and stores the credentials with the scopes actually granted.
     public func signIn(
         clientID: String, clientSecret: String, scopes: [String],
         openURL: @Sendable (URL) -> Void, timeout: TimeInterval = 180
@@ -128,7 +131,7 @@ public actor GoogleAuth {
         if let token = json["access_token"] as? String { cached = (token, Date().addingTimeInterval(Double(json["expires_in"] as? Int ?? 3_000))) }
     }
 
-    // MARK: internals
+    // MARK: - Internals
 
     private func tokenRequest(_ form: [String: String]) async throws -> [String: Any] {
         var req = URLRequest(url: URL(string: Self.tokenEndpoint)!)
@@ -157,8 +160,8 @@ public actor GoogleAuth {
     }
 }
 
-/// A one-shot HTTP listener bound to the loopback interface only. It answers the browser's redirect
-/// with a small page and hands the query parameters back; anything else gets a 404.
+/// One-shot HTTP listener bound to the IPv4 loopback interface. Answers the OAuth redirect (a request carrying `code`
+/// or `error`) with a short page and delivers its query parameters; any other request gets a 404.
 final class LoopbackReceiver: @unchecked Sendable {
     private let listener: NWListener
     private(set) var port: UInt16 = 0
@@ -199,8 +202,8 @@ final class LoopbackReceiver: @unchecked Sendable {
         }
     }
 
-    /// Cancellation-aware: a child task parked on a plain continuation can never be cancelled, and a
-    /// task group does not return until every child has finished, so a timeout would hang forever.
+    /// Waits for the callback, honoring cancellation. A plain continuation cannot be cancelled, and a task group waits
+    /// for all children, so without this the timeout in `waitForCallback` would hang forever.
     private func nextResult() async throws -> [String: String] {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -226,7 +229,7 @@ final class LoopbackReceiver: @unchecked Sendable {
         conn.start(queue: .global())
         conn.receive(minimumIncompleteLength: 1, maximumLength: 8_192) { [weak self] data, _, _, _ in
             guard let self, let data, let head = String(data: data, encoding: .utf8)?.components(separatedBy: "\r\n").first else { conn.cancel(); return }
-            // "GET /?code=...&state=... HTTP/1.1"
+            // Request line: "GET /?code=...&state=... HTTP/1.1"
             let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
             let items = URLComponents(string: "http://127.0.0.1" + target)?.queryItems ?? []
             let params = Dictionary(items.compactMap { i in i.value.map { (i.name, $0) } }, uniquingKeysWith: { a, _ in a })

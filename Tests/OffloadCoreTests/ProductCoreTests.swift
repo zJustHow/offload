@@ -86,7 +86,7 @@ final class ProductCoreTests: XCTestCase {
     func testCycleReportsStructuredProgressRecordsHistoryAndCanBeCancelled() async throws {
         let docs = base.appendingPathComponent("docs"); try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         for i in 0..<6 { try "Note \(i): the user keeps careful notes about project \(i) and the plans for the quarter.".write(to: docs.appendingPathComponent("n\(i).md"), atomically: true, encoding: .utf8) }
-        // No model judges what is read: a promotion is indexed like anything else; only an item without text is skipped.
+        // Nothing judges content: the promotion is indexed; only the near-empty file is skipped.
         try "Buy now: limited offer for everything in the store this weekend only".write(to: docs.appendingPathComponent("promo.txt"), atomically: true, encoding: .utf8)
         try "hi".write(to: docs.appendingPathComponent("tiny.txt"), atomically: true, encoding: .utf8)
         var cfg = OffloadConfig(); cfg.folders = [docs.path]; cfg.embedding = EmbeddingProfile(kind: .hashing)

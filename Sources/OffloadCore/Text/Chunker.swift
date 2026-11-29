@@ -1,13 +1,13 @@
 import Foundation
 
+/// One chunk of an item's text; `ord` is its position within the item.
 public struct TextChunk: Sendable, Equatable {
     public let ord: Int
     public let text: String
 }
 
-/// Splits text into retrieval-sized pieces. Sizes are in characters (not bytes or tokens) because
-/// CJK text carries far more meaning per character than Latin text, and a character budget is
-/// the one unit that behaves the same for both.
+/// Splits text into retrieval-sized chunks. Sizes are in characters, not bytes or tokens: CJK carries far more meaning
+/// per character than Latin text, and characters behave consistently for both.
 public struct Chunker: Sendable {
     public var targetChars: Int
     public var maxChars: Int
@@ -21,14 +21,15 @@ public struct Chunker: Sendable {
 
     private static let sentenceEnders: Set<Character> = ["。", "！", "？", "；", ".", "!", "?", ";", "\n"]
 
-    /// Paragraph-aware packing for documents, notes and mail bodies.
+    /// Packs paragraphs (or sentences of oversized paragraphs) into chunks of about `targetChars`, each starting with
+    /// up to `overlapChars` from the end of the previous one. Used for documents, notes and mail.
     public func chunk(document raw: String) -> [TextChunk] {
         let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return [] }
         if text.count <= maxChars { return [TextChunk(ord: 0, text: text)] }
 
-        // Paragraphs first, then sentences for any paragraph that is itself too long.
+        // Split into paragraphs, and paragraphs longer than `maxChars` into sentences.
         var units: [String] = []
         for para in text.components(separatedBy: "\n\n") {
             let p = para.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,13 +52,13 @@ public struct Chunker: Sendable {
         return chunks.enumerated().map { TextChunk(ord: $0.offset, text: $0.element) }
     }
 
-    /// Packs `Name: message` lines into windows, repeating the last two lines of a window at the
-    /// start of the next so a reply is never separated from the question it answers.
+    /// Packs `Name: message` lines into windows, repeating the previous window's last two lines at the start of the
+    /// next so a reply stays with the message it answers.
     public func chunk(conversation lines: [String]) -> [TextChunk] {
         var windows: [[String]] = []
         var current: [String] = []
         var size = 0
-        var fresh = 0  // lines in `current` that no earlier window already contains
+        var fresh = 0  // lines in `current` not already in an earlier window
         for line in lines {
             let l = line.count > maxChars ? String(line.prefix(maxChars)) : line
             if size + l.count + 1 > targetChars, fresh > 0 {
@@ -74,7 +75,7 @@ public struct Chunker: Sendable {
         return windows.enumerated().map { TextChunk(ord: $0.offset, text: $0.element.joined(separator: "\n")) }
     }
 
-    // MARK: - internals
+    // MARK: - Internals
 
     private func splitSentences(_ paragraph: String) -> [String] {
         var pieces: [String] = []
@@ -93,7 +94,7 @@ public struct Chunker: Sendable {
     private func overlapTail(of chunk: String) -> String {
         guard overlapChars > 0, chunk.count > overlapChars else { return "" }
         var tail = String(chunk.suffix(overlapChars))
-        // Start on a boundary rather than mid-word when the text has spaces.
+        // Start at a word boundary when one is in the first half of the tail.
         if let space = tail.firstIndex(where: { $0 == " " || $0 == "\n" }), tail.distance(from: tail.startIndex, to: space) < overlapChars / 2 {
             tail = String(tail[tail.index(after: space)...])
         }

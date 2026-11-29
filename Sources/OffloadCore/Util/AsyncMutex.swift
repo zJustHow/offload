@@ -1,8 +1,7 @@
 import Foundation
 
-/// A mutual-exclusion lock for async code: at most one `withLock` body runs at a time, in the
-/// order callers arrived. Used so a full cycle and live sync never read and index the same file
-/// twice at once.
+/// A FIFO mutex for async code: at most one `withLock` body runs at a time. Serializes ingestion so a full cycle and
+/// live sync never index the same file concurrently.
 public actor AsyncMutex {
     private var locked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []

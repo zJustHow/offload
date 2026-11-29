@@ -1,8 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// Every request to a hosted model goes out with the assistant's tools (`ToolingModel`, `Agent.complete`): the model
-/// may look things up and read the screen on the way to its answer, and anything that would change something is refused.
+/// `ToolingModel`/`Agent.complete`: requests to hosted tool-capable models get the assistant's tools, read-only
+/// (lookups and screen reading; changes are refused). Other models get the request unchanged.
 final class ToolingModelTests: XCTestCase {
     var memory: MemoryService!
 
@@ -25,6 +25,15 @@ final class ToolingModelTests: XCTestCase {
     }
 
     // MARK: Native tool calling
+
+    /// A recognition that may call tools gets more time than a plain request, so a few lookups do not time it out.
+    func testTheRecognizerAllowsMoreTimeWhenTheRequestHasTools() {
+        let hosted = NativeMockModel([], isLocal: false)
+        XCTAssertEqual(IntentRecognizer(model: ToolingModel(inner: hosted) { nil }).timeout, IntentRecognizer.toolTimeout)
+        XCTAssertEqual(IntentRecognizer(model: hosted).timeout, IntentRecognizer.plainTimeout)
+        let local = NativeMockModel([], isLocal: true)
+        XCTAssertEqual(IntentRecognizer(model: ToolingModel(inner: local) { nil }).timeout, IntentRecognizer.plainTimeout)
+    }
 
     func testANativeModelLooksSomethingUpAndItsFinalTextIsTheAnswer() async throws {
         let model = NativeMockModel([
@@ -165,7 +174,7 @@ final class ToolingModelTests: XCTestCase {
         }
     }
 
-    /// The steps seen by someone watching one request to `model` (see `Agent.requestEvents`).
+    /// Step events an `Agent.requestEvents` observer sees during one request to `model`.
     func watchedEvents(_ model: LanguageModel) async throws -> [String] {
         let seen = Box<[String]>([])
         let agent = requestAgent(model)
@@ -196,7 +205,7 @@ final class ToolingModelTests: XCTestCase {
     func testARequestNobodyIsWatchingReportsNothing() async throws {
         let seen = Box<[String]>([])
         let watcher: @Sendable (AgentEvent) -> Void = { e in if let d = Self.describe(e) { seen.append(d) } }
-        // Set for another task only: the request below runs outside it, the way a background request does.
+        // The observer is bound only inside this empty scope; the request below runs outside it, like a background one.
         await Agent.$requestEvents.withValue(watcher) { }
         let model = NativeMockModel([ModelReply(text: "", toolCalls: [nativeCall("1", "search_memory", ["query": "x"])]), ModelReply(text: "ok")], isLocal: false)
         let agent = requestAgent(model)

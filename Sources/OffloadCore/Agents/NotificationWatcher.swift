@@ -6,18 +6,16 @@ extension KnowledgeStore {
         try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?, ?)", [.text(key), .text(value)])
     }
 
-    /// The notifications already dealt with, by key (see `StoredNotification.key`), nil before the first poll.
-    /// Only keys still in the system database are kept, so this stays as small as that database.
+    /// Keys (`StoredNotification.key`) of notifications already handled; nil before the first poll. Pruned to keys
+    /// still in the system database, so it never outgrows it.
     public func notificationsSeen() throws -> Set<String>? {
         try metaString("notifications.seen").map { Set($0.split(separator: "\n").map(String.init)) }
     }
     func setNotificationsSeen(_ keys: Set<String>) throws { try setMetaString("notifications.seen", keys.sorted().joined(separator: "\n")) }
 
-    /// Which process is watching the notification centre, and until when. Two watchers (the app and a
-    /// terminal) would decide every notification twice, so a long-running one holds this lease and
-    /// refreshes it every poll; another that finds it held stands aside. A watcher that dies leaves a
-    /// lease that simply runs out.
-    /// Returns nil when `owner` now holds the lease, or the current holder's name when somebody else does.
+    /// Claims or renews the watch lease for `ttl` seconds. Two watchers (app and terminal) would decide every
+    /// notification twice, so a long-running watcher renews the lease each poll and others stand aside; a dead
+    /// watcher's lease expires. Returns nil if `owner` now holds the lease, otherwise the current holder.
     func claimNotificationWatch(owner: String, ttl: TimeInterval, now: Date = Date()) throws -> String? {
         try db.transaction {
             if let held = try notificationWatchLease(now: now), held.owner != owner { return held.owner }
@@ -26,7 +24,7 @@ extension KnowledgeStore {
         }
     }
 
-    /// The holder of the lease and when it runs out, nil when there is none or it has run out.
+    /// Returns the current lease holder and expiry, or nil if none is active.
     func notificationWatchLease(now: Date = Date()) throws -> (owner: String, until: Date)? {
         guard let raw = try metaString("notifications.lease"), let bar = raw.lastIndex(of: "|"),
               let until = Double(raw[raw.index(after: bar)...]), until > Clock.epoch(now) else { return nil }
@@ -39,12 +37,11 @@ extension KnowledgeStore {
         }
     }
 
-    /// Who is watching the notification centre right now, if anyone.
+    /// Returns the current watcher's owner name, if any.
     public func notificationWatcher(now: Date = Date()) throws -> String? { try notificationWatchLease(now: now)?.owner }
 
-    /// Apps the assistant acts on for real: a notification from one of them that no rule skips is offered to the
-    /// user, and what they do about it is logged. Every other app is only watched and logged (the shadow), which
-    /// is how it can be seen what switching one on would do before it is. None until the user chooses.
+    /// Apps whose notifications may lead to offers. All other apps are only logged (shadow mode), which shows what
+    /// enabling one would do. Empty until the user picks apps.
     public func notificationLiveApps() throws -> Set<String> {
         Set((try metaString("notifications.live") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
@@ -52,12 +49,12 @@ extension KnowledgeStore {
         try setMetaString("notifications.live", apps.sorted().joined(separator: ","))
     }
 
-    /// The apps that have sent a notification Offload decided about, for the user to choose among.
+    /// Returns the apps with logged notification decisions, for the app picker.
     public func notificationAppsSeen() throws -> [String] {
         try db.query("SELECT DISTINCT app FROM episodes WHERE origin = 'notification' ORDER BY app", [], { $0.text(0) })
     }
 
-    /// Apps whose notifications are not looked at and not logged at all.
+    /// Apps whose notifications are skipped without being decided or logged.
     public func notificationIgnoredApps() throws -> Set<String> {
         Set((try metaString("notifications.ignored") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
@@ -66,52 +63,49 @@ extension KnowledgeStore {
     }
 }
 
-/// Feeds new entries from the system notification database to the decider in shadow mode: each is
-/// decided and logged, nothing is shown. The decider and the decision log do the thinking; this keeps
-/// track of what it has already dealt with, so a notification is handled once, across runs.
+/// Feeds new rows from the system notification database to the decider in shadow mode (decided and logged, nothing
+/// shown), tracking what was handled so each notification is handled once across runs.
 ///
-///  - What is "already dealt with" is a set of notification identities, not a position in the database:
-///    the system deletes a row when you clear the notification, and later numbers new rows from the
-///    lowest free number, so a position would hide new notifications after a clear.
-///  - The first poll only marks what is there now (and handles nothing), so history from before you
-///    turned this on is not decided. `backfill` looks back that far instead.
-///  - Offload's own notifications, system alerts and apps you ignore are skipped without being logged.
-///    Entries older than `maxAge` are skipped too: after a long sleep a backlog of old notifications is
-///    not worth deciding as if it had just arrived.
-///  - A notification that fails to be decided is skipped once a later one succeeds (one that cannot be
-///    decided must not block the rest), but failures at the end of a batch are retried on the next
-///    poll, so a failing store does not eat notifications.
+///  - Progress is a set of notification keys, not a row position: the system deletes rows when notifications are
+///    cleared and reuses the lowest free row ids, so a position would hide new notifications.
+///  - The first poll only records existing rows as seen, so earlier history is not decided; `backfill` overrides this.
+///  - Offload's own notifications, system alerts, and ignored apps are skipped without logging. Rows older than
+///    `maxAge` are skipped too, so a backlog after sleep is not treated as new.
+///  - A failed notification is skipped once a later one succeeds, so one bad row cannot block the rest; failures at
+///    the end of a batch are retried next poll, so a failing store does not drop notifications.
 public final class NotificationWatcher: @unchecked Sendable {
-    /// Notifications from these are Offload's own and never looked at.
+    /// Offload's own bundle ids; their notifications are always skipped.
     public static let ownApps: Set<String> = ["dev.offload"]
-    /// The system's own alerts (a disk was ejected, …) come with this prefix and are not about anything the assistant does.
+    /// App-id prefix of system alerts (e.g. disk ejected), which are always skipped.
     public static let systemPrefix = "_SYSTEM_CENTER_:"
 
+    /// A notification and the rules decision made for it in this poll.
     public struct Handled: Sendable {
         public var notification: StoredNotification
         public var decision: NotificationDecision
     }
 
+    /// Summary of one poll.
     public struct Report: Sendable {
-        /// First poll: what was already there was marked as seen and nothing was handled.
+        /// True on the first poll, which only marks existing rows as seen.
         public var started = false
         public var handled: [Handled] = []
         public var skippedOld = 0, skippedIgnored = 0, skippedEmpty = 0, alreadyLogged = 0
         public var unreadable = 0
-        /// Another process holds the watch (see `claimNotificationWatch`): nothing was done.
+        /// Holder of the watch lease when another process has it; nothing was done.
         public var heldBy: String?
         public var failures: [String] = []
-        /// More rows were waiting beyond the limit.
+        /// Whether more rows remain beyond `limit`.
         public var more = false
     }
 
     private let reader: NotificationCenterReader
     private let store: KnowledgeStore
     private let decider: NotificationDeciding
-    /// Names this watcher when it holds the lease; nil for one-off use (a single `poll`), which does not.
+    /// Lease owner name; nil for one-off polls, which take no lease.
     public let owner: String?
     public var leaseTTL: TimeInterval = 60
-    /// A notification older than this when it is read is not decided.
+    /// Maximum age, in seconds, of a notification to be decided.
     public var maxAge: TimeInterval = 6 * 3_600
     private var lastSignature: String?
     private let lock = NSLock()
@@ -122,30 +116,30 @@ public final class NotificationWatcher: @unchecked Sendable {
         self.reader = reader; self.store = store; self.decider = decider; self.owner = owner
     }
 
-    /// The apps the user has switched on (see `KnowledgeStore.notificationLiveApps`).
+    /// Returns the user-enabled apps (`KnowledgeStore.notificationLiveApps`).
     public func liveApps() throws -> Set<String> { try store.notificationLiveApps() }
 
-    /// Writes down what a closer look made of a notification the rules let through: that there was nothing to help
-    /// with, or what sort of help was offered. The category only, never what the notification said.
-    /// The kind of help and the predicted task also go in columns of their own (see `KnowledgeStore.setIntent`).
+    /// Logs the recognizer's result for a notification: the help kind or "nothing to help with" in `proposed`, never
+    /// its text, plus the intent columns (`KnowledgeStore.setIntent`).
     public func recordIntent(_ intent: NotificationIntent, for handled: Handled) {
         note(intent.worthHelping ? "offer: \(intent.kind.rawValue)" : "skip: nothing to help with", for: handled)
         try? store.setIntent(id: "notification:" + handled.notification.event.id, intent)
     }
 
-    /// Writes down what was decided about a notification, in a few words: the verdict, never what was said.
+    /// Sets the episode's `proposed` field to a short verdict; never notification content.
     public func note(_ text: String, for handled: Handled) {
         try? store.setProposed(id: "notification:" + handled.notification.event.id, text)
     }
 
-    /// What the personal model (see `PersonalIntentModel`) makes of a notification. nil if it cannot be worked out.
+    /// The personal model's (`PersonalIntentModel`) estimate for a notification.
     public struct Assessment: Sendable, Equatable {
         public var probability: Double
-        /// Whether it has seen enough answers to be relied on.
+        /// Whether the model has enough answers to be relied on (`isReady`).
         public var ready: Bool
         public var examples: Int
     }
 
+    /// Trains the personal model on the current log and scores `event`; nil on failure.
     public func assess(_ event: NotificationEvent) -> Assessment? {
         guard let model = try? store.personalModel(), let features = try? store.personalFeatures(for: event) else { return nil }
         return Assessment(probability: model.probability(features), ready: model.isReady, examples: model.examples)
@@ -155,15 +149,15 @@ public final class NotificationWatcher: @unchecked Sendable {
         try? store.setScore(id: "notification:" + handled.notification.event.id, score)
     }
 
-    /// Whether the user let the personal model decide (see `KnowledgeStore.notificationLearned`).
+    /// Whether the user enabled personal-model decisions (`KnowledgeStore.notificationLearned`).
     public func learnedDecisions() -> Bool { (try? store.notificationLearned()) ?? false }
 
-    /// Gives up the lease (a long-running watcher calls this when it stops).
+    /// Releases the lease if this watcher holds it; called when a long-running watcher stops.
     public func release() { if let owner { try? store.releaseNotificationWatch(owner: owner) } }
 
-    /// Handles what is new. `dry` decides without logging or marking anything as seen.
-    /// `skipIfUnchanged` returns an empty report, without reading, when the database has not been written
-    /// since the last poll that used it (for loops; it never skips when the files cannot be examined).
+    /// Decides up to `limit` new notifications. `dry` decides without logging, marking as seen, or taking the lease.
+    /// `skipIfUnchanged` returns an empty report without reading when the database and WAL are unchanged since the
+    /// last complete poll; it never skips if the files cannot be examined.
     public func poll(
         now: Date = Date(), limit: Int = 50, backfill: TimeInterval? = nil, dry: Bool = false, skipIfUnchanged: Bool = false
     ) async throws -> Report {
@@ -180,7 +174,7 @@ public final class NotificationWatcher: @unchecked Sendable {
         if seen == nil, let backfill { seen = []; oldest = backfill }
         let batch = try reader.read(excluding: seen ?? [], limit: seen == nil ? 0 : limit)
         guard var known = seen else {
-            // First run: what is there now is history.
+            // First run: existing rows are history.
             if !dry { try store.setNotificationsSeen(batch.present); setSignature(signature) }
             report.started = true
             return report
@@ -189,7 +183,7 @@ public final class NotificationWatcher: @unchecked Sendable {
         report.unreadable = batch.unreadable.count
         let ignored = try store.notificationIgnoredApps().union(Self.ownApps)
 
-        var retry: [String] = []        // failures that no later success has covered
+        var retry: [String] = []        // failures not yet followed by a success
         for n in batch.items {
             let e = n.event
             if ignored.contains(e.app) || e.app.hasPrefix(Self.systemPrefix) { report.skippedIgnored += 1; known.insert(n.key); continue }
@@ -202,7 +196,7 @@ public final class NotificationWatcher: @unchecked Sendable {
                     report.alreadyLogged += 1
                 }
                 known.insert(n.key)
-                known.formUnion(retry)  // a success covers the failures before it: they were that notification's problem
+                known.formUnion(retry)  // a later success means the earlier failures were row-specific
                 retry = []
             } catch {
                 report.failures.append("\(e.app): \(error)")
@@ -210,8 +204,7 @@ public final class NotificationWatcher: @unchecked Sendable {
             }
         }
         known.formUnion(batch.unreadable)
-        // Failures with nothing after them were never added, so they are tried again next time.
-        // Keys of the rows we have seen on earlier polls need only be remembered while the system still holds them.
+        // Trailing failures are not marked seen, so they are retried. Keys are kept only while their rows exist.
         if !dry {
             try store.setNotificationsSeen(known.intersection(batch.present))
             setSignature(report.more || !retry.isEmpty ? nil : signature)

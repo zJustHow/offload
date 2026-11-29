@@ -50,9 +50,8 @@ final class DraftStyleTests: XCTestCase {
     }
 
     func testTheInstructionGuidesRetrievalToo() async throws {
-        // The screen says nothing about the lease; the instruction asks for a fact from it. A store
-        // with a single excerpt returns it for any query, so Friday gets enough excerpts of its own
-        // to fill every slot: the lease only appears if the instruction steers the search to it.
+        // The screen mentions only Friday; the instruction asks for a lease fact. Six Friday items fill every excerpt
+        // slot (a lone excerpt would match any query), so the lease appears only if the instruction steers retrieval.
         let indexer = Indexer(store: store, embedder: HashingEmbedder())
         for i in 0..<6 {
             try store.upsertItem(ItemRecord(id: "fri\(i)", bucket: "b", kind: .file, uri: "/docs/friday\(i).md", title: "Friday \(i)", itemDate: nil, fingerprint: "f\(i)", verdict: .survivor, trust: .authored))
@@ -79,7 +78,7 @@ final class DraftStyleTests: XCTestCase {
         let d = try await drafter.draft(visibleText: "", screenshot: Data([1, 2, 3]), instruction: "send the Alvarez deposit reference")
         XCTAssertEqual(d.usedItems.first, "lease", "no text on screen: the instruction alone is the query")
         XCTAssertTrue(seen.value[0].contains("(see the screenshot)"))
-        // A blank instruction is no instruction.
+        // A blank instruction is ignored.
         _ = try await drafter.draft(visibleText: "Alvarez: hello", instruction: "   ")
         XCTAssertFalse(seen.value[1].contains("The user's instruction"))
     }
@@ -116,7 +115,7 @@ final class DraftStyleTests: XCTestCase {
         XCTAssertTrue(try WritingStyle.createIfNeeded(at: file, store: store))
         XCTAssertNotNil(WritingStyle.read(at: file))
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600, "the user's own messages: theirs to read only")
-        // An existing file, even one the user emptied on purpose, is never overwritten.
+        // An existing file is never overwritten, even one the user emptied.
         try "".write(to: file, atomically: true, encoding: .utf8)
         XCTAssertFalse(try WritingStyle.createIfNeeded(at: file, store: store))
         XCTAssertNil(WritingStyle.read(at: file))

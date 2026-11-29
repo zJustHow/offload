@@ -27,8 +27,8 @@ public struct RetrievalEval {
 
     public init() {}
 
-    /// Runs every config over the corpus. Documents are indexed once per distinct
-    /// (embedder, bigrams) pair and shared between the modes that use them.
+    /// Runs every config over the corpus. Documents are indexed once per distinct (embedder, bigrams) pair and shared
+    /// across modes.
     public func run(
         docs: [EvalCorpus.Doc] = EvalCorpus.docs,
         queries: [EvalCorpus.Query] = EvalCorpus.queries,
@@ -85,7 +85,7 @@ public struct RetrievalEval {
         return rows
     }
 
-    /// A plain-text table of overall and per-category MRR / Recall@3.
+    /// Formats rows as a plain-text table: overall MRR, Recall@3, and Recall@5, and per-category MRR and Recall@3.
     public static func format(_ rows: [Row]) -> String {
         let cats = EvalCorpus.Category.allCases
         func pct(_ x: Double) -> String { String(format: "%5.2f", x) }

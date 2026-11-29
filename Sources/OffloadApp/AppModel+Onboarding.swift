@@ -18,7 +18,7 @@ extension AppModel {
         permissionTask?.cancel()
         permissionTask = Task { @MainActor [weak self] in
             await self?.refreshModels(m)
-            // The permission pages follow what the user does in System Settings, live.
+            // Re-checks permissions every second while the guide is open, so its rows track System Settings live.
             while !Task.isCancelled, self?.onboarding === m {
                 await self?.refreshPermissions(m)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -74,16 +74,15 @@ extension AppModel {
         return m
     }
 
-    /// Opens ChatGPT or Claude with the question that gets them to write down what they remember about the user,
-    /// for the user to paste back as their personal summary. The question also goes on the clipboard, in case the
-    /// site does not fill it in.
+    /// Opens ChatGPT or Claude with `UserProfile.memoryQuestion` filled in, so the user can paste the answer back as
+    /// their personal summary. Also copies the question, in case the site does not prefill it.
     func askForMemory(from assistant: String) {
         let pb = NSPasteboard.general
         pb.clearContents(); pb.setString(UserProfile.memoryQuestion, forType: .string)
         if let url = UserProfile.memoryQuestionURL(for: assistant) { openURL(url) }
     }
 
-    /// Adds the personal summary written during the first-run guide to the profile.
+    /// Saves the personal summary pasted in the first-run guide to the profile, replacing any earlier one.
     func saveSummary(_ text: String) {
         let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
         update { $0.profile.summary = summary }
@@ -95,7 +94,7 @@ extension AppModel {
         showHome()
     }
 
-    // MARK: Data for the screens
+    // MARK: - Data for the guide's screens
 
     func sourceOptions() -> [SourceOption] {
         let c = config
@@ -158,7 +157,7 @@ extension AppModel {
         ollamaModels = ol
     }
 
-    /// Which option the saved configuration corresponds to.
+    /// Returns the model option ID that matches the saved assistant configuration.
     func currentModelChoice() -> String {
         switch config.assistant.provider {
         case .claudeCLI: return "claude"
@@ -176,7 +175,7 @@ extension AppModel {
         case "local": profile = ModelProfile(provider: .openaiCompatible, baseURL: "http://localhost:11434/v1", model: ollamaModels.first ?? "")
         default: profile = .apple
         }
-        // Reading uses no model; this is the model that answers and acts.
+        // Only the assistant model is set: indexing uses no model.
         update { $0.assistant = profile }
     }
 
@@ -189,7 +188,7 @@ extension AppModel {
         return models.compactMap { $0["name"] as? String }
     }
 
-    // MARK: Pickers
+    // MARK: - Pickers
 
     func pickFolders(then done: @escaping () -> Void) {
         let p = NSOpenPanel()

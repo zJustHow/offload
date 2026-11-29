@@ -1,18 +1,18 @@
 import Foundation
 
+/// An indexed item with its full text, as returned by `MemoryService.item(id:)`.
 public struct ItemView: Sendable {
     public var id: String
     public var title: String
     public var kind: SourceKind
     public var uri: String
     public var date: Date?
-    /// The original text, already redacted by `PIIScan` before it was indexed.
+    /// Original text, redacted by `PIIScan` at ingestion.
     public var rawText: String
 }
 
-/// The single doorway through which assistants read memory: hybrid search over everything read,
-/// and the original text behind a result. Raw excerpts are returned to every caller; what
-/// protects them is the `PIIScan.redact` pass applied before they were indexed.
+/// Sole read interface to memory for assistants: hybrid search and the original text behind a result. Raw excerpts
+/// go to every caller; their protection is the `PIIScan.redact` pass applied at ingestion.
 public final class MemoryService: @unchecked Sendable {
     public let store: KnowledgeStore
     public let searcher: HybridSearcher
@@ -31,13 +31,12 @@ public final class MemoryService: @unchecked Sendable {
         return ItemView(id: it.id, title: it.title, kind: it.kind, uri: it.uri, date: it.itemDate, rawText: raw)
     }
 
-    /// The only file paths an assistant may ask the OS to open: originals Offload itself indexed.
+    /// Returns whether `uri` is an indexed original; assistants may open only these paths.
     public func isKnownSource(uri: String) throws -> Bool {
         try (store.db.scalarInt("SELECT COUNT(*) FROM items WHERE uri = ? AND verdict = 'survivor'", [.text(uri)]) ?? 0) > 0
     }
 
-    /// Search hits rendered for a prompt or tool result, with the provenance an assistant needs to
-    /// go and look at the original.
+    /// Renders hits for a prompt or tool result, numbered and with item ids for follow-up reads, up to `maxChars`.
     public static func render(_ hits: [SearchHit], maxChars: Int = 6_000) -> String {
         var out = ""
         for (i, h) in hits.enumerated() {

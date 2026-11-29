@@ -3,9 +3,8 @@ import Foundation
 public struct ApprovalRequest: Sendable {
     public var call: ToolCall
     public var spec: ToolSpec
-    /// What would happen, in one line, as it is shown to the user.
+    /// One line shown to the user, including the model's reason.
     public var description: String
-    /// Why the user is being asked.
     public var reason: String
 }
 
@@ -13,30 +12,29 @@ public struct ToolResult: Sendable {
     public enum Outcome: Sendable, Equatable {
         case ran
         case failed
-        /// The user said no.
+        /// The user declined, or there was no approver.
         case declined
-        /// Policy refused it; the tool never ran.
+        /// Refused by policy; the tool never ran.
         case denied(String)
-        /// The arguments did not fit the tool's schema.
+        /// Failed schema validation or preflight.
         case invalid
         case unknown
     }
     public var call: ToolCall
     public var output: ToolOutput
     public var outcome: Outcome
-    /// Whether the user was asked about it.
     public var asked: Bool
 }
 
-/// The path every tool call takes, whoever made it (the agent loop or an MCP client):
+/// The single path for every tool call (agent loop or MCP client):
 ///
-///     look up → repair and check arguments → pre-hooks → permission → approval → run → post-hooks
+///     look up → repair and validate arguments → pre-hooks → preflight → permission → approval → run → post-hooks
 ///
-/// Nothing runs without passing the permission step, and a refusal is an ordinary tool result, so a
-/// model sees "denied" and can choose another way.
+/// Refusals are ordinary tool results ("denied: …") so the model can try another way. `policy` and `readOnlyOnly`
+/// are locked because they change mid-run.
 public final class ToolDispatcher: @unchecked Sendable {
     public typealias Approver = @Sendable (ApprovalRequest) async -> Bool
-    /// An extra reason to ask that the call's own tier does not capture. Only ever *adds* a question.
+    /// An extra reason to ask; can only turn an allow into an ask.
     public typealias Backstop = @Sendable (ToolCall, ToolSpec) -> String?
 
     public let registry: ToolRegistry
@@ -61,13 +59,13 @@ public final class ToolDispatcher: @unchecked Sendable {
         set { lock.lock(); _policy = newValue; lock.unlock() }
     }
 
-    /// While true, only read-only tools run: the assistant is planning and has not been cleared to act.
+    /// While true (planning, before plan approval), only read-only tools run.
     public var readOnlyOnly: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _readOnlyOnly }
         set { lock.lock(); _readOnlyOnly = newValue; lock.unlock() }
     }
 
-    /// Why a tool that changes things is refused while `readOnlyOnly` is on, given its name. Planning, unless set.
+    /// Refusal text, given the tool name, while `readOnlyOnly` is set.
     public var readOnlyReason: @Sendable (String) -> String = { "planning only: '\($0)' can change things, so it waits until the plan is approved" }
 
     public func dispatch(_ requested: ToolCall) async -> ToolResult {
@@ -94,7 +92,7 @@ public final class ToolDispatcher: @unchecked Sendable {
         var call = requested
         call.name = spec.name
 
-        // The "irreversible" flag is part of the protocol with the model, not of the tool.
+        // `irreversible` belongs to the model protocol, not the tool.
         if let flag = call.arguments.removeValue(forKey: ToolSpec.irreversibleFlag) { call.declaredIrreversible = call.declaredIrreversible || flag.asBool == true }
 
         call.arguments = SchemaCheck.coerce(call.arguments, to: spec.inputSchema)
@@ -103,7 +101,7 @@ public final class ToolDispatcher: @unchecked Sendable {
             return finish(call, spec.tier, .error("invalid arguments: " + problems.joined(separator: "; ")), .invalid)
         }
 
-        // Pre-hooks: combine. Deny beats ask; argument rewrites chain; messages accumulate.
+        // Deny beats ask; argument rewrites chain; messages accumulate.
         var hookOverride: PermissionOverride?
         var hookReason: String?
         var hookMessages: [String] = []

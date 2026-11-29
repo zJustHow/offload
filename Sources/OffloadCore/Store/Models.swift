@@ -5,20 +5,19 @@ public enum SourceKind: String, Codable, Sendable, CaseIterable {
     case file, image, note, chat, mail, calendar
 }
 
-/// Whose words an item holds. Saved material (screenshots, downloaded PDFs) is mostly about other
-/// people; the user's own writing is the strongest evidence of who they are.
+/// Whose words an item holds; the user's own writing is the strongest evidence about them.
 public enum Trust: String, Codable, Sendable {
-    case authored        // the user wrote it (notes, drafts, documents they authored)
-    case correspondence  // mail / chat conversations
+    case authored        // written by the user
+    case correspondence  // mail and chat
     case schedule        // calendar snapshots
-    case saved           // material the user kept but did not author
+    case saved           // kept, not written, by the user
 }
 
-/// What reading an item came to. Nothing judges an item's content: everything with text is indexed.
+/// The outcome of reading an item. Content is not judged: anything with text is indexed.
 public enum Verdict: String, Codable, Sendable {
     case survivor   // read and indexed
-    case junk       // nothing to index (no text, or too little)
-    case failed     // could not be read (retryable)
+    case junk       // too little text
+    case failed     // unreadable; retried
 }
 
 public struct ItemRecord: Sendable, Equatable {
@@ -47,7 +46,7 @@ public struct ItemRecord: Sendable, Equatable {
     }
 }
 
-/// A piece of raw (already privacy-filtered) text that is indexed for retrieval.
+/// A piece of an item's PII-redacted text.
 public struct ChunkRecord: Sendable, Equatable {
     public var id: Int64
     public var itemID: String
@@ -58,8 +57,7 @@ public struct ChunkRecord: Sendable, Equatable {
     }
 }
 
-/// A vector tagged with the embedding space it lives in. Vectors from different spaces are never
-/// compared (a per-language model, for example, has one space per language).
+/// A vector tagged with its embedding space; vectors from different spaces are never compared.
 public struct EmbeddedVector: Sendable, Equatable {
     public let space: String
     public let values: [Float]

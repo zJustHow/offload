@@ -2,8 +2,7 @@ import XCTest
 import AppKit
 @testable import OffloadUI
 
-/// The steps the assistant is taking, live in the notch: the one in progress as the caption, the ones before it
-/// trailing underneath.
+/// Live agent steps in the notch: the step in progress is the caption, earlier steps form a trail below it.
 @MainActor
 final class NotchStepsTests: XCTestCase {
     private func working() -> NotchModel {
@@ -49,14 +48,14 @@ final class NotchStepsTests: XCTestCase {
         XCTAssertEqual(m.activity.count, 1)
         XCTAssertEqual(m.activity[0].count, 3)
         XCTAssertEqual(NotchView.caption(m.activity[0]), "Looking at the screen ×3")
-        // A failed attempt is its own row: trying again after it is not more of the same.
+        // A failed step is not merged with a retry of the same step.
         m.beginStep("Clicking"); m.endStep(failed: true)
         m.beginStep("Clicking")
         XCTAssertEqual(m.activity.map(\.title), ["Looking at the screen", "Clicking", "Clicking"])
     }
 
     func testANewStepEndsTheOneBefore() {
-        // Events can arrive late: a new step means the previous one is over, even if its end has not arrived.
+        // Events can arrive late: a new step ends the previous one even if its end event has not arrived.
         let m = working()
         m.beginStep("Opening Mail")
         m.beginStep("Clicking")
@@ -112,7 +111,7 @@ final class NotchStepsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(o.last ?? 0, 0.3, "still readable")
     }
 
-    // MARK: Work the app started itself (a double tap)
+    // MARK: - Work started by the app (double tap)
 
     func testWorkTheAppStartsOpensOnTheStepsNotTheNotch() {
         let m = NotchModel()
@@ -166,7 +165,7 @@ final class NotchStepsTests: XCTestCase {
 }
 
 extension NotchRenderTests {
-    /// The live steps are drawn in white and gray like everything else, inside their surface.
+    /// Live steps render inside the surface in black, white and gray only, with every trail row drawn.
     func testLiveStepsAreDrawnInsideTheSurfaceInBlackWhiteAndGray() throws {
         let m = NotchModel(); m.present(); m.input = "x"; m.submit()
         m.beginStep("Searching your memory for “lease”", symbol: "magnifyingglass"); m.endStep()
@@ -179,7 +178,7 @@ extension NotchRenderTests {
         XCTAssertLessThanOrEqual(surface.height + 40, NotchView.canvas.height)
         let w = Int(NotchView.canvas.width), h = Int(NotchView.canvas.height)
         XCTAssertLessThan(colorfulness(img, rows: stride(from: 0, to: h, by: 3), xRange: 0...(w - 1), step: 3, allowingLumen: true), 0.02)
-        // Something is drawn on each trail row, below the caption.
+        // Each trail row below the caption has visible ink.
         let left = Int((NotchView.canvas.width - surface.width) / 2) + 20
         func ink(_ rows: ClosedRange<Int>) -> Int {
             var n = 0

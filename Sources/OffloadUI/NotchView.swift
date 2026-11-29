@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// The assistant that lives in the notch. It grows out of the notch's own silhouette and shrinks back
-/// when it is done. It is black, white and gray: no colored glow, no accent colors. The exception is
-/// the caret's faint light (`Lumen`), on the text caret (`GlowCaret`, drawn by AppKit outside this
-/// view), the breathing dot and the lit letters of the shimmering status.
+/// The notch assistant's surface. It grows out of the hardware notch's silhouette and retracts into it. Black, white
+/// and gray only; the one exception is `Lumen`'s faint light on the breathing dot, the shimmering status, and the
+/// caret (`GlowCaret`, drawn by AppKit outside this view).
 public struct NotchView: View {
     @ObservedObject var model: NotchModel
     let geometry: NotchGeometry
-    /// A fixed animation clock for still renders; nil means "use the real clock".
+    /// Fixed animation clock for still renders; nil uses the real clock and live controls.
     var fixedPhase: Double?
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -32,41 +31,37 @@ public struct NotchView: View {
             checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count)
     }
 
-    /// Where the surface sits in the panel (top-left origin): centered, against the top edge, plus a
-    /// little slack around it. Computed from the layout rather than measured, so it is right from the
-    /// first frame and never depends on SwiftUI reporting a preference back.
+    /// The clickable area in the panel (top-left origin): the surface, centered against the top edge, plus slack.
+    /// Computed from the layout rather than measured, so it is correct from the first frame without a preference.
     static func interactiveRect(model: NotchModel, geometry: NotchGeometry) -> CGRect {
         guard model.phase != .hidden else { return .zero }
         let s = surfaceSize(model: model, geometry: geometry)
         return CGRect(x: (canvas.width - s.width) / 2, y: 0, width: s.width, height: s.height).insetBy(dx: -24, dy: -8)
     }
-    /// The open surface dissolves from black into frosted glass along its bottom edge.
+    /// 1 when the surface fades from black into glass along its bottom edge.
     private var fade: Double { NotchLayout.fadesToGlass(phase: phase) ? 1 : 0 }
-    /// Content keeps the same distance from the surface's straight sides on every notch.
+    /// Horizontal content inset from the surface's straight sides.
     private var sideInset: CGFloat { NotchLayout.sideInset(phase: phase, notchHeight: geometry.height) }
     private var shape: NotchShape { let r = NotchLayout.radii(phase: phase, notchHeight: geometry.height); return NotchShape(topRadius: r.top, bottomRadius: r.bottom) }
 
     private var visible: Bool { phase != .hidden }
-    /// Opening and morphing use one spring; closing uses a curve that ends without a bounce.
+    /// A spring for opening and morphing, a bounce-free curve for closing; short eases under Reduce Motion.
     private var morph: Animation {
         if reduceMotion { return visible ? .easeInOut(duration: 0.24) : .easeOut(duration: 0.18) }
         return visible ? IntelligenceStyle.notchSpring : IntelligenceStyle.notchRetract
     }
 
-    /// The surface is never removed. When hidden it is exactly the hardware notch (its size and its
-    /// corner), so opening swells out of the real cutout and closing retracts back into it, the way a
-    /// physical shape would, rather than fading in and out on top of it. The panel orders out once the
-    /// retract has played (see `NotchWindowController`). Without a hardware notch there is nothing to
-    /// hide in, so there the shape also fades as it shrinks.
+    /// The surface is never removed: when hidden it matches the hardware notch's size and corners, so it opens out of
+    /// the cutout and retracts into it instead of fading. The panel orders out after the retract
+    /// (`NotchWindowController`). Without a hardware notch the shape also fades as it shrinks.
     public var body: some View {
         ZStack(alignment: .top) {
             NotchSurface(shape: shape, fade: fade, shadowOpacity: visible ? 0.55 : 0)
                 .opacity(visible || geometry.hasHardwareNotch ? 1 : 0)
             ZStack(alignment: .top) {
                 if visible {
-                    // Laid out at its own size and clipped by the moving shape, so text never reflows while
-                    // the surface grows or shrinks. A view being removed keeps its last frame, so on close
-                    // the content dissolves as it was, while the shape draws it back into the notch.
+                    // Laid out at the target size and clipped by the animating shape, so text does not reflow
+                    // during the morph. On close the removed view keeps its last frame and dissolves in place.
                     content
                         .padding(.top, geometry.height + 8).padding(.horizontal, sideInset).padding(.bottom, 14)
                         .frame(width: size.width, height: size.height, alignment: .top)
@@ -78,10 +73,9 @@ public struct NotchView: View {
             .clipShape(shape)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        // The whole notch sits a touch smaller while tucked in, so it reads as being drawn into the cutout.
+        // Slightly smaller while hidden, so the retract reads as being drawn into the cutout.
         .scaleEffect(reduceMotion || visible || !geometry.hasHardwareNotch ? 1 : 0.94, anchor: .top)
         .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
-        // Reduce Motion: surfaces still change size and content, but with a quick ease, not a spring.
         .animation(fixedPhase != nil ? nil : morph, value: phase)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.activity)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.checklist)
@@ -90,17 +84,16 @@ public struct NotchView: View {
         .onAppear { if phase == .input || (phase == .question && model.options.isEmpty) { focused = true } }
     }
 
-    /// Content arriving out of the notch and dissolving back into it: a blur, a fade and a slight
-    /// top-anchored scale, timed by the surface's own spring or retract curve.
+    /// Content transition in and out of the notch: blur, fade and a slight top-anchored scale, timed by `morph`.
     private static let dissolve = AnyTransition.modifier(
         active: NotchDissolve(blur: 7, opacity: 0, scale: 0.97), identity: NotchDissolve(blur: 0, opacity: 1, scale: 1))
 
-    /// Still renders (previews, tests) capture a view the instant it is inserted, when a transition
-    /// would still hold it at zero opacity; they get no transition at all.
+    /// Returns `t`, `.opacity` under Reduce Motion, or no transition for still renders, which capture the view on
+    /// insertion while a transition would still hold it at zero opacity.
     private func still(_ t: AnyTransition) -> AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : t }
-    private var contentTransition: AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : AnyTransition(.blurReplace) }   // Apple's "replace" cross-fade through a blur
+    private var contentTransition: AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : AnyTransition(.blurReplace) }   // cross-fade through a blur
 
-    // MARK: content per phase
+    // MARK: - Content per phase
 
     @ViewBuilder private var content: some View {
         switch phase {
@@ -116,10 +109,8 @@ public struct NotchView: View {
         }
     }
 
-    /// Spotlight's field: the surface itself is the field, with the text straight on the black-to-glass
-    /// fade (no box of its own, which would cut across the fade) and the send arrow as a bare glyph at
-    /// the end, like Spotlight's microphone. There is no mode to pick: the assistant works out from the
-    /// words whether to answer, draft a reply or act.
+    /// A Spotlight-style field: text sits directly on the surface (a box would cut across the glass fade), with the
+    /// send arrow as a bare trailing glyph. There are no modes; the assistant decides from the text what to do.
     private var inputRow: some View {
         let placeholder = Self.placeholder
         let canSend = !model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -141,7 +132,8 @@ public struct NotchView: View {
         .padding(.leading, 6).padding(.trailing, 4).frame(height: 46)
     }
 
-    /// A source's file name, cut in the middle when long, so a few capsules and the buttons fit on one row.
+    /// Returns the last path component, truncated in the middle to `limit` characters so source capsules and the
+    /// buttons fit on one row.
     static func shortName(_ source: String, limit: Int = 20) -> String {
         let name = source.split(separator: "/").last.map(String.init) ?? source
         guard name.count > limit else { return name }
@@ -160,15 +152,15 @@ public struct NotchView: View {
         }
     }
 
-    /// What the assistant is doing right now, in a few words, with the steps before it trailing off underneath:
-    /// newest first, each a little fainter, marked when it did not work. Between steps it is thinking.
+    /// The current step as a shimmering caption ("Thinking…" between steps), with earlier steps trailing underneath,
+    /// newest first and progressively fainter, then the checklist.
     private var working: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 12) {
                 ThinkingDot(size: 11, phase: fixedPhase)
                 let caption = model.currentStep.map(Self.caption) ?? "Thinking…"
                 ShimmerText(caption, phase: fixedPhase).lineLimit(1)
-                    .id(caption)                       // a new step replaces the caption through a blur, not a jump
+                    .id(caption)                       // a new caption replaces the old through a blur
                     .transition(contentTransition)
                     .accessibilityLabel(model.currentStep.map { "Now: \(Self.caption($0))" } ?? "Thinking")
                 Spacer(minLength: 8)
@@ -184,15 +176,15 @@ public struct NotchView: View {
         }
     }
 
-    /// A step's title, with how many times in a row it was done.
+    /// Returns the step's title, with "×N" when repeated.
     static func caption(_ step: NotchModel.Step) -> String { step.count > 1 ? "\(step.title) ×\(step.count)" : step.title }
 
-    /// The faintness of a trail row: the step just before the current one is the clearest.
+    /// Returns a trail row's opacity; `age` 0 (the most recent) is the most opaque, with a floor of 0.3.
     static func trailOpacity(age: Int) -> Double { max(0.3, 0.62 - 0.14 * Double(age)) }
 
     private func stepRow(_ step: NotchModel.Step, age: Int) -> some View {
         let opacity = Self.trailOpacity(age: age)
-        // As wide as the dot and as far from the text, so the symbols line up under it and the titles under the caption.
+        // Symbol width and spacing match the dot's, so symbols align under it and titles under the caption.
         return HStack(spacing: 12) {
             Image(systemName: step.state == .failed ? "exclamationmark.circle" : step.symbol)
                 .font(.system(size: 10, weight: .medium)).frame(width: 11)
@@ -216,7 +208,7 @@ public struct NotchView: View {
         return words
     }
 
-    /// The assistant's own checklist, when it keeps one: done, in progress, still to do.
+    /// The assistant's checklist, if any: done items struck through, the active one brightest.
     @ViewBuilder private var checklistRows: some View {
         let rows = model.visibleChecklist
         if !rows.isEmpty {
@@ -274,8 +266,7 @@ public struct NotchView: View {
         }
     }
 
-    /// A question from the assistant while it works: answer buttons when it has a few likely answers,
-    /// and always a field to type something else.
+    /// A question from the assistant: optional answer buttons, plus a text field for a free-form answer.
     private var questionView: some View {
         VStack(alignment: .leading, spacing: 9) {
             Label("A question", systemImage: "questionmark.bubble.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
@@ -306,17 +297,17 @@ public struct NotchView: View {
     private var answer: some View {
         VStack(alignment: .leading, spacing: 8) {
             let text = Text(model.answer).font(.system(size: NotchLayout.answerFontSize)).lineSpacing(NotchLayout.answerLineSpacing).foregroundStyle(Theme.text)
-            // The card grows to fit the answer up to its maximum height; only an answer taller than that
-            // scrolls (and `ImageRenderer` cannot draw a scroll view for stills).
+            // The surface grows to fit the answer up to its maximum height; only taller answers scroll. Stills never
+            // scroll because `ImageRenderer` cannot draw a scroll view.
             if NotchLayout.answerScrolls(model.answer, notch: geometry.rect.size) && fixedPhase == nil {
-                // The text fades out above the footer, and the padding lets the last line scroll clear of the fade.
+                // Text fades out above the footer; the bottom padding lets the last line scroll clear of the fade.
                 ScrollView { text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16) }
                     .mask(LinearGradient(stops: GlassFade.textStops(), startPoint: .top, endPoint: .bottom))
             } else {
                 text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 6) {
-                // A draft's buttons need the room, so it shows fewer sources.
+                // Drafts show fewer sources to leave room for Copy and Insert.
                 ForEach(Array(model.sources.prefix(model.isDraft ? 2 : 3).enumerated()), id: \.offset) { _, s in
                     let name = Self.shortName(s)
                     Text(name).font(.system(size: 10)).lineLimit(1)
@@ -329,12 +320,12 @@ public struct NotchView: View {
                     Button("Insert") { model.insertDraft() }.buttonStyle(NotchButton(prominent: true))
                         .accessibilityHint("Pastes the draft into the field you were using. It is not sent.")
                 }
-                Button("Done") { model.dismiss() }.buttonStyle(NotchButton(prominent: false))   // always there, with or without sources
+                Button("Done") { model.dismiss() }.buttonStyle(NotchButton(prominent: false))
             }
         }
     }
 
-    /// The assistant noticed something and asks whether to help. Nothing happens unless the user says so.
+    /// An offer of help with a `Prompt`. Nothing happens unless the user accepts.
     private var promptView: some View {
         let p = model.prompt
         return VStack(alignment: .leading, spacing: 9) {
@@ -380,7 +371,7 @@ private struct NotchDissolve: ViewModifier {
     }
 }
 
-/// The notch's buttons are ChatGPT's: a white pill for the one thing to press, an outlined pill for the rest.
+/// Notch button: a white pill when `prominent`, otherwise an outlined pill.
 struct NotchButton: ButtonStyle {
     var prominent: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -398,8 +389,7 @@ struct NotchButton: ButtonStyle {
     }
 }
 
-/// A bare glyph button, in the style of Spotlight's microphone: a thin light-gray symbol with no
-/// circle or outline around it. Bright when it can be pressed, dim when there is nothing to do.
+/// A bare glyph button like Spotlight's microphone: a light-gray symbol with no outline, dimmed when disabled.
 struct NotchGlyphButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {

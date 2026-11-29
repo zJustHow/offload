@@ -18,7 +18,7 @@ final class MCPClientTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: base) }
 
-    /// A manager wired straight to this app's own MCP server, no process involved.
+    /// A manager connected in-process to this app's own MCP server over a loopback transport.
     func loopbackManager(name: String = "kb", timeout: Double = 5, extra: [MCPServerConfig] = [], documents: Bool = false) -> (MCPClientManager, Box<[MCPLoopbackTransport]>) {
         let server = MCPServer(memory: memory)
         let handler: @Sendable (String) async -> String?
@@ -56,7 +56,7 @@ final class MCPClientTests: XCTestCase {
         await manager.shutdown()
     }
 
-    /// A server that offers documents as well as tools (this app's own server offers none any more).
+    /// Wraps `server` to also offer MCP resources, which Offload's own server does not.
     static func withDocuments(_ server: MCPServer) -> @Sendable (String) async -> String? {
         { line in
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let method = obj["method"] as? String, let id = obj["id"]
@@ -270,7 +270,7 @@ final class MCPClientTests: XCTestCase {
         XCTAssertTrue(agentSettings.mcpServers.isEmpty, "an old config without the key still decodes")
     }
 
-    // MARK: Our server's new surface
+    // MARK: Offload's server surface
 
     func testTheServerOffersReadItemAndNoDocuments() async throws {
         let s = MCPServer(memory: memory)
@@ -283,7 +283,7 @@ final class MCPClientTests: XCTestCase {
         let itemText = (((item["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         XCTAssertTrue(itemText.contains("LD-55821"))
 
-        // The notes of the knowledge base used to be resources; there is no knowledge base, so there are none.
+        // No resources: `resources/list` is method-not-found and the capability is not announced.
         let list = try await call(#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)
         XCTAssertEqual((list["error"] as? [String: Any])?["code"] as? Int, -32601)
         let initialize = try await call(#"{"jsonrpc":"2.0","id":5,"method":"initialize","params":{}}"#)
@@ -298,7 +298,7 @@ final class MCPClientTests: XCTestCase {
         let listed = await s.handle(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         let list = try XCTUnwrap(listed)
         XCTAssertTrue(list.contains(#""readOnlyHint":true"#))
-        // Even if someone registered a tool that acts, the server's policy would refuse to run it.
+        // A non-read-only tool registered anyway is refused by the server's policy.
         let (act, probe) = probeTool("press", tier: .act)
         s.registry.register(act)
         let called = await s.handle(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"press","arguments":{"text":"x"}}}"#)

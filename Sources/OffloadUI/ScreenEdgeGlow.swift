@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The glow around the whole display, shown while the assistant is operating the Mac so there is
-/// never any doubt about who has the mouse.
+/// The whole-display glow shown while the assistant operates the Mac, a safety signal of who controls the mouse.
+/// Never hit-tested; a non-nil `phase` renders a still frame.
 public struct ScreenEdgeGlowView: View {
     var visible: Bool
     var phase: Double?

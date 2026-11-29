@@ -1,16 +1,15 @@
 import Foundation
 
+/// A drafted reply and the ids of the items retrieved for it.
 public struct Draft: Sendable {
     public var text: String
     public var usedItems: [String]
 }
 
-/// Drafts the reply the user would have written, for the conversation visible on screen.
+/// Drafts the user's reply to the conversation on screen.
 ///
-/// The visible conversation is used as a search query: the hybrid retriever returns the few raw
-/// excerpts that matter (the booking reference, the exact amount, what was agreed), so the request
-/// stays small however much has been read. Who the user is comes from their profile. The result is
-/// text only; sending is the user's job.
+/// The visible text (plus any instruction) is the search query, so the prompt holds only a few relevant excerpts
+/// regardless of index size, alongside the profile and writing samples. Returns text only; the user sends it.
 public final class ReplyDrafter: @unchecked Sendable {
     private let memory: MemoryService
     private let model: LanguageModel
@@ -21,15 +20,16 @@ public final class ReplyDrafter: @unchecked Sendable {
         self.memory = memory; self.model = model; self.writingStyle = writingStyle; self.profile = profile
     }
 
+    /// Drafts a reply from `visibleText` and/or `screenshot` (attached only if the model has vision), following the
+    /// optional `instruction`. Throws if there is nothing to reply to or the draft is empty.
     public func draft(visibleText: String, screenshot: Data? = nil, instruction: String? = nil) async throws -> Draft {
         let visible = String(visibleText.trimmingCharacters(in: .whitespacesAndNewlines).suffix(3_500))
         guard !visible.isEmpty || screenshot != nil else { throw LLMError.badResponse("nothing visible to reply to") }
 
         let instruction = instruction.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
 
-        // Newest messages sit at the bottom of the screen, so the tail makes the best query. The
-        // user's instruction joins it: "include the deposit reference" names a fact the screen
-        // may not mention, and it goes first so a long conversation cannot crowd it out.
+        // Query = instruction + tail of the visible text (newest messages are at the bottom). The instruction can name
+        // facts the screen lacks and goes first so a long conversation cannot crowd it out.
         let query = [instruction, visible.isEmpty ? nil : String(visible.suffix(900))].compactMap { $0 }.joined(separator: "\n")
         var opts = SearchOptions()
         opts.limit = 5
@@ -38,7 +38,7 @@ public final class ReplyDrafter: @unchecked Sendable {
 
         let budget = model.capabilities.contextChars
         var sections: [String] = []
-        // The user's own words about themselves come first: their name and how they sign are what a reply needs most often.
+        // Profile first: name and sign-off are what replies need most often.
         if let about = profile.promptSection { sections.append("## The user's profile\n" + about) }
         if !excerpts.isEmpty {
             sections.append("## Relevant excerpts from the user's own files and messages\n" + MemoryService.render(excerpts, maxChars: max(800, budget / 5)))
@@ -66,7 +66,7 @@ public final class ReplyDrafter: @unchecked Sendable {
         return Draft(text: text, usedItems: excerpts.compactMap(\.itemID))
     }
 
-    /// Models like to add "Here's a draft:" and wrap the reply in quotes or fences.
+    /// Strips code fences, a "Here's a draft:"-style preface, and surrounding quotes.
     static func clean(_ raw: String) -> String {
         var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.hasPrefix("```") {

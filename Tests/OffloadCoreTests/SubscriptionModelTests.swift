@@ -113,7 +113,7 @@ final class SubscriptionModelTests: XCTestCase {
         XCTAssertNil(Subprocess.locate("definitely-not-a-real-binary-\(UUID().uuidString)"))
     }
 
-    // MARK: Opt-in live check (spends a few tokens of the user's subscription)
+    // MARK: Live (OFFLOAD_LIVE_CLI=1, logged-in `claude`; spends subscription tokens)
 
     func testLiveClaudeSubscriptionPing() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 to call the real claude CLI")

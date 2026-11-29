@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// One node of an app's accessibility tree as it was read, before anything is dropped. `MacComputerController` reads
-/// these from the real app; tests build them by hand. Frames are in global screen points, origin top-left.
+/// One unfiltered accessibility-tree node, read by `MacComputerController` or built by tests. Frames are in global
+/// screen points, origin top-left.
 public struct RawUINode: Sendable, Equatable {
     public var role: String
     public var subrole: String?
@@ -16,7 +16,7 @@ public struct RawUINode: Sendable, Equatable {
     public var selected = false
     public var frame: CGRect?
     public var children: [RawUINode] = []
-    /// Where the controller keeps the live element, so an id handed to the model can be turned back into it.
+    /// Index of the live element in the controller's table, used to resolve model-facing ids.
     public var ref: Int = -1
 
     public init(role: String, subrole: String? = nil, title: String? = nil, description: String? = nil, value: String? = nil,
@@ -28,7 +28,7 @@ public struct RawUINode: Sendable, Equatable {
     }
 }
 
-/// What the model is shown of one element: a control it can act on (it has an `id`) or text it can read.
+/// One element as shown to the model: an actionable control (non-nil `id`) or readable text.
 public struct UIElementInfo: Sendable, Equatable {
     public var id: Int?
     public var role: String
@@ -37,28 +37,28 @@ public struct UIElementInfo: Sendable, Equatable {
     public var enabled: Bool
     public var focused: Bool
     public var selected: Bool
-    /// The centre in screenshot pixels, so a `click` there hits it. nil when it is not on the captured display.
+    /// Centre in screenshot pixels, usable with `click`; nil if off the captured display.
     public var center: CGPoint?
     public var ref: Int
 
-    /// `button "Send"`, the way an approval or a log line names it.
+    /// Display name such as `button "Send"`, used in approvals and logs.
     public var name: String { label.isEmpty ? role : "\(role) \"\(label)\"" }
 }
 
-/// The controls and text of the front window, numbered. The numbers last until the tree is read again.
+/// Numbered controls and text of the front window. Ids are valid until the tree is read again.
 public struct UISnapshot: Sendable, Equatable {
     public var app: String
     public var window: String
     public var elements: [UIElementInfo]
-    /// Elements that were found but left out to keep the list short.
+    /// Number of elements left out because of the size cap or a truncated read.
     public var omitted: Int
 
     public init(app: String, window: String, elements: [UIElementInfo], omitted: Int = 0) {
         self.app = app; self.window = window; self.elements = elements; self.omitted = omitted
     }
 
-    /// Whether this is worth acting on: some control can be pressed. An app that draws its own interface (a game,
-    /// a canvas, some cross-platform apps) shows accessibility one empty group, and then a screenshot is the way in.
+    /// Whether any control is actionable. Apps that draw their own UI (games, canvases, some cross-platform apps)
+    /// expose an empty group, so the caller falls back to a screenshot.
     public var isUsable: Bool { elements.contains { $0.id != nil } }
 
     public func element(_ id: Int) -> UIElementInfo? { elements.first { $0.id == id } }
@@ -87,10 +87,10 @@ public struct UISnapshot: Sendable, Equatable {
     }
 }
 
-/// Turns a raw accessibility tree into the short list the model reads: containers are dropped, controls are
-/// numbered, text that only labels a control is folded into it, and what is scrolled out of view is left out.
+/// Reduces a raw accessibility tree to the model's list: drops containers, numbers controls, folds label text into its
+/// control, and skips elements scrolled out of view.
 public enum UITreeBuilder {
-    /// Roles the model can act on, with the name it is shown.
+    /// Actionable roles and their display names.
     static let controls: [String: String] = [
         "AXButton": "button", "AXCheckBox": "checkbox", "AXRadioButton": "radio button", "AXPopUpButton": "pop-up button",
         "AXMenuButton": "menu button", "AXComboBox": "combo box", "AXTextField": "text field", "AXTextArea": "text area",
@@ -102,10 +102,10 @@ public enum UITreeBuilder {
         "AXCloseButton": "close button", "AXMinimizeButton": "minimize button", "AXZoomButton": "zoom button", "AXFullScreenButton": "full screen button",
         "AXToggle": "toggle", "AXSortButton": "sort button",
     ]
-    /// Roles whose content is clipped to their frame: what is scrolled out of them is not shown.
+    /// Roles that clip their content to their frame; children outside it are skipped.
     static let clipping: Set<String> = ["AXScrollArea", "AXList", "AXTable", "AXOutline", "AXBrowser", "AXWebArea"]
     static let textRoles: Set<String> = ["AXStaticText", "AXHeading"]
-    /// Controls whose own label is usually empty, the words being in a child (a web link, a table row).
+    /// Controls whose label usually lives in child text (web links, table rows).
     static let labelledByChildren: Set<String> = ["AXLink", "AXRow", "AXButton", "AXMenuItem", "AXRadioButton", "AXPopUpButton", "AXMenuButton"]
     static let textFields: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXDateField"]
 
@@ -113,7 +113,7 @@ public enum UITreeBuilder {
     static let maxLabel = 80
     static let maxValue = 120
 
-    /// `toPixels` maps a global point to screenshot pixels, or nil when the point is not on the captured display.
+    /// Builds a snapshot from `window`. `toPixels` maps a global point to screenshot pixels, or nil if off-display.
     public static func build(app: String, window: RawUINode, maxElements: Int = maxElements,
                              toPixels: (CGPoint) -> CGPoint? = { $0 }) -> UISnapshot {
         var out: [UIElementInfo] = []
@@ -127,13 +127,13 @@ public enum UITreeBuilder {
         }
 
         func visit(_ node: RawUINode, clip: CGRect?) {
-            // Off-screen and zero-sized elements are not there for the user either. An element with no frame is kept:
-            // some apps leave it out on containers whose children are perfectly visible.
+            // Skip zero-sized and clipped elements. Frameless elements are kept: some apps omit frames on containers
+            // with visible children.
             if let f = node.frame {
                 if f.width <= 0 || f.height <= 0 { return }
                 if let clip, !clip.intersects(f) { return }
             }
-            // A scroll bar's parts are unnamed buttons; scrolling is the scroll tool's job.
+            // Scroll bar parts are unnamed buttons; the scroll tool handles scrolling.
             if node.role == "AXScrollBar" { return }
             let role = node.subrole.flatMap { subroles[$0] } ?? controls[node.role]
             if let role {
@@ -144,15 +144,14 @@ public enum UITreeBuilder {
                     consumed = !label.isEmpty
                 }
                 let secure = node.subrole == "AXSecureTextField"
-                // A checkbox's value is 0 or 1, shown as "selected"; a password is never read out.
+                // Toggle values (0/1) are shown as "selected"; password values are never exposed.
                 let toggles = ["AXCheckBox", "AXRadioButton"].contains(node.role)
                 let value = secure || toggles ? nil : node.value.flatMap { $0.isEmpty ? nil : clean($0, limit: maxValue) }
                 let selected = node.selected || (toggles && node.value == "1")
                 if textFields.contains(node.role), value == nil, !secure, let p = node.placeholder, !p.isEmpty, label.isEmpty { label = clean(p, limit: maxLabel) }
                 add(UIElementInfo(id: 0, role: role, label: label, value: value, enabled: node.enabled, focused: node.focused,
                                   selected: selected, center: center(node.frame, toPixels), ref: node.ref))
-                // A row's or link's words are its label; listing them again under it would only cost tokens. A row's other
-                // controls (a checkbox in a list) are still visited.
+                // Text already used as the label is not listed again; nested controls are still visited.
                 for c in node.children where !(consumed && isTextOnly(c)) { visit(c, clip: clip) }
                 return
             }
@@ -181,11 +180,11 @@ public enum UITreeBuilder {
         (textRoles.contains(n.role) || ["AXGroup", "AXCell", "AXImage"].contains(n.role)) && n.children.allSatisfy(isTextOnly)
     }
 
-    /// The words under a node, in reading order.
+    /// Returns the text under `nodes` in reading order, excluding text inside other controls.
     static func text(in nodes: [RawUINode], limit: Int) -> String {
         var parts: [String] = []
         func walk(_ n: RawUINode) {
-            if controls[n.role] != nil { return }   // another control's words are its own
+            if controls[n.role] != nil { return }   // belongs to that control
             if textRoles.contains(n.role) {
                 let t = n.value?.isEmpty == false ? n.value! : (n.title ?? "")
                 if !t.isEmpty { parts.append(t) }

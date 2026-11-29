@@ -1,8 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// Stop (cancelling the task that waits on a model) stops the model: the recognizer gives up at once, and the
-/// program a subscription model runs is ended, not left working for an answer nobody is waiting for.
+/// Cancelling a model call stops it: the recognizer returns at once and a subscription model's process is killed.
 final class StopTests: XCTestCase {
     var dir: URL!
     override func setUpWithError() throws {
@@ -11,7 +10,7 @@ final class StopTests: XCTestCase {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
-    /// A stand-in `claude` that writes its process id and then waits far longer than any test.
+    /// A stand-in `claude` that writes its pid, then sleeps 60 s.
     func stuckCLI() throws -> (url: URL, pidFile: URL) {
         let pidFile = dir.appendingPathComponent("pid")
         let url = dir.appendingPathComponent("claude")
@@ -30,7 +29,6 @@ final class StopTests: XCTestCase {
 
     func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
-    /// Whether `condition` holds within `seconds`, checked every 50 ms.
     func eventually(within seconds: Double, _ condition: @escaping () -> Bool) async throws -> Bool {
         for _ in 0..<Int(seconds * 20) {
             if condition() { return true }

@@ -1,7 +1,7 @@
 import OffloadUI
 import SwiftUI
 
-/// Sample data for rendering screens without the rest of the app.
+/// Sample data for rendering screens without the app's services.
 @MainActor
 enum Fixtures {
     static func onboarding(_ step: OnboardingModel.Step, analysis: AnalysisState = AnalysisState()) -> OnboardingModel {

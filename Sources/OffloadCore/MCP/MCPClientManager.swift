@@ -1,29 +1,29 @@
 import Foundation
 
+/// An MCP server that failed to connect, and the phase in which it failed.
 public struct MCPFailedServer: Sendable, Equatable, Error {
     public var name: String
     public var phase: MCPPhase
     public var message: String
     public var required: Bool
-    /// Trying again later could work (a timeout), as opposed to a program that is not installed.
+    /// True when a retry could succeed (e.g. a timeout); false when the program could not be started.
     public var recoverable: Bool
 }
 
-/// What connecting to the configured servers achieved. One server failing does not stop the
-/// others: the report says which worked and which did not, so the assistant can say so too.
+/// Per-server results of connecting, so the assistant can say which servers work.
 public struct MCPDiscoveryReport: Sendable {
     public var tools: [ToolSpec] = []
     public var working: [String] = []
     public var failed: [MCPFailedServer] = []
     public var warnings: [String] = []
-    /// Servers that offer resources (readable documents) as well as tools.
+    /// Servers that also offer resources (readable documents).
     public var resourceServers: [String] = []
 
-    /// Some servers are up and some are not.
+    /// True when some servers connected and others failed.
     public var isDegraded: Bool { !working.isEmpty && !failed.isEmpty }
     public var requiredFailures: [MCPFailedServer] { failed.filter(\.required) }
 
-    /// One sentence for the user, or nil when everything worked (or nothing was configured).
+    /// A one-sentence summary for the user, or nil when no server failed.
     public var summary: String? {
         guard !failed.isEmpty else { return nil }
         let names = failed.map { "\($0.name) (\($0.message))" }.joined(separator: "; ")
@@ -37,15 +37,15 @@ public struct MCPServerStatus: Sendable, Equatable {
     public var toolCount: Int
 }
 
-/// Owns the connections to the user's MCP servers and turns their tools into ordinary `Tool`s.
+/// Owns connections to the user's MCP servers and exposes their tools as `Tool`s.
 public actor MCPClientManager {
     typealias TransportFactory = @Sendable (MCPServerConfig) throws -> MCPTransport
 
     private let configs: [MCPServerConfig]
     private let transportFactory: TransportFactory
-    private var connections: [String: MCPConnection] = [:]      // by normalized server name
+    private var connections: [String: MCPConnection] = [:]      // Keyed by normalized server name.
     private var toolCounts: [String: Int] = [:]
-    /// Qualified tool name -> the name the server itself uses.
+    /// Maps qualified tool names to the servers' own tool names.
     var rawNames: [String: String] = [:]
     private var report = MCPDiscoveryReport()
     private var discovered = false
@@ -58,13 +58,12 @@ public actor MCPClientManager {
         self.configs = configs; self.transportFactory = transportFactory
     }
 
-    /// Server names whose tools get their arguments scrubbed (and `*`, the resource tools, always).
+    /// Normalized names of servers whose tool arguments are redacted, plus `*` (the resource tools, always).
     public var redactingServers: Set<String> {
         Set(configs.filter { $0.enabled && $0.redactArguments }.map { MCPNaming.normalize($0.name) }).union(["*"])
     }
 
-    /// Connects to every enabled server at once and collects their tools. Safe to call again: it
-    /// reconnects and refreshes.
+    /// Connects to all enabled servers concurrently and collects their tools. Calling again reconnects.
     public func connectAll(timeout: TimeInterval = 20) async -> MCPDiscoveryReport {
         var result = MCPDiscoveryReport()
         var seenNames = Set<String>(), seenSignatures = Set<String>()
@@ -133,7 +132,7 @@ public actor MCPClientManager {
         return result
     }
 
-    /// The tools of the last `connectAll`, plus resource tools when a server has resources.
+    /// Returns the tools from the last `connectAll`, plus resource tools if any server offers resources.
     public func tools() -> [Tool] {
         var out: [Tool] = report.tools.map { RemoteMCPTool(spec: $0, manager: self) }
         if !report.resourceServers.isEmpty { out += resourceTools() }
@@ -169,16 +168,16 @@ public actor MCPClientManager {
             description: "(\(config.name)) " + sanitize(info.description.isEmpty ? info.name : info.description),
             inputSchema: info.inputSchema,
             tier: readOnly ? .readOnly : .act,
-            // A third-party tool whose effects the app cannot judge asks every time, unless the
-            // user has allowed it by name (or vouched for the whole server with `readOnly`).
+            // The app cannot judge a third-party tool's effects: non-read-only tools ask on every call unless an
+            // explicit `allow` rule names them.
             approval: readOnly ? .byPolicy : .always,
             untrusted: true,
             origin: .mcp(server: MCPNaming.normalize(config.name)),
             promptExample: nil)
     }
 
-    /// A server's description goes into the model's prompt: it is the easiest place to plant
-    /// instructions. Keep it short, one line, and without control characters.
+    /// Reduces server text to one line of at most 400 characters without control characters; descriptions reach the
+    /// model's prompt, the easiest place to plant instructions.
     static func sanitize(_ text: String) -> String {
         let cleaned = text.unicodeScalars.map { $0.value < 32 || $0.value == 127 ? " " : String($0) }.joined()
         let oneLine = cleaned.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -214,14 +213,13 @@ public actor MCPClientManager {
     }
 }
 
-/// A tool of an MCP server, run through its connection.
+/// A tool on an MCP server, invoked through the manager's connection.
 struct RemoteMCPTool: Tool {
     let spec: ToolSpec
     let manager: MCPClientManager
 
     func execute(_ arguments: JSONObject) async throws -> ToolOutput {
         guard case .mcp(let server) = spec.origin else { return .error("not an MCP tool") }
-        // The qualified name is not the server's name for the tool; the manager keeps the mapping.
         guard let raw = await manager.rawName(for: spec.name) else { return .error("unknown MCP tool") }
         return try await manager.call(server: server, tool: raw, arguments: arguments)
     }
@@ -230,6 +228,6 @@ struct RemoteMCPTool: Tool {
 }
 
 extension MCPClientManager {
-    /// The server's own name for a tool, from its qualified name.
+    /// Returns the server's own name for a qualified tool name.
     func rawName(for qualified: String) -> String? { rawNames[qualified] }
 }

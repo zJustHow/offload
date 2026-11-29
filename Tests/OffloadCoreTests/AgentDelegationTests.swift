@@ -1,8 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// A task handed to a backend that runs its own loop (Claude's command-line tool): its tool calls come back
-/// here and go through the same permission, approval, hook and limit machinery as the assistant's own.
+/// Delegation to a backend that runs its own loop (the `claude` CLI): its tool calls come back through the tool host
+/// and pass the same permission, approval, hook and step-limit checks as the native loop's.
 final class AgentDelegationTests: XCTestCase {
     var base: URL!
     var memory: MemoryService!
@@ -79,7 +79,7 @@ final class AgentDelegationTests: XCTestCase {
         let model = DelegatingMockModel { _, client in
             seen.append(try client.call("type", arguments: ["text": "hello"]).text)
             seen.append(try client.call("click", arguments: ["x": 4, "y": 5]).text)                       // harmless: runs
-            seen.append(try client.call("click", arguments: ["x": 400, "y": 300, "irreversible": true]).text) // flagged: asks, then refused
+            seen.append(try client.call("click", arguments: ["x": 400, "y": 300, "irreversible": true]).text) // flagged: asks, user declines
             return "done"
         }
         let result = await agent(model, computer: computer, options: options, confirm: { asked.append($0); return false }).run(task: "t")

@@ -2,7 +2,7 @@ import CryptoKit
 import XCTest
 @testable import OffloadCore
 
-/// Canned Google: routes by URL, records every request.
+/// Stands in for Google's HTTP APIs: answers by URL route and records every request.
 final class StubGoogle: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var requests: [URLRequest] = []
@@ -44,7 +44,7 @@ final class GoogleTests: XCTestCase {
         let authURL = Box<URL?>(nil)
         try await auth.signIn(clientID: "cid", clientSecret: "csecret", scopes: [GoogleAuth.gmailScope], openURL: { url in
             authURL.mutate { $0 = url }
-            // Play the part of the browser: follow Google's redirect back to the loopback listener.
+            // Act as the browser: follow the redirect back to the loopback listener.
             let q = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
             let redirect = q.first { $0.name == "redirect_uri" }!.value!, state = q.first { $0.name == "state" }!.value!
             Task { _ = try? await URLSession.shared.data(from: URL(string: "\(redirect)/?code=THECODE&state=\(state)")!) }
@@ -58,7 +58,7 @@ final class GoogleTests: XCTestCase {
         XCTAssertTrue(q["redirect_uri"]!.hasPrefix("http://127.0.0.1:"), "loopback redirect, never a public host")
         XCTAssertEqual(q["access_type"], "offline")
 
-        // The verifier sent to the token endpoint must hash to the challenge sent to the browser.
+        // PKCE: the verifier sent to the token endpoint must hash to the challenge sent to the browser.
         let form = Dictionary(uniqueKeysWithValues: stub.bodies("token")[0].split(separator: "&").map { kv -> (String, String) in
             let p = kv.split(separator: "=", maxSplits: 1).map(String.init); return (p[0], p[1].removingPercentEncoding ?? p[1]) })
         XCTAssertEqual(form["code"], "THECODE")
@@ -187,9 +187,9 @@ final class GoogleTests: XCTestCase {
         do { _ = try await GmailConnector(auth: auth, transport: limited).list(); XCTFail() } catch { XCTAssertTrue("\(error)".contains("disabled")) }
     }
 
-    // MARK: Gmail quota: back-off, progress that survives a failure, vanished mail
+    // MARK: Gmail quota: back-off, progress kept across failures, deleted mail
 
-    /// A retry policy that records how long it was told to wait instead of waiting.
+    /// A retry policy that records the requested waits instead of sleeping.
     func recordingRetry(maxRetries: Int, sleeps: Box<[TimeInterval]>) -> GoogleRetryPolicy {
         GoogleRetryPolicy(maxRetries: maxRetries, baseDelay: 2, maxDelay: 32, jitter: 0, sleep: { s in sleeps.mutate { $0.append(s) } })
     }
@@ -360,7 +360,7 @@ final class GoogleTests: XCTestCase {
         XCTAssertTrue(events[1].isAllDay)
         XCTAssertEqual(events[0].id, "me@x.com|e1")
         XCTAssertFalse(seenCalendars.value.contains { $0.contains("holiday") }, "holiday calendars are not read")
-        // A source for each calendar gets its own bucket so they cannot delete each other's items.
+        // Each calendar source has its own bucket, so reconciling one cannot delete the other's items.
         XCTAssertNotEqual(CalendarConnector(source: GoogleCalendarSource(auth: auth, transport: stub), bucket: "calendar:google").bucket, CalendarConnector().bucket)
     }
 }

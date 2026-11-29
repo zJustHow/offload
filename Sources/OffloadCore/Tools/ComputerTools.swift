@@ -1,20 +1,17 @@
 import Foundation
 
-/// The tools that look at and operate the Mac, over a `ComputerController`.
+/// Tools that observe and operate the Mac through a `ComputerController`.
 public enum ComputerTools {
-    /// `vision`: whether the model can look at images. When it cannot, a screenshot is described
-    /// as text (`screen_text`) instead of attached.
+    /// `vision`: whether the model accepts images. Without it, screenshots are not attached and OCR text is used.
     public static func make(computer: ComputerController, memory: MemoryService, vision: Bool) -> [Tool] {
-        /// After an action by position (click, type, key, scroll), show the result as a picture, the way the model was
-        /// already looking (as an image when it can see, else nothing more).
+        /// Result of a position-based action: a fresh screenshot when the model has vision, else just `what`.
         @Sendable func acted(_ what: String) async throws -> ToolOutput {
             try await Task.sleep(nanoseconds: 400_000_000)
             let shot = try await computer.screenshot()
             return vision ? .ok(what + "; new screenshot attached", image: shot) : .ok(what)
         }
 
-        /// The front window, tree first: its numbered controls when the app exposes them, else a screenshot (as an image
-        /// when the model can see, else the text read off it).
+        /// The front window's numbered accessibility controls, or a screenshot (image or OCR text) when there are none.
         @Sendable func look(_ what: String) async throws -> ToolOutput {
             let lead = what.isEmpty ? "" : what + ". "
             var why = ""
@@ -29,7 +26,7 @@ public enum ComputerTools {
             return .ok(lead + why + ". Text on screen:\n" + text)
         }
 
-        /// How an approval names a control: by what the last tree called it, not by its number.
+        /// Names a control for approvals by its label in the last tree, not by its number.
         @Sendable func named(_ args: JSONObject) -> String {
             guard let id = args.int("id") else { return "an unknown control" }
             return "[\(id)] " + (computer.elementName(id) ?? "a control from an earlier ui_tree")
@@ -128,7 +125,7 @@ public enum ComputerTools {
                 name: "open_url", description: "open a web or mail link in the default app",
                 inputSchema: JSONSchema.object(["url": JSONSchema.string("an http, https or mailto URL")], required: ["url"]), tier: .act, promptExample: #"{"url": "https://..."}"#
             )) { args in
-                // Only web and mail links: no file:, javascript:, custom schemes that trigger apps.
+                // Blocks file:, javascript: and custom schemes that launch apps.
                 guard let s = args.string("url"), let url = URL(string: s), ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else {
                     return .error("only http(s) and mailto URLs may be opened")
                 }

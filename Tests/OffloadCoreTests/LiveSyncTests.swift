@@ -2,8 +2,7 @@ import CoreServices
 import XCTest
 @testable import OffloadCore
 
-/// Following the folders as they change: path-scoped reads, applying a handful of changed paths,
-/// the debouncing watcher, and the whole thing running against real file-system events.
+/// Live folder sync: scoped reads, applying changed paths, the debouncing watcher, and real FSEvents end to end.
 final class LiveSyncTests: XCTestCase {
     var dir: URL!
     var home: URL!
@@ -30,14 +29,14 @@ final class LiveSyncTests: XCTestCase {
 
     func remove(_ name: String) throws { try FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
 
-    /// The assistant's model: reading never calls it, so any request it receives is a failure.
+    /// Assistant model stub; indexing must never send it a request.
     func model() -> MockModel { MockModel { _ in "" } }
 
     func pipeline(store: KnowledgeStore) -> IngestPipeline {
         IngestPipeline(store: store, indexer: Indexer(store: store, embedder: HashingEmbedder()))
     }
 
-    /// Polls until `condition` holds (real file-system events arrive on their own schedule).
+    /// Polls until `condition` holds; real FSEvents arrive on their own schedule.
     func eventually(timeout: TimeInterval = 20, _ condition: () throws -> Bool) async throws -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -54,7 +53,7 @@ final class LiveSyncTests: XCTestCase {
         return try Runtime(paths: AppPaths(support: home), config: cfg, assistant: m)
     }
 
-    /// What the first cycle (or onboarding) does for a folder.
+    /// The full first read a cycle or onboarding performs, which marks the folder as read.
     func firstRead(_ rt: Runtime) async throws -> IngestReport {
         try await IngestPipeline(store: rt.store, indexer: rt.indexer).run(connectors: rt.connectors())
     }
@@ -71,14 +70,14 @@ final class LiveSyncTests: XCTestCase {
         let full = try connector.scan()
         XCTAssertEqual(Set(full.map(\.key)), [path("a.md"), path("deep/er/b.txt")])
 
-        // The whole folder, a subfolder and a single file all give exactly what the full scan gave.
+        // The folder, a subfolder and a single file each yield exactly what the full scan yields.
         XCTAssertEqual(Set(try connector.refs(under: dir.path).map(\.key)), Set(full.map(\.key)))
         XCTAssertEqual(try connector.refs(under: path("deep")).map(\.key), [path("deep/er/b.txt")])
         let single = try XCTUnwrap(connector.refs(under: path("a.md")).first)
         let fromScan = try XCTUnwrap(full.first { $0.key == single.key })
         XCTAssertEqual(single.fingerprint, fromScan.fingerprint, "same fingerprint, or an unchanged file would be re-read")
 
-        // Things a full scan would not list stay out, and a vanished path is simply empty.
+        // Paths a full scan skips stay excluded; a vanished path yields nothing.
         for ignored in [".hidden/c.md", ".hidden", "node_modules/pkg/d.md", "node_modules", "e.bin", "missing.md"] {
             XCTAssertEqual(try connector.refs(under: path(ignored)).count, 0, ignored)
         }
@@ -89,7 +88,7 @@ final class LiveSyncTests: XCTestCase {
         let connector = FilesConnector(root: dir)
         let key = try XCTUnwrap(connector.scan().first).key
         XCTAssertEqual(key, path("a.md"), "a directory walk reports real paths (/private/var/... for a /var/... folder)")
-        // FSEvents reports real paths too; a path in the form the folder was chosen maps to the same key.
+        // FSEvents also reports real paths; a path under the folder as configured maps to the same key.
         XCTAssertEqual(connector.scopedPath(for: key), key)
         XCTAssertEqual(connector.scopedPath(for: dir.path + "/a.md"), key)
         XCTAssertNil(connector.scopedPath(for: "/somewhere/else/a.md"))
@@ -163,7 +162,7 @@ final class LiveSyncTests: XCTestCase {
         XCTAssertEqual(try store.items(bucket: connector.bucket).count, 3)
 
         try remove("sub")
-        // FSEvents reports the folder once, not each file in it.
+        // FSEvents may report only the folder, not each file in it.
         let report = try await p.sync(paths: [path("sub")], connector: connector)
         XCTAssertEqual(report.deleted, 2)
         XCTAssertEqual(try store.items(bucket: connector.bucket).map(\.uri), [path("keep.md")])
@@ -191,7 +190,7 @@ final class LiveSyncTests: XCTestCase {
         let p = pipeline(store: store)
         _ = try await p.run(connectors: [connector])
 
-        // The whole folder disappears (unmounted drive): every event looks like a deletion.
+        // The root vanishes (unmounted drive): events look like deletions, but nothing is deleted from the index.
         try FileManager.default.removeItem(at: dir)
         let report = try await p.sync(paths: [path("a.md")], connector: connector)
         XCTAssertFalse(report.sourceErrors.isEmpty)
@@ -341,7 +340,7 @@ final class LiveSyncTests: XCTestCase {
         let p = pipeline(store: store)
         XCTAssertFalse(try store.hasBeenRead(bucket: connector.bucket), "never read")
 
-        // A read cut short does not count, even though it already stored one of the two files.
+        // A read cut short does not count, even though it stored one of the two files.
         _ = try await p.run(connectors: [connector], maxItemsPerSource: 1)
         XCTAssertEqual(try store.items(bucket: connector.bucket).count, 1)
         XCTAssertFalse(try store.hasBeenRead(bucket: connector.bucket), "a half-finished first read is not resumed behind the user's back")
@@ -349,7 +348,7 @@ final class LiveSyncTests: XCTestCase {
         _ = try await p.run(connectors: [connector])
         XCTAssertTrue(try store.hasBeenRead(bucket: connector.bucket))
 
-        // An empty folder that was read is still "read": files added later must be followed.
+        // An empty folder that was read counts as read, so files added later are followed.
         let empty = dir.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         let emptyConnector = FilesConnector(root: empty)
@@ -381,7 +380,7 @@ final class LiveSyncTests: XCTestCase {
         do {
             let store = try KnowledgeStore(path: path)
             try store.upsertItem(T.item("x"))   // bucket "test"
-            // Simulate a database written before markers existed.
+            // Simulate a database from before read markers.
             try store.db.run("DELETE FROM meta WHERE key LIKE 'read.%' OR key = 'migrate.read-markers'")
             XCTAssertFalse(try store.hasBeenRead(bucket: "test"))
         }
@@ -389,7 +388,7 @@ final class LiveSyncTests: XCTestCase {
         XCTAssertTrue(try reopened.hasBeenRead(bucket: "test"), "what it already held is trusted once")
         XCTAssertFalse(try reopened.hasBeenRead(bucket: "other"))
 
-        // After that, content alone proves nothing.
+        // After the one-time migration, holding items no longer implies read.
         try reopened.upsertItem(ItemRecord(
             id: "y", bucket: "later", kind: .file, uri: "/tmp/y.txt", title: "y", itemDate: nil, fingerprint: "fp",
             verdict: .survivor, trust: .saved))
@@ -407,7 +406,7 @@ final class LiveSyncTests: XCTestCase {
         let bucket = FilesConnector(root: dir).bucket
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 2)
 
-        // The app is closed: the folder changes with nobody watching.
+        // Changes made while the app is not running.
         try write("a.md", "Alpha note, now edited and quite a bit longer than before so the size differs.")
         try remove("b.md")
         try write("c.md", "Charlie is a brand new note with enough text to pass the empty check.")
@@ -456,7 +455,7 @@ final class LiveSyncTests: XCTestCase {
         XCTAssertEqual(m.requests.count, 0, "reading never involves a model")
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 0)
 
-        // The user's first read (onboarding, or a cycle) switches following on for that folder.
+        // The first full read (onboarding or a cycle) turns on following for the folder.
         _ = try await firstRead(rt)
         XCTAssertEqual(try rt.store.items(bucket: bucket).count, 2)
         try write("c.md", "Charlie is a brand new note with enough text to pass the empty check.")

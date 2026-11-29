@@ -1,13 +1,11 @@
 import Foundation
 
-/// One notification, as some source reports it. How the notification is obtained (the system's
-/// notification store, an Accessibility observer, a test) is the source's business; everything below
-/// only needs this.
+/// A notification as reported by any source (system notification database, tests).
 public struct NotificationEvent: Sendable, Equatable {
     public var date: Date
     /// The app's bundle identifier, e.g. `com.apple.MobileSMS`.
     public var app: String
-    /// Normally the sender or the conversation.
+    /// Usually the sender or conversation name.
     public var title: String
     public var subtitle: String
     public var body: String
@@ -17,69 +15,62 @@ public struct NotificationEvent: Sendable, Equatable {
         self.date = date; self.app = app; self.title = title; self.subtitle = subtitle; self.body = body; self.thread = thread
     }
 
-    /// Stable for the same notification, so seeing it twice does not count twice. A hash: the text is not in it.
+    /// Stable hash identifying the notification for deduplication; contains no text.
     public var id: String {
         Hashing.stableID("notification", app, thread, title, subtitle, body, "\(Int(date.timeIntervalSince1970))")
     }
 }
 
+/// The rules' verdict on a notification.
 public enum NotificationAction: String, Sendable, Codable, CaseIterable {
-    /// Not worth the assistant stepping in: skipped.
+    /// Skipped by a rule.
     case ignore
-    /// Cleared by the rules for the assistant to step in. Whether it does is for the steps after the rules (is the app switched
-    /// on, is there anything to help with, does the user usually take up offers like this); what became of it is then written
-    /// in the log's `proposed`.
+    /// Passed the rules. Later steps (app enabled, intent, personal model) decide whether help is actually offered;
+    /// the result is logged in the episode's `proposed`.
     case intervene
 
     public var intervenes: Bool { self == .intervene }
 }
 
+/// A rules decision with its explanation.
 public struct NotificationDecision: Sendable, Equatable {
     public var action: NotificationAction
-    /// In a sentence, which rule decided and on what.
+    /// One sentence naming the deciding rule and its reason.
     public var why: String
-    /// "rule" when a rule said to skip it; "default" when none did.
+    /// "rule" if a rule skipped it, "default" otherwise.
     public var decidedBy: String
 }
 
-/// The rules, and the numbers in them. A notification is skipped when any of them says so; otherwise it is not.
+/// Rule parameters for `NotificationDecider`. A notification is skipped if any rule matches.
 public struct NotificationRules: Sendable {
-    /// Apps never worth a look.
+    /// Bundle ids that are always skipped.
     public var ignoredApps: Set<String> = []
-    /// Skip a sender whose offers the user turns down: when this sender in this app has at least `minDecisions` offers that
-    /// were accepted or dismissed, and fewer than `maxAcceptedShare` of those were accepted.
+    /// Skip a sender (per app) with at least `minDecisions` answered offers of which fewer than `maxAcceptedShare` were
+    /// accepted.
     public var minDecisions = 3
     public var maxAcceptedShare = 0.05
     public init() {}
 }
 
-/// Decides what to do with a notification, and what to log about it. Anything that decides it.
+/// Decides whether a notification passes the rules, and logs the decision.
 public protocol NotificationDeciding: Sendable {
     func decide(_ event: NotificationEvent, now: Date) throws -> NotificationDecision
-    /// Decides and records the case in the log without showing anything. Returns nil when this exact notification
-    /// was already logged.
+    /// Decides and records an episode without showing anything. Returns nil if this notification was already logged.
     @discardableResult
     func shadow(_ event: NotificationEvent, now: Date) throws -> NotificationDecision?
 }
 
-/// Decides, by rules alone, whether a notification is worth the user's attention. No model reads it and nothing
-/// is guessed: it is skipped when
+/// Rule-based notification filter; no model is involved. A notification is skipped if:
 ///
-///  1. its app is on the ignore list,
-///  2. there is nothing in it,
-///  3. it is a one-time code (which is also why its text must never be passed on), or
-///  4. the user turns this sender's offers down: at least three of the offers about the sender (in this app) were
-///     accepted or dismissed, and fewer than 5% of those were accepted.
+///  1. its app is in `ignoredApps`,
+///  2. its title and body are empty,
+///  3. it is a one-time code (whose text must never be passed on), or
+///  4. the user declines this sender's offers in this app (by default ≥ 3 answered, < 5% accepted).
 ///
-/// Only `accepted` and `dismissed` are counted, the two things the user actually did about an offer. Nothing is read into
-/// silence: an offer still `pending` or one that lapsed (`expired`) is not counted, and a notification the user did
-/// nothing about stays `pending`, because not replying does not mean nothing is needed (the assistant does more than
-/// reply). So the rule only has something to go on once the assistant shows offers and the user answers them; until then
-/// it waits. Skipped notifications are logged like any other, which is what lets the rule let a sender back in: once
-/// the user takes up an offer, the share rises.
-///
-/// `shadow` decides and logs without showing anything: the log of what it decided, set against what the user then
-/// did, is what the fourth rule reads, and how a rule can be checked before anyone is interrupted by it.
+/// Rule 4 counts only explicit `accepted`/`dismissed` answers; `pending` and `expired` offers are not evidence, since
+/// not replying does not mean nothing is needed. Skipped notifications are still logged, so a sender can recover once
+/// the user accepts an offer. `shadow` logs decisions without showing anything, which feeds rule 4 and lets rules be
+/// evaluated before they interrupt anyone.
 public final class NotificationDecider: NotificationDeciding, @unchecked Sendable {
     private let store: KnowledgeStore
     public var rules: NotificationRules
@@ -119,14 +110,14 @@ public final class NotificationDecider: NotificationDeciding, @unchecked Sendabl
         return decision
     }
 
-    // MARK: One-time codes
+    // MARK: - One-time codes
 
     private static let codeWords = try! NSRegularExpression(
         pattern: "(verification|security|login|log-in|sign-in|one[- ]?time|otp|passcode|code|验证码|校验码|动态码|驗證碼|驗證)", options: [.caseInsensitive])
     private static let digits = try! NSRegularExpression(pattern: "(?<![0-9])[0-9]{4,8}(?![0-9])")
 
-    /// A short digit group next to a word that says it is a code. Such a notification is never worth a
-    /// model's time, and its content is exactly what must not leave the notification centre.
+    /// Returns whether the text contains a code keyword and a standalone 4–8 digit group. Such content must never
+    /// leave Notification Center.
     static func isOneTimeCode(_ text: String) -> Bool {
         let range = NSRange(text.startIndex..., in: text)
         return codeWords.firstMatch(in: text, range: range) != nil && digits.firstMatch(in: text, range: range) != nil

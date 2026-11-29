@@ -1,14 +1,14 @@
 import AppKit
 
-// A target for the computer-control tools: one opaque, full-screen window that covers everything else on the
-// display, and writes a JSON line for every real event it receives (clicks, keys, scrolls) to a log file. Its big buttons
-// are only drawn, so accessibility cannot see them; the DELTA button and NAME field below them are real controls.
+// Test target for the computer-control tools: an opaque full-screen window that logs every event it receives
+// (clicks, keys, scrolls, focus) as a JSON line. The ALPHA/BETA/GAMMA buttons are only drawn, so they are invisible to
+// the accessibility tree; the DELTA button and NAME field are real AppKit controls.
 //
-//   offload-target --log <file> [--code 4821] [--timeout 60]
+//   offload-target --log <file> [--code 4821] [--timeout 60] [--hide-positions]
 //
-// Ways out, because it covers the whole screen: it quits by itself after the timeout, the QUIT button in the
-// bottom-right corner, and Control-Option-Command-Q. Positions in the log are screen points, origin top-left,
-// the same space as `NSScreen.main.frame` with the y axis flipped, which is what a screenshot's pixels map to.
+// Because it covers the screen, it quits after the timeout, on the QUIT button (bottom right), or on ⌃⌥⌘Q.
+// Logged positions are screen points with a top-left origin (`NSScreen.main.frame` with y flipped), the space a
+// screenshot's pixels map to.
 
 var logPath = "target.jsonl", code = "4821", timeout = 60.0, hidePositions = false
 var args = Array(CommandLine.arguments.dropFirst())
@@ -17,7 +17,7 @@ while !args.isEmpty {
     case "--log": logPath = args.removeFirst()
     case "--code": code = args.removeFirst()
     case "--timeout": timeout = Double(args.removeFirst()) ?? timeout
-    case "--hide-positions": hidePositions = true      // so the buttons can only be found by looking at them
+    case "--hide-positions": hidePositions = true      // hides button coordinates, so they must be found visually
     default: break
     }
 }
@@ -42,7 +42,7 @@ func modifiers(_ e: NSEvent) -> [String] {
     return m
 }
 
-/// Ordinary scrollable content: every cell says which row and column it is, so a screenshot shows where the view is.
+/// Scrollable grid content; each cell shows its row and column, so a screenshot reveals the scroll position.
 final class Sheet: NSView {
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
@@ -56,7 +56,7 @@ final class Sheet: NSView {
     }
 }
 
-/// A real NSScrollView that records each wheel event it gets and, separately, where its content ended up.
+/// An NSScrollView that logs each wheel event it receives and the resulting content offset.
 final class ScrollPane: NSScrollView {
     override func scrollWheel(with e: NSEvent) {
         log(["event": "scroll", "dx": Double(e.scrollingDeltaX), "dy": Double(e.scrollingDeltaY), "precise": e.hasPreciseScrollingDeltas,
@@ -74,7 +74,7 @@ final class Root: NSView {
     override var acceptsFirstResponder: Bool { true }
     var typed = "" { didSet { needsDisplay = true } }
     var scroller: ScrollPane!
-    /// Real AppKit controls, unlike the buttons above, which are only drawn: these are what an accessibility tree lists.
+    /// Real AppKit controls that appear in the accessibility tree, unlike the drawn `buttons`.
     let delta = NSButton(title: "DELTA", target: nil, action: nil)
     let nameField = NSTextField(frame: .zero)
     let buttons: [(name: String, frame: NSRect, color: NSColor)]
@@ -94,8 +94,8 @@ final class Root: NSView {
         super.init(frame: frame)
         scroller = ScrollPane(frame: scrollBox.insetBy(dx: 2, dy: 2))
         scroller.documentView = Sheet(frame: NSRect(x: 0, y: 0, width: 2560, height: 3200))
-        // An NSScrollView without a scroller on an axis ignores wheel events on that axis, so both exist, as overlay scrollers
-        // that hide themselves: invisible in the picture, like most scrolling on a Mac.
+        // An NSScrollView ignores wheel events on an axis without a scroller, so both are enabled as auto-hiding
+        // overlay scrollers (invisible in screenshots, as on most Mac views).
         scroller.hasVerticalScroller = true; scroller.hasHorizontalScroller = true
         scroller.scrollerStyle = .overlay; scroller.autohidesScrollers = true
         scroller.verticalScrollElasticity = .none; scroller.horizontalScrollElasticity = .none
@@ -152,14 +152,14 @@ final class Root: NSView {
             log(["event": "quit", "reason": "shortcut"]); NSApp.terminate(nil)
         }
         recordKey(e)
-        return true     // swallow command shortcuts: nothing here should act on them
+        return true     // swallows key equivalents so none of them take effect
     }
     func recordKey(_ e: NSEvent) {
         log(["event": "key", "chars": e.characters ?? "", "plain": e.charactersIgnoringModifiers ?? "", "keyCode": Int(e.keyCode), "modifiers": modifiers(e)])
         if modifiers(e).isEmpty, let c = e.characters, c.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) { typed += c }
     }
 
-    override func scrollWheel(with e: NSEvent) {     // outside the scroll view
+    override func scrollWheel(with e: NSEvent) {     // wheel events outside the scroll view
         log(["event": "scroll", "dx": Double(e.scrollingDeltaX), "dy": Double(e.scrollingDeltaY), "precise": e.hasPreciseScrollingDeltas, "invertedFromDevice": e.isDirectionInvertedFromDevice, "outside": true, "point": topLeft(NSEvent.mouseLocation)])
     }
 }

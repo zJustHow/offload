@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// The notch's silhouette, grown into a panel: concave "shoulders" where it meets the top of the
-/// screen (so it reads as the hardware notch swelling downward) and rounded bottom corners. Both
-/// radii animate, which is what lets the surface morph smoothly between sizes.
+/// The notch silhouette: concave top "shoulders" where it meets the screen edge, so it reads as the hardware notch
+/// extending downward, and rounded bottom corners. Both radii are animatable, so the surface morphs smoothly.
 public struct NotchShape: InsettableShape {
     public var topRadius: CGFloat
     public var bottomRadius: CGFloat

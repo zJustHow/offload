@@ -3,15 +3,14 @@ import ImageIO
 import XCTest
 @testable import OffloadCore
 
-/// Drives the real `MacComputerController` against `offload-target`, a full-screen window that records every real
-/// event it receives. It moves the real cursor and types real keys for about twenty seconds, so it is skipped unless
-/// asked for, and needs Screen Recording and Accessibility for whatever runs the tests:
+/// Drives the real `MacComputerController` against `offload-target`, a full-screen window that logs every event it
+/// gets. Moves the real cursor and types for about 20 s; needs Screen Recording and Accessibility. Opt-in:
 ///
 ///     swift build && OFFLOAD_LIVE_SCREEN=1 swift test --filter ComputerControlLiveTests
 ///
-/// Safety: nothing is clicked or typed until the target is proven to be the topmost window covering the display (the
-/// window list, and its code read back from a screenshot by OCR), and keystrokes are sent only while it holds keyboard
-/// focus. If either check fails the test stops, so a stray Return cannot land in another app.
+/// The Claude tests also need OFFLOAD_LIVE_CLI=1. OFFLOAD_LIVE_SCREEN_SHOTS=<dir> keeps the main test's screenshots.
+/// Safety: nothing is clicked or typed until the target is verified as the topmost full-display window (window list
+/// plus this run's code read back by OCR), and keys go only while it has keyboard focus; otherwise the test stops.
 final class ComputerControlLiveTests: XCTestCase {
     var process: Process?
     var logURL: URL!
@@ -53,10 +52,10 @@ final class ComputerControlLiveTests: XCTestCase {
         return text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     }
 
-    /// The topmost on-screen window belongs to the target and covers the display.
+    /// Whether the topmost on-screen window belongs to `pid` and covers the display.
     func targetIsOnTop(pid: Int32) -> Bool {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
-        // Front to back; skip the menu-bar and cursor layers that always sit above ordinary windows.
+        // Listed front to back; skip the Window Server layers (menu bar, cursor) above ordinary windows.
         guard let top = list.first(where: { ($0[kCGWindowOwnerName as String] as? String) != "Window Server" }) else { return false }
         guard (top[kCGWindowOwnerPID as String] as? Int32) == pid, let b = top[kCGWindowBounds as String] as? [String: Any] else { return false }
         let w = (b["Width"] as? Double) ?? 0, h = (b["Height"] as? Double) ?? 0
@@ -75,7 +74,7 @@ final class ComputerControlLiveTests: XCTestCase {
     func clicks() -> [[String: Any]] { events().filter { $0["event"] as? String == "click" } }
     func point(_ e: [String: Any]) -> (x: Double, y: Double) { let p = e["point"] as? [Double] ?? [-1, -1]; return (p[0], p[1]) }
 
-    // MARK: The test
+    // MARK: Controller end to end
 
     func testTheRealControllerDrivesARealScreen() async throws {
         let code = String(Int.random(in: 1000...9999))
@@ -85,7 +84,7 @@ final class ComputerControlLiveTests: XCTestCase {
         let buttons = ready["buttons"] as? [String: [Double]] ?? [:]
         let computer = MacComputerController()
 
-        // 1. Prove the target covers the display, by what the screenshot shows.
+        // 1. OCR confirms the screenshot shows the target with this run's code.
         try await Task.sleep(nanoseconds: 700_000_000)
         try guardTarget(pid: pid, "the first screenshot")
         let shot = try await computer.screenshot()
@@ -97,12 +96,12 @@ final class ComputerControlLiveTests: XCTestCase {
         XCTAssertTrue(seen.contains(code), "...with this run's code, so it is not a stale window")
         guard seen.contains("OFFLOAD TARGET"), seen.contains(code) else { throw StopTest("the target is not what the screenshot shows; nothing was clicked") }
 
-        // 2. How screenshot pixels map to screen points (it is 1:1 unless the display is very large).
+        // 2. Screenshot pixels per screen point (1:1 unless the display exceeds the long-edge limit).
         guard let imageSource = CGImageSourceCreateWithData(shot as CFData, nil), let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else { throw StopTest("no image") }
         let pixelsPerPoint = Double(image.width) / screen[0]
         print("screenshot \(image.width)x\(image.height) px for a \(Int(screen[0]))x\(Int(screen[1])) pt screen: \(pixelsPerPoint) px per point; backing scale \(ready["backingScale"] ?? "?")")
 
-        // 3. Clicks land where the screenshot said they would.
+        // 3. Clicks land at the screenshot coordinates.
         for (name, centre) in buttons.sorted(by: { $0.key < $1.key }) {
             try guardTarget(pid: pid, "clicking \(name)")
             let before = clicks().count
@@ -118,7 +117,7 @@ final class ComputerControlLiveTests: XCTestCase {
             XCTAssertEqual(last["clickCount"] as? Int, 1)
         }
 
-        // 4. A double click arrives as one.
+        // 4. A double click arrives as click counts 1 then 2.
         try guardTarget(pid: pid, "the double click")
         let beta = buttons["BETA"] ?? [0, 0]
         let beforeDouble = clicks().count
@@ -127,7 +126,7 @@ final class ComputerControlLiveTests: XCTestCase {
         let double = clicks().dropFirst(beforeDouble)
         XCTAssertEqual(double.map { $0["clickCount"] as? Int }, [1, 2], "a double click is two clicks, the second counted as 2")
 
-        // 5. Typing, including characters that are not on a keyboard.
+        // 5. Typing, including characters not on the keyboard.
         try guardTarget(pid: pid, keys: true, "typing")
         let beforeKeys = events().count
         try await computer.type("hello 你好 wörld")
@@ -137,7 +136,7 @@ final class ComputerControlLiveTests: XCTestCase {
         let afterTyping = try await computer.screenshot()
         keepShot(afterTyping, "2-after-typing.jpg")
         let onScreen = try OCR.recognize(imageData: afterTyping)
-        // Vision reads this monospaced line as "he1lo", so the check is for the parts it reliably gets.
+        // Vision OCR reads this monospaced line as "he1lo", so check only what it reads reliably.
         XCTAssertTrue(onScreen.contains("TYPED") && onScreen.contains("你好"), "the screen shows what was typed: \(onScreen)")
 
         // 6. Key combinations.
@@ -154,7 +153,7 @@ final class ComputerControlLiveTests: XCTestCase {
             if let plain { XCTAssertEqual((k?["plain"] as? String)?.lowercased(), plain, combo) }
         }
 
-        // 7. Scrolling: it arrives, and the sign is what the tool's description promises ("negative scrolls down").
+        // 7. Scroll events arrive (the sign is checked in testScrollDirectionInARealScrollView).
         try guardTarget(pid: pid, "scrolling")
         let scrollTarget = ready["scrollBox"] as? [Double] ?? [0, 0]
         try await computer.click(x: Int((scrollTarget[0] * pixelsPerPoint).rounded()), y: Int((scrollTarget[1] * pixelsPerPoint).rounded()), double: false)
@@ -167,15 +166,13 @@ final class ComputerControlLiveTests: XCTestCase {
         XCTAssertFalse(scrolls.isEmpty, "the scroll reached the target")
         XCTAssertNotEqual(dy, 0)
 
-        // 8. Nothing landed where it should not have.
+        // 8. No stray clicks, and QUIT was never pressed.
         XCTAssertTrue(clicks().allSatisfy { ["ALPHA", "BETA", "GAMMA", "scrollbox"].contains($0["button"] as? String ?? "") }, "no stray clicks: \(clicks().map { $0["button"] ?? "?" })")
         XCTAssertFalse(events().contains { $0["event"] as? String == "quit" && $0["reason"] as? String == "button" }, "the QUIT button was never pressed")
 
     }
 
-    /// The whole chain on a real screen: Claude (the real `claude` command) plans, every tool call comes back into this
-    /// process through the tool host, and the real controller clicks and types on the target. `claude` cannot see
-    /// pictures here, so it reads the screen as text; the target prints where its buttons are for that reason.
+    /// Without vision `claude` reads the screen as text, so the target prints its button positions.
     func testClaudeOperatesTheTargetThroughTheToolHost() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 as well, to call the real claude command")
         let status = await ClaudeCLIModel.authStatus()
@@ -194,8 +191,7 @@ final class ComputerControlLiveTests: XCTestCase {
         let store = try T.store()
         let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         var options = AgentOptions()
-        // One step short of acting freely, so every acting call asks first: and this process uses the question to
-        // check, each time, that the target is still on top and holds the keyboard before it says yes.
+        // `.write` makes acting calls ask; the approver re-checks the target is on top (and focused, for keys).
         options.policy = PermissionPolicy(mode: .write)
         let refused = Box<[String]>([])
         let approvals = Box<Int>(0)
@@ -223,9 +219,8 @@ final class ComputerControlLiveTests: XCTestCase {
         XCTAssertTrue(clicks().allSatisfy { $0["button"] as? String != "background" }, "no stray clicks")
     }
 
-    /// Can Claude *see*? The target hides where its buttons are, so the only way to click "the green button" is to
-    /// look at a screenshot, and the colour of GAMMA is not in any text on the screen. Needs the picture to travel
-    /// from the tool, through the bridge and `claude`, to the model, and the model's coordinates to be right.
+    /// With `--hide-positions`, the green button and GAMMA's colour exist only in the screenshot, so the image must
+    /// reach the model through the bridge and `claude`.
     func testClaudeSeesAScreenshotAndClicksWhatItSees() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 as well, to call the real claude command")
         let status = await ClaudeCLIModel.authStatus()
@@ -245,7 +240,7 @@ final class ComputerControlLiveTests: XCTestCase {
         let store = try T.store()
         let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         var options = AgentOptions()
-        options.policy = PermissionPolicy(mode: .write)      // acting calls ask; this process checks the target is on top before saying yes
+        options.policy = PermissionPolicy(mode: .write)      // acting calls ask; the approver checks the target is on top
         let refused = Box<[String]>([])
         options.approval = { [self] request in
             guard targetIsOnTop(pid: pid) else { refused.append(request.spec.name); return false }
@@ -271,9 +266,7 @@ final class ComputerControlLiveTests: XCTestCase {
 
     // MARK: Scaling and scrolling
 
-    /// A display bigger than the screenshot limit is captured scaled down, and a click at a pixel of the small picture
-    /// has to land where that pixel is on the real screen. This display is smaller than the usual limit, so the limit is
-    /// lowered to force the scaled-down path on the real screen with real events.
+    /// The long-edge limit is lowered below this display's size to force the scaled-down path with real events.
     func testClicksFromAScaledDownScreenshotLandWhereThePixelsPoint() async throws {
         let ready = try launchTarget(code: String(Int.random(in: 1000...9999)))
         let pid = Int32(ready["pid"] as? Int ?? 0)
@@ -305,15 +298,14 @@ final class ComputerControlLiveTests: XCTestCase {
                 guard let last = now.last, now.count > before else { continue }
                 XCTAssertEqual(last["button"] as? String, name, "limit \(Int(longEdge)): hit \(name)")
                 let p = point(last)
-                // One picture pixel of rounding is the best a click can do.
+                // Tolerance: one picture pixel of rounding.
                 XCTAssertEqual(p.x, centre[0], accuracy: sx + 1, "limit \(Int(longEdge)) \(name): x")
                 XCTAssertEqual(p.y, centre[1], accuracy: sy + 1, "limit \(Int(longEdge)) \(name): y")
             }
         }
     }
 
-    /// The accessibility path on a real window: the real controls are listed and acted on by id, with no mouse and no
-    /// screenshot, and the controls that are only drawn are not listed, which is when the tools fall back to a screenshot.
+    /// Drawn-only controls are absent from the tree, which is when the tools fall back to a screenshot.
     func testTheTreeListsRealControlsAndActsOnThem() async throws {
         let code = String(Int.random(in: 1000...9999))
         let ready = try launchTarget(code: code)
@@ -331,7 +323,7 @@ final class ComputerControlLiveTests: XCTestCase {
             throw StopTest("the tree does not list the target's real controls; nothing was done")
         }
         XCTAssertFalse(tree.rendered.contains("ALPHA"), "drawn buttons are invisible to accessibility")
-        // Its listed position is where the button really is, in the same pixels a click takes.
+        // The listed centre matches the real position, in screenshot pixels (what `click` takes).
         let centre = ready["delta"] as? [Double] ?? [0, 0]
         if let at = tree.element(delta)?.center, let shot = CGImageSourceCreateWithData(try await computer.screenshot() as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
             let k = Double(shot.width) / (ready["screen"] as? [Double] ?? [1])[0]
@@ -357,7 +349,6 @@ final class ComputerControlLiveTests: XCTestCase {
         XCTAssertEqual(after.elements.first { $0.role == "text field" }?.focused, true)
     }
 
-    /// The tool says "negative scrolls down". In a real scroll view: which way does the content go for each sign, on each axis?
     func testScrollDirectionInARealScrollView() async throws {
         let ready = try launchTarget(code: String(Int.random(in: 1000...9999)))
         let pid = Int32(ready["pid"] as? Int ?? 0)
@@ -374,7 +365,7 @@ final class ComputerControlLiveTests: XCTestCase {
         }
         func rows(in text: String) -> [String] { text.split(separator: "\n").map(String.init).filter { $0.range(of: #"^R\d\d C\d"#, options: .regularExpression) != nil } }
 
-        // The pointer has to be over the scroll view: scrolling goes to the window under it.
+        // Scroll events go to the view under the pointer, so move it there first.
         try await computer.click(x: Int(pane[0]), y: Int(pane[1]), double: false)
         func scroll(dx: Int = 0, dy: Int = 0) async throws -> (dx: Double, dy: Double) {
             try guardTarget(pid: pid, "scrolling")
@@ -396,15 +387,14 @@ final class ComputerControlLiveTests: XCTestCase {
         let left = try await scroll(dx: 300)
         print("macOS natural-scrolling setting: \(UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["com.apple.swipescrolldirection"] ?? "not set (the default, which is on)")")
 
-        // The tool's documentation, as a claim about the content: dy < 0 reveals what is further down.
+        // The documented contract: dy < 0 reveals content further down.
         XCTAssertGreaterThan(down.dy, 0, "dy -300 moves the view down the content (its offset grows), as the tool's description says")
         XCTAssertLessThan(up.dy, 0, "dy +300 moves it back up")
         XCTAssertEqual(down.dy, -up.dy, accuracy: 1, "equal and opposite")
         XCTAssertEqual(abs(down.dy), 300, accuracy: 30, "300 units move about 300 points")
         XCTAssertEqual(down.dx, 0, accuracy: 1, "a vertical scroll does not move the view sideways")
-        // And the horizontal axis, with whatever sign the controller really has.
-        // (Without the controller's one-second gap between scrolls this was ignored: the scroll view took the second scroll,
-        // half a second after a vertical one, for the same gesture and kept to the vertical axis.)
+        // Horizontal: dx < 0 moves right. Relies on `MacComputerController.minimumScrollGap`; without it the view took
+        // a horizontal scroll 0.5 s after a vertical one as the same gesture and ignored it.
         XCTAssertGreaterThan(right.dx, 0, "dx -300 moves the view to the right, as the tool's description says")
         XCTAssertEqual(right.dx, -left.dx, accuracy: 1, "equal and opposite")
         XCTAssertEqual(abs(right.dx), 300, accuracy: 30)

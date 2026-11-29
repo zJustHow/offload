@@ -1,8 +1,8 @@
 import Foundation
 
 public enum HTMLText {
-    /// Visible text of an HTML document: scripts and styles dropped, tags removed, entities and
-    /// whitespace tidied. Not a renderer; good enough to read mail and saved web pages.
+    /// Returns the visible text of an HTML document: drops scripts and styles, removes tags, decodes common entities
+    /// and collapses whitespace. A regex-based approximation, adequate for mail and saved pages.
     public static func strip(_ html: String) -> String {
         var s = html
         for tag in ["script", "style"] {

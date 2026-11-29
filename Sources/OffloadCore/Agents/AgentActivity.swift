@@ -1,34 +1,30 @@
 import Foundation
 
-/// What one of the assistant's steps looks like to a person: a few words saying what it is doing, and a
-/// symbol for the kind of thing it is. Shown live in the notch while a task runs.
+/// Human-readable label and SF Symbol for one agent step, shown live in the notch.
 ///
-/// The words come from the tool and its arguments, never from what the tool returned: a web page, a message
-/// or a note is something it read, not something to show as its progress. Where the words take something
-/// the model wrote (a search query, a file name), it is kept to one short line, and left out entirely when it
-/// looks like something sensitive. Text being typed is never shown.
+/// Titles are derived from the tool name and arguments, never from tool output. Model-written fragments (queries,
+/// names) are cut to one short line and dropped if they look like PII or secrets. Typed text is never shown.
 public struct AgentActivity: Equatable, Sendable {
-    /// What it is doing, in the present tense ("Opening Mail").
+    /// Present-tense description ("Opening Mail").
     public var title: String
-    /// An SF Symbol for the kind of step.
+    /// SF Symbol name for the step kind.
     public var symbol: String
 
     public init(title: String, symbol: String) { self.title = title; self.symbol = symbol }
 
-    /// Steps that are the assistant's own bookkeeping, shown elsewhere or not at all: its checklist (drawn as a
-    /// list of its own), looking for a tool, and finishing.
+    /// Bookkeeping tools that are not shown as steps (the checklist is rendered separately).
     public static let hiddenTools: Set<String> = ["todo_write", "tool_search", "finish"]
 
-    /// The longest a piece of the model's own words may be inside a title.
+    /// Maximum length, in characters, of a model-written fragment inside a title.
     static let quoteLimit = 40
 
-    /// The step as shown, or nil for bookkeeping that is not shown as a step.
+    /// Returns the step's activity, or nil for `hiddenTools`.
     public static func describe(_ a: AgentAction) -> AgentActivity? {
         guard !hiddenTools.contains(a.tool) else { return nil }
         return label(a)
     }
 
-    /// The step's title. Bookkeeping has one too (for logs), though it is not shown as a step.
+    /// Returns the step's title, including for `hiddenTools` (used by logs and the run log).
     public static func title(_ a: AgentAction) -> String { label(a).title }
 
     private static func label(_ a: AgentAction) -> AgentActivity {
@@ -75,13 +71,14 @@ public struct AgentActivity: Equatable, Sendable {
             return .init(title: "Reading from a connected app", symbol: "link")
         default:
             if let server = mcpServer(a.tool) { return .init(title: "Using \(server)", symbol: "link") }
-            // Something else: the model's own reason, when it is short and safe to show, or else nothing specific.
+            // Unknown tool: use the first line of the model's reason if safe, else a generic title.
             let thought = a.thought.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return .init(title: safeQuote(thought, limit: 60) ?? "Using a tool", symbol: "wrench.and.screwdriver")
         }
     }
 
-    /// One short line of the model's words, or nil when there is nothing to show or it should not be shown.
+    /// Returns `text` as one line truncated to `quoteLimit`, without control or bidi-override characters; nil if empty
+    /// or if it contains high-risk PII or a secret.
     static func safeQuote(_ text: String) -> String? { safeQuote(text, limit: quoteLimit) }
 
     static func safeQuote(_ text: String, limit: Int) -> String? {
@@ -99,13 +96,7 @@ public struct AgentActivity: Equatable, Sendable {
         secret.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 
-    /// A path's last part, without its `.md`: "People/Alvarez.md" reads as "Alvarez".
-    static func fileName(_ path: String) -> String {
-        let last = path.split(separator: "/").last.map(String.init) ?? path
-        return last.hasSuffix(".md") ? String(last.dropLast(3)) : last
-    }
-
-    /// A key combination the way the Mac writes it: "cmd+shift+t" is "⇧⌘T".
+    /// Formats a key combo with macOS glyphs in standard modifier order ("cmd+shift+t" → "⇧⌘T").
     static func keyGlyphs(_ combo: String) -> String {
         let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let key = parts.last else { return "" }
@@ -122,7 +113,7 @@ public struct AgentActivity: Equatable, Sendable {
         return prefix + name
     }
 
-    /// The connected app a tool belongs to, for tools named `mcp__<server>__<tool>`.
+    /// Returns the title-cased server name for tools named `mcp__<server>__<tool>`, else nil.
     static func mcpServer(_ tool: String) -> String? {
         guard tool.hasPrefix("mcp__") else { return nil }
         let rest = tool.dropFirst(5)

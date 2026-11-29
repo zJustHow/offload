@@ -1,7 +1,7 @@
 import Foundation
 
-/// Google Calendar through the REST API (read-only scope), as a drop-in event source for
-/// `CalendarConnector`. Reads every calendar the user has except holiday calendars.
+/// Google Calendar event source for `CalendarConnector`, via the REST API with a read-only scope. Reads every calendar
+/// in the user's list except holiday calendars.
 public struct GoogleCalendarSource: CalendarEventSource {
     let api: GoogleAPI
 
@@ -40,7 +40,7 @@ public struct GoogleCalendarSource: CalendarEventSource {
             let start = e["start"] as? [String: Any], let end = e["end"] as? [String: Any],
             let s = date(start), let en = date(end)
         else { return nil }
-        // Attendee names only: e-mail addresses are not needed to understand the schedule.
+        // Attendee display names only; email addresses are deliberately not indexed.
         let names = (e["attendees"] as? [[String: Any]] ?? []).compactMap { $0["displayName"] as? String }
         return CalendarEventData(
             id: "\(calendarID)|\(id)", title: e["summary"] as? String ?? "(untitled)", start: s, end: en,

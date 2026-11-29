@@ -12,7 +12,7 @@ struct OffloadApp: App {
             Image(systemName: "sparkles").symbolEffect(.variableColor.iterative, isActive: model.cycleRunning)
                 .accessibilityLabel("Offload")
         }
-        // Settings is a window of our own (so it can look like the rest of the app); this keeps ⌘, working.
+        // Settings is a custom window (styled like the rest of the app), so ⌘, is rebound to open it.
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { model.openSettings() }.keyboardShortcut(",")

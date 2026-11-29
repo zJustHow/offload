@@ -5,6 +5,7 @@ import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
+/// Checks and requests the Screen Recording and Accessibility permissions computer control needs.
 public enum ComputerPermissions {
     public static var screenRecording: Bool { CGPreflightScreenCaptureAccess() }
     public static var accessibility: Bool { AXIsProcessTrusted() }
@@ -30,36 +31,33 @@ public enum ComputerError: Error, CustomStringConvertible {
     }
 }
 
-/// Drives the real mouse and keyboard with CoreGraphics events and captures the screen with
-/// ScreenCaptureKit. It needs the Screen Recording and Accessibility permissions, and it uses the
-/// user's real cursor (there is no separate virtual cursor), so the user should not be using the
-/// mouse while a task runs. This type cannot be exercised by automated tests; the agent loop that
-/// drives it is tested against a scripted fake.
+/// Drives the real mouse and keyboard (CoreGraphics) and captures the screen (ScreenCaptureKit); needs Screen
+/// Recording and Accessibility. Uses the user's own cursor. Tested only by opt-in live tests (`OFFLOAD_LIVE_SCREEN=1`).
 public final class MacComputerController: ComputerController, @unchecked Sendable {
     private let lock = NSLock()
-    /// Screen points per screenshot pixel, measured from the picture that was actually taken (the two axes can differ by a
-    /// rounding pixel when the picture is scaled down), and where the display sits in the global coordinate space.
+    /// Screen points per screenshot pixel, per axis (they can differ by rounding when scaled down), and the display's
+    /// origin in global coordinates. Taken from the last actual screenshot.
     private var pointsPerPixelX: CGFloat = 1
     private var pointsPerPixelY: CGFloat = 1
     private var origin: CGPoint = .zero
     private var lastScroll = Date.distantPast
-    /// Whether the pixel geometry above came from a real screenshot, rather than from the display's size.
+    /// Whether the geometry came from a real screenshot rather than being derived from the display size.
     private var measured = false
-    /// The live elements behind the last `uiSnapshot`, so the ids in it can be acted on.
+    /// Live elements behind the last `uiSnapshot`, used to resolve its ids.
     private var tree: AccessibilityTable?
-    /// A scroll view treats wheel events that follow each other closely as one gesture and can ignore the second axis:
-    /// measured on a real scroll view, a horizontal scroll 0.5 s after a vertical one did nothing, 0.8 s did. Keeping scrolls this far
-    /// apart makes each one its own gesture.
+    /// Minimum seconds between scrolls. Scroll views merge close wheel events into one gesture and may drop the second
+    /// axis: measured, a horizontal scroll 0.5 s after a vertical one was ignored, 0.8 s later it worked.
     static let minimumScrollGap: TimeInterval = 1.0
-    /// Screenshots are scaled down to at most this many pixels on the long edge, which is what image-reading models take.
+    /// Maximum screenshot long edge in pixels, matching what vision models accept.
     private let longEdge: CGFloat
 
     private let excludesOwnWindows: Bool
 
-    /// `excludingOwnWindows`: leave this app's windows (the notch, its glow) out of screenshots, so
-    /// that what is read is the user's content and not the assistant's own status text.
-    /// `maxLongEdge`: the largest screenshot, in pixels along its long edge. A display measured in points that is no
-    /// bigger than this is captured 1:1; a smaller value forces the scaled-down path, which tests use.
+    /// - Parameters:
+    ///   - excludingOwnWindows: Omits this app's windows (notch, glow) from screenshots so its status text is not read
+    ///     as user content.
+    ///   - maxLongEdge: Maximum screenshot long edge in pixels. Displays no larger (in points) are captured 1:1; tests
+    ///     pass smaller values to exercise scaling.
     public init(excludingOwnWindows: Bool = false, maxLongEdge: CGFloat = 1568) {
         self.excludesOwnWindows = excludingOwnWindows; self.longEdge = maxLongEdge
     }
@@ -67,8 +65,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
     public func screenshot() async throws -> Data {
         guard ComputerPermissions.screenRecording else { throw ComputerError.permission("Screen Recording") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        // The display with the menu bar, not whichever happens to be listed first: with two displays the list order is not
-        // something to rely on, and the user is looking at the main one.
+        // Prefer the main (menu bar) display; the list order is not reliable with multiple displays.
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw ComputerError.noDisplay }
         let own = excludesOwnWindows ? content.windows.filter { $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier } : []
         let k = min(1, longEdge / CGFloat(max(display.width, display.height)))
@@ -98,9 +95,8 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         return CGPoint(x: origin.x + CGFloat(x) * pointsPerPixelX, y: origin.y + CGFloat(y) * pointsPerPixelY)
     }
 
-    /// Screenshot pixels for a global point, the inverse of `point`, or nil when it is not on the captured display. Before
-    /// any screenshot the geometry is worked out from the display's size the same way a screenshot would be scaled, so a
-    /// position listed by `uiSnapshot` can be clicked straight away.
+    /// Converts a global point to screenshot pixels (inverse of `point`); nil if off the main display. Before any
+    /// screenshot the geometry is derived from the display size, so `uiSnapshot` positions are clickable at once.
     func pixels(for p: CGPoint) -> CGPoint? {
         let bounds = CGDisplayBounds(CGMainDisplayID())
         lock.lock(); defer { lock.unlock() }
@@ -119,7 +115,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         try await click(at: point(x, y), double: double)
     }
 
-    /// Clicks a global point with the real mouse.
+    /// Clicks a point in global screen coordinates with the real mouse.
     func click(at p: CGPoint, double: Bool) async throws {
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
         try await Task.sleep(nanoseconds: 60_000_000)
@@ -134,7 +130,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
 
     public func type(_ text: String) async throws {
         guard ComputerPermissions.accessibility else { throw ComputerError.permission("Accessibility") }
-        // Unicode strings are injected in short runs: this handles every script, including CJK.
+        // Posts the text as Unicode strings in 16-unit chunks, which works for any script, including CJK.
         let units = Array(text.utf16)
         var i = 0
         while i < units.count {
@@ -176,8 +172,8 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         guard ComputerPermissions.accessibility else { throw ComputerError.permission("Accessibility") }
         let wait = scrollWait()
         if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-        // wheel1 is the vertical axis and wheel2 the horizontal one. Negative dy scrolls down the content and negative dx scrolls
-        // to the right (measured), which is the direction a trackpad swipe up or left makes with "natural" scrolling on.
+        // wheel1 is vertical, wheel2 horizontal. Negative dy scrolls content down and negative dx scrolls right
+        // (measured), like a swipe up or left with natural scrolling.
         CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
         markScroll()
     }
@@ -185,7 +181,7 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
     public func openApp(_ name: String) async throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = ["-a", name]  // argv, never a shell string: the name cannot inject commands
+        p.arguments = ["-a", name]  // argv, not a shell string, so the name cannot inject commands
         try p.run(); p.waitUntilExit()
         if p.terminationStatus != 0 { throw ComputerError.badKey("application not found: \(name)") }
     }

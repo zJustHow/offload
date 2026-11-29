@@ -1,13 +1,10 @@
 import Foundation
 
-/// One run of the assistant on a task, as the run log keeps it: when it ran, how it ended, and its steps.
-///
-/// The task itself is not repeated here: it is the `action` of the episode the run belongs to (`episodeID`), where the
-/// user's request is kept, redacted. A step keeps the tool's name and the words the notch showed for it (see
-/// `AgentActivity`), never its arguments, what was typed, or what the tool returned. The answer is not kept either.
+/// One assistant run in the run log. The task text lives only in the episode's redacted `action`; steps keep the tool
+/// name and notch label, never arguments, typed text, output or the answer.
 public struct AgentRunRecord: Sendable, Equatable, Identifiable {
     public enum Status: String, Sendable, CaseIterable {
-        /// Still going, or the app quit before it ended.
+        /// In progress, or the app quit mid-run.
         case running
         case done
         case couldNot = "could_not"
@@ -16,14 +13,14 @@ public struct AgentRunRecord: Sendable, Equatable, Identifiable {
         case failed
     }
     public var id: String
-    /// The episode of the request it ran for (`instruction:…`, or `notification:…` for an offer the user accepted).
+    /// `instruction:…`, or `notification:…` for an accepted offer.
     public var episodeID: String?
-    /// Where it was asked for: "offload.assistant" (the notch) or "offload.do" (the command line).
+    /// "offload.assistant" (notch) or "offload.do" (command line).
     public var surface: String
     public var startedAt: Date
     public var endedAt: Date?
     public var status: Status
-    /// Why it failed, in a few words (redacted and capped), when it did.
+    /// Failure reason, redacted and capped.
     public var detail: String?
     public var steps: [AgentStepRecord]
 
@@ -33,12 +30,12 @@ public struct AgentRunRecord: Sendable, Equatable, Identifiable {
 public struct AgentStepRecord: Sendable, Equatable {
     public enum State: String, Sendable {
         case running, done
-        /// The tool reported an error, or the user did not allow it.
+        /// Errored, or the user declined.
         case failed
-        /// The run ended while it was still going.
+        /// The run ended mid-step.
         case unfinished
     }
-    /// 1 for the first step.
+    /// 1-based.
     public var index: Int
     public var tool: String
     public var title: String
@@ -48,7 +45,7 @@ public struct AgentStepRecord: Sendable, Equatable {
 }
 
 extension KnowledgeStore {
-    /// How many runs are kept: the oldest go as new ones start.
+    /// Runs retained; older ones are pruned as new ones start.
     public static let maxAgentRuns = 500
 
     func ensureRunTables() throws {
@@ -78,9 +75,9 @@ extension KnowledgeStore {
             """)
     }
 
-    // MARK: Write
+    // MARK: Writing
 
-    /// Starts a run, and lets the oldest go beyond `maxAgentRuns`. Returns its id.
+    /// Starts a run, prunes beyond `maxAgentRuns`, and returns its id.
     @discardableResult
     public func beginAgentRun(surface: String, episodeID: String?, at date: Date = Date()) throws -> String {
         let id = "run:" + UUID().uuidString
@@ -94,7 +91,7 @@ extension KnowledgeStore {
         return id
     }
 
-    /// A step began. Whatever was still running in this run is over (the assistant does one thing at a time).
+    /// Starts a step and closes any running one as done (the assistant does one thing at a time).
     public func beginAgentStep(run: String, index: Int, tool: String, title: String, at date: Date = Date()) throws {
         try db.transaction {
             try db.run("UPDATE agent_steps SET state = 'done', seconds = ? - started_at WHERE run_id = ? AND state = 'running'",
@@ -109,8 +106,8 @@ extension KnowledgeStore {
                    [.text(failed ? "failed" : "done"), .double(Clock.epoch(date)), .text(run), .int(index)])
     }
 
-    /// Ends a run. A step still running then is the one that ended it (`finish`) when the run came to an end of its own
-    /// accord, and did not finish when it was stopped, failed or ran out of steps.
+    /// Ends a run. A step still running is marked done if the run ended by itself (`done`, `couldNot`: the step was
+    /// `finish`), otherwise `unfinished`.
     public func finishAgentRun(_ run: String, status: AgentRunRecord.Status, detail: String? = nil, at date: Date = Date()) throws {
         let why = detail.map { String(PIIScan.redact($0).text.prefix(200)) }
         let open = status == .done || status == .couldNot ? "done" : "unfinished"
@@ -122,9 +119,9 @@ extension KnowledgeStore {
         }
     }
 
-    // MARK: Read
+    // MARK: Reading
 
-    /// The latest runs, newest first, each with its steps in order; only the runs for `episodeID` when given.
+    /// Latest runs, newest first, with their steps; only those for `episodeID` when given.
     public func agentRuns(limit: Int = 20, episodeID: String? = nil) throws -> [AgentRunRecord] {
         if let episodeID { return try readRuns(where: "episode_id = ?", [.text(episodeID)], limit: limit) }
         return try readRuns(where: "1", [], limit: limit)

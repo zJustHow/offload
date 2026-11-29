@@ -1,21 +1,12 @@
 import Foundation
 
-/// Uses the user's **Claude subscription** through the official `claude` command-line tool
-/// (`claude auth login` once; no API key). Each call is a one-shot `claude -p` run:
-///   * in a fresh, empty working directory,
-///   * with **no tools** (`--tools ""`) and no MCP servers, so text inside an email or a note that
-///     tries to give the model instructions has nothing to act with,
-///   * with no saved session, and with API-key variables removed from the environment so the
-///     subscription — not a metered API key — is what gets used.
-/// Everything sent is processed by Anthropic, so this model counts as *hosted* (`isLocal == false`).
+/// Uses the user's Claude subscription via the `claude` CLI (no API key). Each call is a one-shot `claude -p` run in an
+/// empty directory, with no built-in tools (`--tools ""`) or unlisted MCP servers, so injected instructions have
+/// nothing to act with; no saved session; and API-key variables removed so the subscription is billed. Hosted.
 ///
-/// One exception to "no tools", opt-in and only for a request that sets `lookups` (answering a question):
-/// with a `MemoryServer` the command is wired to Offload's own read-only MCP server and may call exactly
-/// its four memory tools. It still has no built-in tools (no shell, no files, no web), and what the server
-/// returns is redacted by the server.
-///
-/// In the app this model is reached through `ToolingModel`, which sends each request as a task (`runTask`) with the
-/// assistant's tools, read-only, behind the tool host; `complete` itself is what is left for a caller that asks for no tools.
+/// A request with `lookups` and a `MemoryServer` may call exactly the read-only `MCPServer.toolNames`, whose output
+/// the server redacts. In the app, `ToolingModel` wraps this model and sends requests as tasks (`runTask`) with
+/// read-only assistant tools; `complete` serves callers that want no tools.
 public struct ClaudeCLIModel: LanguageModel {
     public let name: String
     public let capabilities: ModelCapabilities
@@ -23,36 +14,34 @@ public struct ClaudeCLIModel: LanguageModel {
     let model: String?
     let timeout: TimeInterval
     let memoryServer: MemoryServer?
-    /// Set when this model may carry out whole tasks through the app's tools (`runTask`).
+    /// Non-nil when the model may run whole tasks through the app's tools (`runTask`).
     let taskServer: MemoryServer?
 
-    /// How to start `offload mcp` for the command to talk to: the `offload` program and which
-    /// installation (data folder) it should read.
+    /// How to launch `offload mcp` for the CLI: the `offload` executable and the data folder it reads.
     public struct MemoryServer: Sendable, Equatable {
         public var executable: URL
         public var home: URL
         public init(executable: URL, home: URL) { self.executable = executable; self.home = home }
 
-        /// The name the server is given in the command's MCP configuration; tool names are prefixed with it.
+        /// The server's name in the CLI's MCP configuration; the CLI prefixes tool names with it.
         static let serverName = "offload"
 
-        /// The only tools the command may call: the server's read-only ones, spelled the way the command names them.
+        /// The only tools the CLI may call: the server's read-only tools, in the CLI's `mcp__<server>__<tool>` form.
         var allowedTools: [String] { MCPServer.toolNames.map { "mcp__\(Self.serverName)__\($0)" } }
 
-        /// The MCP configuration that makes the command talk to a running `ToolHost` instead (through `offload mcp --host`).
+        /// MCP configuration connecting the CLI to a `ToolHost` via `offload mcp --host`; the token goes in the env.
         func bridgeConfiguration(_ endpoint: ToolHost.Endpoint) -> String {
             let server: JSONValue = ["command": .string(executable.path), "args": ["mcp", "--host", .string(endpoint.socketPath)], "env": ["OFFLOAD_HOST_TOKEN": .string(endpoint.token)]]
             return JSONValue.object(["mcpServers": .object([Self.serverName: server])]).jsonText
         }
 
-        /// The MCP configuration, as the JSON text the command's `--mcp-config` takes.
+        /// MCP configuration for the standalone read-only server, as JSON text for `--mcp-config`.
         var configuration: String {
             let server: JSONValue = ["command": .string(executable.path), "args": ["mcp"], "env": ["OFFLOAD_HOME": .string(home.path)]]
             return JSONValue.object(["mcpServers": .object([Self.serverName: server])]).jsonText
         }
 
-        /// Finds the `offload` program: this process when it is the command-line tool, the one that
-        /// sits next to the app inside its bundle, or one on the usual search path.
+        /// Finds `offload`: this process if it is the CLI, the copy beside the app's executable, or one on `PATH`.
         public static func locate(home: URL) -> MemoryServer? {
             var candidates: [URL] = []
             if let exe = Bundle.main.executableURL {
@@ -81,12 +70,9 @@ public struct ClaudeCLIModel: LanguageModel {
         return args
     }
 
-    /// The arguments for a whole task: the same containment (no built-in tools, only the servers named here),
-    /// with the app's bridge as the one MCP server and exactly the tools it offers allowed.
-    /// `configFile` holds the MCP configuration (with the token in it), in a private folder: a command line can be
-    /// read by other users with `ps`, a 0600 file in a 0700 folder cannot.
-    /// `withImages`: the task goes in as a stream-json user message, the only way `claude -p` takes pictures, and the
-    /// answer comes back as a stream whose `result` line `parse` picks out.
+    /// Arguments for a delegated task: the same containment, with the bridge as the only MCP server and only
+    /// `task.tools` allowed. `configFile` (0600, in a 0700 folder) holds the token, since `ps` exposes command lines.
+    /// `withImages` switches to stream-json I/O, the only way `claude -p` accepts images.
     static func taskArguments(_ task: DelegatedTask, model: String?, configFile: URL, withImages: Bool = false) -> [String] {
         var args = ["-p"] + (withImages ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"])
         args += ["--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]
@@ -127,7 +113,7 @@ public struct ClaudeCLIModel: LanguageModel {
         return try Self.parse(result)
     }
 
-    /// The task with its pictures, as one stream-json user message.
+    /// Encodes the task and its images as one newline-terminated stream-json user message.
     static func streamInput(_ task: DelegatedTask) -> Data {
         var content = task.images.map(AnthropicModel.imageBlock)
         content.append(["type": "text", "text": task.task])
@@ -139,8 +125,7 @@ public struct ClaudeCLIModel: LanguageModel {
 
     static func parse(_ r: ProcessResult) throws -> String {
         if r.timedOut { throw LLMError.unavailable("claude timed out") }
-        // Even failures come back as a JSON result object; prefer its message over raw stderr.
-        // `json` output is one object; `stream-json` is one per line, and the answer is in the `result` one.
+        // Failures also arrive as a JSON result; prefer it over stderr. `stream-json` emits one object per line.
         let hasResult: ([String: Any]?) -> Bool = { $0?["result"] is String }
         let whole = JSONExtract.firstObject(in: r.stdoutText)
         let found = hasResult(whole) ? whole
@@ -161,7 +146,7 @@ public struct ClaudeCLIModel: LanguageModel {
         return text
     }
 
-    /// Login state without spending a request.
+    /// Returns the CLI's login state via `claude auth status`, without spending a request.
     public static func authStatus(executable: URL? = nil) async -> (loggedIn: Bool, method: String?, detail: String) {
         guard let exe = executable ?? Subprocess.locate("claude") else { return (false, nil, "`claude` is not installed") }
         guard let r = try? await Subprocess.run(executable: exe, arguments: ["auth", "status"], timeout: 20),
@@ -172,14 +157,10 @@ public struct ClaudeCLIModel: LanguageModel {
     }
 }
 
-/// Uses the user's **ChatGPT subscription** through the `codex` command-line tool (`codex login`).
+/// Uses the user's ChatGPT subscription through the `codex` CLI (`codex login`).
 ///
-/// Unlike the Claude path, this could NOT be exercised against the real tool in the environment it
-/// was written in (it is not installed there): the flags follow Codex CLI's documented `exec`
-/// interface and the argument handling is tested against a stand-in executable. Codex has no switch
-/// that removes its shell tool, so a read-only sandbox in an empty directory is the containment;
-/// prefer the Claude backend for anything that reads untrusted text, or keep Codex for the
-/// assistant role, whose input is the user's own request.
+/// Unverified against the real tool (flags follow the documented `exec` interface; tests use a stand-in). Codex cannot
+/// disable its shell, so containment is a read-only sandbox in an empty directory; prefer Claude for untrusted text.
 public struct CodexCLIModel: LanguageModel {
     public let name: String
     public let capabilities: ModelCapabilities
@@ -193,7 +174,7 @@ public struct CodexCLIModel: LanguageModel {
         }
         self.executable = exe; self.model = model; self.timeout = timeout
         self.name = "codex-cli" + (model.map { ":\($0)" } ?? "")
-        // Codex accepts images (`-i`), so this backend can see screenshots.
+        // Codex accepts images via `-i`.
         self.capabilities = ModelCapabilities(vision: true, contextChars: contextChars, isLocal: false)
     }
 
@@ -201,13 +182,13 @@ public struct CodexCLIModel: LanguageModel {
         var args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-o", outputFile.path]
         if let model, !model.isEmpty { args += ["-m", model] }
         for i in images { args += ["-i", i.path] }
-        args.append("-")   // the prompt is read from stdin
+        args.append("-")   // Read the prompt from stdin.
         return args
     }
 
     static func environment(from base: [String: String]) -> [String: String] {
         var env = base
-        env.removeValue(forKey: "OPENAI_API_KEY")   // use the ChatGPT login, not a metered key
+        env.removeValue(forKey: "OPENAI_API_KEY")   // Use the ChatGPT login, not a metered key.
         return env
     }
 

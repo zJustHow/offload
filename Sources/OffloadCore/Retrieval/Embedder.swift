@@ -2,12 +2,8 @@ import Accelerate
 import Foundation
 import NaturalLanguage
 
-/// Produces dense vectors for text. An embedder may return `nil` for a text it cannot handle
-/// (for example a language it has no model for); such chunks stay searchable lexically.
-///
-/// Vectors carry a `space` identifier and are only ever compared within the same space. That
-/// matters for per-language models: a Chinese vector and an English vector come from unrelated
-/// models, so comparing them would be meaningless.
+/// Produces dense vectors, or `nil` for unsupported text (which stays searchable lexically). Vectors are compared only
+/// within their `space`, since per-language models produce unrelated spaces.
 public protocol Embedder: Sendable {
     var name: String { get }
     func embed(_ texts: [String]) async throws -> [EmbeddedVector?]
@@ -15,10 +11,10 @@ public protocol Embedder: Sendable {
 
 // MARK: - Language detection
 
+/// Language detection for choosing a per-language embedding model.
 public enum TextLanguage {
-    /// Picks the language to embed in. `NLLanguageRecognizer` alone is unreliable on mixed
-    /// Chinese/English text (it often answers "English" for a Chinese sentence that merely
-    /// contains a few English words), so CJK density decides first.
+    /// Returns the embedding language, or nil if there are no letters. CJK density over 20% wins first, because
+    /// `NLLanguageRecognizer` often calls Chinese with a few English words English.
     public static func detect(_ text: String) -> NLLanguage? {
         var cjk = 0, kana = 0, letters = 0
         for s in text.unicodeScalars.prefix(2000) {
@@ -43,11 +39,10 @@ func l2normalized(_ v: [Float]) -> [Float] {
     return out
 }
 
-// MARK: - Apple sentence embeddings (built into macOS, no download)
+// MARK: - Apple sentence embeddings (built into macOS)
 
-/// `NLEmbedding.sentenceEmbedding`: one static model per language, fast (a few ms per text) and
-/// fully on-device. Quality is modest — similarity scores of related and unrelated sentences sit
-/// close together — which is why fusion in this project uses ranks, never raw scores.
+/// `NLEmbedding.sentenceEmbedding`: one static model per language, on-device, a few ms per text. Quality is modest:
+/// related and unrelated sentences score close together, which is why fusion uses ranks, not scores.
 public final class AppleSentenceEmbedder: Embedder, @unchecked Sendable {
     public let name = "apple.sentence"
     private var models: [String: NLEmbedding?] = [:]
@@ -75,6 +70,7 @@ public final class AppleSentenceEmbedder: Embedder, @unchecked Sendable {
 
 // MARK: - Apple contextual (BERT-style) embeddings, mean-pooled
 
+/// `NLContextualEmbedding` token vectors, mean-pooled and normalized; one model per language, on-device.
 public final class AppleContextualEmbedder: Embedder, @unchecked Sendable {
     public let name = "apple.contextual"
     private var models: [String: NLContextualEmbedding?] = [:]
@@ -114,9 +110,8 @@ public final class AppleContextualEmbedder: Embedder, @unchecked Sendable {
 
 // MARK: - OpenAI-compatible HTTP embeddings (OpenAI, Ollama, LM Studio, OpenRouter...)
 
-/// Any endpoint implementing `POST {base}/embeddings`. With a multilingual model (for example
-/// bge-m3) this gives a single shared space for every language, so cross-language retrieval
-/// (Chinese query, English document) works — something the per-language Apple models cannot do.
+/// An endpoint implementing `POST {base}/embeddings`. A multilingual model (e.g. bge-m3) gives one space for all
+/// languages, enabling cross-language retrieval, which the per-language Apple models cannot do.
 public struct OpenAICompatibleEmbedder: Embedder {
     public let name: String
     let baseURL: URL
@@ -157,9 +152,8 @@ public struct OpenAICompatibleEmbedder: Embedder {
 
 // MARK: - Hashing embedder (dependency-free baseline and test double)
 
-/// Signed feature hashing of word tokens and character trigrams. It has no semantic knowledge —
-/// similarity is lexical overlap — but it is deterministic, instant and works for every language,
-/// which makes it the fallback when no real embedder is available and the baseline in evals.
+/// Signed feature hashing of tokens and character trigrams: lexical overlap only, but deterministic and instant. The
+/// fallback embedder and eval baseline.
 public struct HashingEmbedder: Embedder {
     public let name = "hash.v1"
     public let dimension: Int
@@ -182,7 +176,7 @@ public struct HashingEmbedder: Embedder {
     }
 
     private func add(_ feature: String, weight: Float, to v: inout [Float]) {
-        // FNV-1a over UTF-8; the next bit picks the sign so collisions cancel instead of piling up.
+        // FNV-1a over UTF-8; bit 40 picks the sign so collisions tend to cancel rather than accumulate.
         var h: UInt64 = 0xcbf29ce484222325
         for b in feature.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
         let idx = Int(h % UInt64(dimension))

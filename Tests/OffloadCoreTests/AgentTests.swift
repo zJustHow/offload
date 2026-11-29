@@ -1,6 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
+/// Stands in for `ComputerController`: records every call in `log` and touches nothing.
 final class FakeComputer: ComputerController, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var log: [String] = []
@@ -13,8 +14,7 @@ final class FakeComputer: ComputerController, @unchecked Sendable {
     func openApp(_ name: String) async throws { record("openApp \(name)") }
     func openURL(_ url: URL) async throws { record("openURL \(url.absoluteString)") }
     func openFile(path: String) async throws { record("openFile \(path)") }
-    /// The front window's tree, as an app with accessible controls would show it. nil: the app shows none, the way a
-    /// controller without accessibility support behaves.
+    /// Front-window tree to return; nil makes `uiSnapshot()` throw, like an app without accessible controls.
     var tree: UISnapshot?
     func uiSnapshot() async throws -> UISnapshot {
         guard let tree else { throw ComputerError.unsupported("no tree") }
@@ -25,7 +25,7 @@ final class FakeComputer: ComputerController, @unchecked Sendable {
     func elementName(_ id: Int) -> String? { tree?.element(id)?.name }
 }
 
-/// Replays canned model replies in order and records every request.
+/// Replays canned agent replies in order (then a COULD_NOT finish) and records every request.
 final class Replies: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [String]
@@ -230,7 +230,7 @@ final class Box<T>: @unchecked Sendable {
 }
 extension Box where T == [String] { func append(_ s: String) { mutate { $0.append(s) } } }
 
-/// Looking with the accessibility tree first, and with a screenshot only when it shows nothing to act on.
+/// The accessibility tree is read first; a screenshot is used only when the tree has no controls.
 extension AgentTests {
     func mailTree() -> UISnapshot {
         UITreeBuilder.build(app: "Mail", window: RawUINode(role: "AXWindow", title: "New Message", frame: CGRect(x: 0, y: 0, width: 800, height: 600), children: [
@@ -259,7 +259,7 @@ extension AgentTests {
     }
 
     func testAnAppWithoutControlsFallsBackToAScreenshotInTheSameCall() async {
-        let computer = FakeComputer()   // no tree: the app draws its own interface
+        let computer = FakeComputer()   // no tree, like an app that draws its own UI
         let replies = Replies([
             #"{"thought":"look","tool":"ui_tree","args":{}}"#,
             #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"ok"}}"#,
@@ -285,7 +285,6 @@ extension AgentTests {
         XCTAssertEqual(result.status, .couldNot)
     }
 
-    /// A reply is drafted into the field without asking; sending it is asked about, and the question shows the draft.
     func testAReplyIsDraftedFreelyAndTheSendApprovalShowsIt() async {
         let computer = FakeComputer(); computer.tree = mailTree()
         let replies = Replies([

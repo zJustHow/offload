@@ -1,8 +1,9 @@
 import Foundation
 import IOKit.ps
 
+/// Power-source queries.
 public enum Power {
-    /// True on AC power (or on a Mac with no battery). Heavy overnight work should not drain a battery.
+    /// True on AC power or when no battery is present, so heavy overnight work does not drain a battery.
     public static func isOnACPower() -> Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
             let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef], !list.isEmpty
@@ -15,12 +16,10 @@ public enum Power {
     }
 }
 
-/// Runs the nightly cycle through a per-user LaunchAgent: no root, no privileged helper.
+/// Schedules the nightly cycle as a per-user LaunchAgent (no root, no privileged helper).
 ///
-/// Honest limits of this design: launchd runs a calendar job when the Mac is awake, and runs a job
-/// that was missed during sleep soon after wake — but it does not *wake* a sleeping Mac. Waking the
-/// machine at night needs a root-owned power schedule, which this app deliberately does not
-/// install; `wakeCommand` prints the one-line command the user can run themselves if they want it.
+/// launchd runs missed jobs after wake but never wakes the Mac; that needs a root power schedule, which the app leaves
+/// to the user (`wakeCommand`).
 public enum LaunchAgent {
     public static let label = "dev.offload.cycle"
 
@@ -59,9 +58,9 @@ public enum LaunchAgent {
         try? FileManager.default.removeItem(at: plistURL)
     }
 
-    /// The command to schedule a nightly wake, shown to the user rather than run.
+    /// Returns the `pmset` command that wakes the Mac daily five minutes before the cycle; shown, never run.
     public static func wakeCommand(hour: Int, minute: Int = 0) -> String {
-        let m = (hour * 60 + minute - 5 + 1440) % 1440   // wake five minutes early
+        let m = (hour * 60 + minute - 5 + 1440) % 1440   // Five minutes early, wrapping past midnight.
         return String(format: "sudo pmset repeat wakeorpoweron MTWRFSU %02d:%02d:00", m / 60, m % 60)
     }
 

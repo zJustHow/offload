@@ -2,8 +2,8 @@ import AppKit
 import OffloadUI
 import SwiftUI
 
-/// The app icon: a near-black squircle holding a white disc with a dark sparkle, drawn on the
-/// macOS icon grid (artwork inset to ~80% of the canvas, as the system expects).
+/// The app icon: a near-black squircle with a white disc and black sparkle, on the macOS icon grid (artwork inset to
+/// 80% of the canvas).
 struct AppIconArt: View {
     var side: CGFloat
     var body: some View {
@@ -22,8 +22,8 @@ struct AppIconArt: View {
     }
 }
 
-/// Renders the UI components to PNG files so their look can be checked without running the app:
-/// `offload-previews <output-directory>`; `offload-previews --icon <name.iconset>` writes the app icon.
+/// Renders the UI to PNG files for inspection without running the app: `offload-previews <output-directory>`.
+/// `offload-previews --icon <name.iconset>` writes the app icon set instead.
 @main
 struct Previews {
     @MainActor static func main() async {
@@ -40,7 +40,7 @@ struct Previews {
         }
         let dir = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? ".", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // The real notch of a 14-inch MacBook Pro: 185 x 32 pt on a 1512-pt-wide screen.
+        // A 14-inch MacBook Pro's notch: 185 x 32 pt on a 1512-pt-wide screen.
         let geo = NotchGeometry.compute(
             screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982), safeAreaTop: 32,
             topLeft: CGRect(x: 0, y: 950, width: 663.5, height: 32), topRight: CGRect(x: 848.5, y: 950, width: 663.5, height: 32))
@@ -50,11 +50,11 @@ struct Previews {
             ZStack(alignment: .top) {
                 LinearGradient(colors: [Color(hex: 0x3A3A3A), Color(hex: 0x262626), Color(hex: 0x101010)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 Rectangle().fill(.black.opacity(0.28)).frame(height: geo.height).frame(maxHeight: .infinity, alignment: .top)
-                NotchShape(topRadius: 6, bottomRadius: 12).fill(.black).frame(width: geo.width, height: geo.height)   // the hardware notch
+                NotchShape(topRadius: 6, bottomRadius: 12).fill(.black).frame(width: geo.width, height: geo.height)   // stand-in for the hardware notch
                 NotchView(model: model, geometry: geo, fixedPhase: glowPhase)
             }
             .frame(width: 760, height: NotchView.canvas.height, alignment: .top)
-            .frame(width: 760, height: height, alignment: .top)   // anchor to the top edge, as the real panel is
+            .frame(width: 760, height: height, alignment: .top)   // crop from the top edge, where the panel is anchored
             .clipped()
         }
 
@@ -117,7 +117,7 @@ struct Previews {
         answer.finish(answer: "Your flight is UA 837 from San Francisco to Shanghai Pudong on March 3 at 11:40, seat 24A. The confirmation code is K7P2QX. The return leg is on March 21 with a layover in Tokyo.", sources: ["Flight Booking", "Home/Travel.md"])
         save(scene(answer), "notch-answer")
 
-        // A long answer: the card is solid black at the top and dissolves into glass along the bottom edge.
+        // A long answer: capped height, solid black at the top fading into glass at the bottom.
         let longAnswer = NotchModel(); longAnswer.present(); longAnswer.input = "x"; longAnswer.submit()
         longAnswer.finish(answer: String(repeating: "Your flight is UA 837 from San Francisco to Shanghai Pudong on March 3 at 11:40, seat 24A. The confirmation code is K7P2QX. ", count: 6), sources: ["Flight Booking", "Home/Travel.md"])
         save(scene(longAnswer, height: 480), "notch-answer-long")
@@ -126,7 +126,7 @@ struct Previews {
         draft.finishDraft("Hi Mr. Alvarez, Friday at 3pm works for me. The deposit reference is LD-55821, wired on 3 March.", sources: ["Home/Apartment.md", "Lease from Mr. Alvarez about the security deposit"])
         save(scene(draft), "notch-reply-draft")
 
-        // An email draft: short, but many lines. The card grows to fit every line instead of clipping them.
+        // A short draft with many lines: the surface must grow to fit every line.
         let letter = NotchModel(); letter.present(); letter.input = "reply to Professor Kim"; letter.submit()
         letter.finishDraft("Dear Professor Kim,\n\nThank you for your note about the reading group.\n\nI can meet on Tuesday at 2pm, or any time on Thursday afternoon if that suits you better.\n\nBest regards,\nAlex", sources: ["Mail from Professor Kim"])
         save(scene(letter, height: 480), "notch-reply-draft-letter")
@@ -134,7 +134,7 @@ struct Previews {
         let err = NotchModel(); err.present(); err.input = "x"; err.submit(); err.fail("Claude usage limit reached. Try again later.")
         save(scene(err), "notch-error")
 
-        // Glow ring at four moments, to check the colors loop seamlessly and drift.
+        // Glow ring at four moments, to check that the colors loop seamlessly and drift.
         let ring = HStack(spacing: 28) {
             ForEach([0.0, 1.3, 2.6, 3.9], id: \.self) { t in
                 IntelligenceGlow(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), phase: t, intensity: 1, lineWidth: 2.5).frame(width: 150, height: 110)
@@ -167,9 +167,9 @@ struct Previews {
         }.frame(width: 560, height: 360)
         save(kit, "ui-kit")
 
-        // First-run guide, every step.
+        // First-run guide: every step.
         for (name, step, analysis) in [("welcome", OnboardingModel.Step.welcome, AnalysisState()), ("sources", .sources, AnalysisState()), ("permissions", .permissions, AnalysisState()),
-                                       ("models", .models, AnalysisState()), ("privacy", .privacy, AnalysisState()), ("analyze-idle", .analyze, AnalysisState()),
+                                       ("models", .models, AnalysisState()), ("about-you", .aboutYou, AnalysisState()), ("privacy", .privacy, AnalysisState()), ("analyze-idle", .analyze, AnalysisState()),
                                        ("analyze-running", .analyze, Fixtures.running), ("analyze-done", .analyze, Fixtures.finished), ("done", .done, AnalysisState())] {
             let m = Fixtures.onboarding(step, analysis: analysis)
             save(OnboardingView(model: m, fixedPhase: 2.6).environment(\.stillMotion, true), "onboarding-\(name)")

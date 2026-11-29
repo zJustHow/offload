@@ -1,17 +1,14 @@
 import Foundation
 import NaturalLanguage
 
-/// Turns free text into the token stream that the lexical (BM25) index stores and queries.
+/// Converts text into the token stream the lexical (BM25) index stores and queries.
 ///
-/// SQLite's built-in tokenizers cannot split Chinese/Japanese/Korean into words, and Apple's
-/// `NLTokenizer` drops CJK text entirely when it is mixed with Latin text in one string (it picks
-/// one dominant language for the whole input). So the text is first cut into *script runs*
-/// (CJK vs. alphanumeric), each run is tokenized on its own, and the results are joined with
-/// spaces so that FTS5's plain `unicode61` tokenizer only has to split on whitespace.
+/// SQLite's tokenizers cannot segment CJK text, and `NLTokenizer` drops CJK entirely when it is mixed with Latin text
+/// (it picks one dominant language per string). So text is split into script runs (CJK vs. alphanumeric), each run is
+/// tokenized separately, and tokens are joined with spaces so FTS5's `unicode61` tokenizer only splits on whitespace.
 ///
-/// CJK character bigrams are optionally added next to the word tokens. Word segmentation is
-/// statistical and can disagree between the indexed text and a query ("租房合同" vs "租房" +
-/// "合同"); bigrams give the lexical index a segmentation-independent way to match.
+/// Optional CJK character bigrams are added alongside word tokens: statistical segmentation can differ between indexed
+/// text and a query ("租房合同" vs "租房" + "合同"), and bigrams match regardless.
 public struct LexicalTokenizer: Sendable, Equatable {
     public var includeCJKBigrams: Bool
 
@@ -21,7 +18,7 @@ public struct LexicalTokenizer: Sendable, Equatable {
 
     // MARK: - Public API
 
-    /// Tokens for indexing, in order, lowercased. Duplicates are kept (term frequency matters).
+    /// Returns tokens for indexing, in order, with Latin words lowercased. Duplicates are kept for term frequency.
     public func tokens(_ text: String) -> [String] {
         var out: [String] = []
         for run in runs(of: text) {
@@ -37,10 +34,10 @@ public struct LexicalTokenizer: Sendable, Equatable {
         return out
     }
 
-    /// The string stored in the FTS table's `seg` column.
+    /// Returns the string stored in the FTS table's `seg` column.
     public func indexText(_ text: String) -> String { tokens(text).joined(separator: " ") }
 
-    /// Distinct, noise-filtered tokens for a query, in first-seen order.
+    /// Returns distinct query tokens with stopwords removed, in first-seen order.
     public func queryTokens(_ text: String) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
@@ -65,8 +62,8 @@ public struct LexicalTokenizer: Sendable, Equatable {
         return out
     }
 
-    /// Builds a safe FTS5 `MATCH` expression: every token quoted (so operators and punctuation in
-    /// user text cannot be parsed as FTS syntax), OR-joined so BM25 ranks by how many terms match.
+    /// Builds a safe FTS5 `MATCH` expression from at most `maxTerms` tokens. Each token is quoted so user text cannot
+    /// inject FTS syntax; tokens are OR-joined so BM25 ranks by how many terms match.
     public func ftsQuery(_ text: String, maxTerms: Int = 48) -> String? {
         let toks = queryTokens(text).prefix(maxTerms)
         if toks.isEmpty { return nil }
@@ -128,7 +125,7 @@ public struct LexicalTokenizer: Sendable, Equatable {
             out.append(String(run[range]))
             return true
         }
-        // If the tokenizer produced nothing usable, fall back to single characters.
+        // Fall back to single characters if the tokenizer produced nothing.
         return out.isEmpty ? run.map(String.init) : out
     }
 
@@ -142,8 +139,7 @@ public struct LexicalTokenizer: Sendable, Equatable {
 
     private static let cjkStop: Set<Character> = Set("的了在和是我你他她它们这那有就也都要会与及或吗呢吧啊着过到把被对从为以其之而但并很更最不没一个上下里中来去说能可还又只才请问什么怎么哪些多少如何")
     static func isCJKStopword(_ token: String) -> Bool {
-        // Noise only when *every* character is a function word (single chars, or bigrams such as
-        // "的了"). A word that merely contains one, like "会议", must survive.
+        // A stopword only if every character is a function word (e.g. "的了"); "会议" contains one but is kept.
         !token.isEmpty && token.allSatisfy { cjkStop.contains($0) }
     }
 

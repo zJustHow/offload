@@ -1,7 +1,7 @@
 import Foundation
 
-/// Any server speaking the OpenAI chat-completions protocol: OpenAI, OpenRouter, Ollama
-/// (`http://localhost:11434/v1`), LM Studio (`http://localhost:1234/v1`), llama.cpp server, vLLM.
+/// A server speaking the OpenAI chat-completions protocol: OpenAI, OpenRouter, Ollama (`http://localhost:11434/v1`),
+/// LM Studio (`http://localhost:1234/v1`), llama.cpp server, vLLM.
 public struct OpenAICompatibleModel: LanguageModel {
     public let name: String
     public let capabilities: ModelCapabilities
@@ -9,15 +9,12 @@ public struct OpenAICompatibleModel: LanguageModel {
     let model: String
     let apiKey: String?
     let session: URLSession
-    /// OpenAI's own endpoints (and Azure's) take `max_completion_tokens` and refuse a `temperature`
-    /// on their newer models; servers that imitate the protocol (Ollama, LM Studio, llama.cpp, vLLM,
-    /// OpenRouter) still expect `max_tokens` and accept a temperature.
+    /// OpenAI and Azure endpoints take `max_completion_tokens` and reject `temperature` on newer models; compatible
+    /// servers (Ollama, LM Studio, llama.cpp, vLLM, OpenRouter) expect `max_tokens` and accept `temperature`.
     let modernParameters: Bool
 
-    /// `isLocal` should be true only for servers on this machine; it marks the model as hosted
-    /// otherwise (so that what it is sent is redacted first).
-    /// `nativeTools`: the server and model support the `tools` parameter. Many local models do not,
-    /// so it is opt-in; without it the assistant uses its JSON text protocol, which works everywhere.
+    /// `isLocal` defaults to whether `baseURL` is loopback; non-local models get redacted input. `nativeTools` is
+    /// opt-in because many local models lack tool support. `modernParameters` defaults to true for OpenAI and Azure.
     public init(
         baseURL: URL, model: String, apiKey: String? = nil, vision: Bool = false,
         contextChars: Int = 60_000, isLocal: Bool? = nil, nativeTools: Bool = false, modernParameters: Bool? = nil, session: URLSession = .shared
@@ -58,7 +55,7 @@ public struct OpenAICompatibleModel: LanguageModel {
 
     private func applySampling(_ request: CompletionRequest, to body: inout [String: Any]) {
         if modernParameters {
-            // Reasoning counts toward this cap, so leave room for it.
+            // Reasoning tokens count toward this cap, so enforce a floor.
             if let n = request.maxTokens { body["max_completion_tokens"] = max(n, 2_048) }
         } else {
             if let t = request.temperature { body["temperature"] = t }
@@ -81,8 +78,8 @@ public struct OpenAICompatibleModel: LanguageModel {
         return obj
     }
 
-    /// Native tool calling in the chat-completions dialect: `tools` as functions, calls in
-    /// `tool_calls` (arguments as a JSON string), results as `role: tool` messages.
+    /// Native tool calling in the chat-completions dialect: `tools` as functions, calls in `tool_calls` (arguments as
+    /// a JSON string), results as `role: tool` messages.
     public func completeWithTools(_ request: CompletionRequest, tools: [ToolSpec]) async throws -> ModelReply {
         var messages: [[String: Any]] = []
         for m in request.messages {
@@ -92,7 +89,7 @@ public struct OpenAICompatibleModel: LanguageModel {
                     messages.append(["role": "tool", "tool_call_id": r.toolCallID, "content": r.text.isEmpty ? "(empty)" : r.text])
                     pictures += r.images
                 }
-                // A tool message cannot carry an image in this dialect: it follows as a user message.
+                // Tool messages cannot carry images in this dialect, so images follow in a user message.
                 if !pictures.isEmpty, capabilities.vision {
                     var parts: [[String: Any]] = [["type": "text", "text": "Image from the tool result above."]]
                     for img in pictures { parts.append(["type": "image_url", "image_url": ["url": "data:\(Self.mime(img));base64,\(img.base64EncodedString())"]]) }
@@ -119,7 +116,7 @@ public struct OpenAICompatibleModel: LanguageModel {
         for (i, c) in ((message["tool_calls"] as? [[String: Any]]) ?? []).enumerated() {
             guard let fn = c["function"] as? [String: Any], let name = fn["name"] as? String else { continue }
             let raw = fn["arguments"] as? String ?? "{}"
-            // A malformed argument string becomes an empty object; the tool then reports what is missing.
+            // Malformed arguments become an empty object; the tool then reports the missing fields.
             let arguments = JSONValue(jsonText: raw)?.asObject ?? [:]
             calls.append(ModelToolCall(id: c["id"] as? String ?? "call_\(i)", name: name, arguments: arguments))
         }
@@ -151,8 +148,7 @@ public struct AnthropicModel: LanguageModel {
     let apiKey: String
     let baseURL: URL
     let session: URLSession
-    /// Mark the stable prefix of a tool conversation (tools, system prompt, history) as cacheable.
-    /// An agent run repeats that prefix on every step, so this makes the later steps cheaper and faster.
+    /// Marks the stable prefix (tools, system prompt, history) as cacheable; an agent run resends it on every step.
     let promptCaching: Bool
 
     public init(
@@ -176,8 +172,7 @@ public struct AnthropicModel: LanguageModel {
             blocks.append(["type": "text", "text": m.text])
             messages.append(["role": m.role.rawValue, "content": blocks])
         }
-        // No `temperature`: current models (and every model on API version 2026-10-21) reject sampling
-        // parameters, and the default is what they are tuned for.
+        // No `temperature`: current models (and all models on API version 2026-10-21) reject sampling parameters.
         var body: [String: Any] = ["model": model, "max_tokens": Self.tokenLimit(request.maxTokens), "messages": messages]
         if !system.isEmpty { body["system"] = system }
 
@@ -186,8 +181,8 @@ public struct AnthropicModel: LanguageModel {
         return content.compactMap { $0["text"] as? String }.joined()
     }
 
-    /// Thinking is on by default on current models and counts toward `max_tokens`, so a cap sized for
-    /// a short answer can be used up before the answer starts. A cap only limits; it never lengthens a reply.
+    /// Returns `max_tokens` with a 4,096 floor: thinking is on by default and counts toward the cap, so a small cap can
+    /// run out before the answer starts. A higher cap does not lengthen replies.
     static func tokenLimit(_ requested: Int?) -> Int { max(requested ?? 4_096, 4_096) }
 
     private func post(_ body: [String: Any]) async throws -> [String: Any] {
@@ -211,14 +206,14 @@ public struct AnthropicModel: LanguageModel {
         return ["type": "image", "source": ["type": "base64", "media_type": mime, "data": img.base64EncodedString()]]
     }
 
-    /// Native tool calling: `tools`, `tool_use` blocks from the model, `tool_result` blocks back.
+    /// Native tool calling: `tools` definitions, `tool_use` blocks from the model, `tool_result` blocks back.
     public func completeWithTools(_ request: CompletionRequest, tools: [ToolSpec]) async throws -> ModelReply {
         let system = request.messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
         var messages: [[String: Any]] = []
         for m in request.messages where m.role != .system {
             var blocks: [[String: Any]] = []
             if m.role == .assistant, !m.providerBlocks.isEmpty {
-                // Exactly what the model sent, signed thinking blocks included.
+                // Replay verbatim, including signed thinking blocks.
                 blocks = m.providerBlocks.compactMap { $0.anyValue as? [String: Any] }
             } else if !m.toolResults.isEmpty {
                 for r in m.toolResults {
@@ -242,8 +237,8 @@ public struct AnthropicModel: LanguageModel {
         var toolDefinitions: [[String: Any]] = tools.map { ["name": $0.name, "description": $0.description, "input_schema": $0.inputSchema.anyValue] }
         var systemField: Any = system
         if promptCaching {
-            // Breakpoints: after the system prompt (this also covers the tool definitions before it)
-            // and on the newest message, so each step reuses everything the previous step sent.
+            // Cache breakpoints: the system prompt (covering the tools before it) or else the last tool, plus the
+            // newest message, so each step reuses everything the previous step sent.
             if !system.isEmpty { systemField = [["type": "text", "text": system, "cache_control": ["type": "ephemeral"]]] }
             else if !toolDefinitions.isEmpty { toolDefinitions[toolDefinitions.count - 1]["cache_control"] = ["type": "ephemeral"] }
             if var last = messages.popLast(), var blocks = last["content"] as? [[String: Any]], !blocks.isEmpty {
@@ -272,7 +267,7 @@ public struct AnthropicModel: LanguageModel {
                 inputTokens: u["input_tokens"] as? Int ?? 0, outputTokens: u["output_tokens"] as? Int ?? 0,
                 cacheCreationInputTokens: u["cache_creation_input_tokens"] as? Int ?? 0, cacheReadInputTokens: u["cache_read_input_tokens"] as? Int ?? 0)
         }
-        // Every content block is kept as it came (thinking blocks included) to be sent back unchanged.
+        // Keep all content blocks, including thinking, to replay them unchanged.
         return ModelReply(text: text, toolCalls: calls, stopReason: obj["stop_reason"] as? String, usage: usage, providerBlocks: content.map { JSONValue(any: $0) })
     }
 }

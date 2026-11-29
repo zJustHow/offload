@@ -1,10 +1,8 @@
 import Foundation
 import FoundationModels
 
-/// The system's built-in on-device language model (Apple Foundation Models). Nothing is
-/// downloaded by this app and nothing leaves the Mac. The context window is small (about 4k
-/// tokens), so callers must keep prompts short — `capabilities.contextChars` is deliberately
-/// conservative — and the model is text-only.
+/// The system's on-device model (Apple Foundation Models). Nothing is downloaded and nothing leaves the Mac. Text-only,
+/// with a small context window (about 4k tokens), hence the conservative `capabilities.contextChars`.
 public struct AppleOnDeviceModel: LanguageModel {
     public let name = "apple.on-device"
     public let capabilities = ModelCapabilities(vision: false, contextChars: 7_000, isLocal: true)
@@ -22,8 +20,7 @@ public struct AppleOnDeviceModel: LanguageModel {
         let state = Self.availability
         guard state.available else { throw LLMError.unavailable("Apple on-device model: \(state.reason)") }
 
-        // The session takes instructions separately; the rest of the conversation is flattened
-        // into one prompt (each request here is self-contained anyway).
+        // System messages become instructions; the other turns are flattened into one prompt.
         let instructions = request.messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n\n")
         let turns = request.messages.filter { $0.role != .system }
         let prompt: String

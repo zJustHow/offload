@@ -1,13 +1,14 @@
 import XCTest
 @testable import OffloadCore
 
-/// A tool that records what it was asked to do, so a test can prove a refused call never ran.
+/// Records the arguments of every call to a probe tool, so a test can prove a refused call never ran.
 final class Probe: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var calls: [JSONObject] = []
     func record(_ a: JSONObject) { lock.lock(); calls.append(a); lock.unlock() }
 }
 
+/// A `FunctionTool` with schema {text (required), n: 1...10, flag} that records its calls in `probe`.
 func probeTool(_ name: String, tier: AccessTier = .readOnly, approval: ApprovalPolicy = .byPolicy, origin: ToolOrigin = .builtin,
                untrusted: Bool = false, deferred: Bool = false, description: String = "a test tool", probe: Probe = Probe(),
                result: String = "ok", isError: Bool = false) -> (Tool, Probe) {
@@ -70,7 +71,7 @@ final class ToolLayerTests: XCTestCase {
         if case .ask = decide(.readOnly, write) {} else { XCTFail("read-only is one step short of write: it asks") }
         XCTAssertEqual(decide(.allow, act), .allow)
         if case .ask = decide(.prompt, read) {} else { XCTFail("prompt mode asks about everything, even a lookup") }
-        // The bug claw-code's ladder had: `prompt` must never rank above a tier and let everything through.
+        // `prompt` must not rank above any tier, which would let everything through.
         XCTAssertFalse(PermissionMode.prompt.covers(.readOnly))
         XCTAssertTrue(PermissionMode.allow.covers(.act))
     }

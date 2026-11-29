@@ -1,14 +1,13 @@
 import Foundation
 
-/// Writes retrievable content: splits text into chunks, stores them (which also updates the
-/// lexical indexes through triggers) and computes vectors. Embedding failures never lose chunks:
-/// they simply stay "pending" and `embedPending` retries them later (for example overnight).
+/// Chunks text, stores the chunks (triggers update the lexical indexes), and embeds them. Embedding failures never lose
+/// chunks: they stay pending until `embedPending` retries them.
 public final class Indexer: @unchecked Sendable {
     public let store: KnowledgeStore
     public let embedder: Embedder?
     public var chunker: Chunker
 
-    /// Stored for a text the embedder cannot handle, so it is not retried forever.
+    /// Vector space recorded for a text the embedder cannot handle, so it is not retried forever.
     static let noVectorSpace = "none"
 
     public init(store: KnowledgeStore, embedder: Embedder?, chunker: Chunker = Chunker()) {
@@ -17,7 +16,7 @@ public final class Indexer: @unchecked Sendable {
         self.chunker = chunker
     }
 
-    /// Replaces the item's chunks with chunks of `text` and embeds them. Returns the chunk ids.
+    /// Replaces the item's chunks with chunks of `text` and embeds them. Returns the chunk IDs.
     @discardableResult
     public func indexDocument(itemID: String, text: String) async throws -> [Int64] {
         try await indexChunks(itemID: itemID, texts: chunker.chunk(document: text).map(\.text))
@@ -26,12 +25,12 @@ public final class Indexer: @unchecked Sendable {
     @discardableResult
     public func indexChunks(itemID: String, texts: [String]) async throws -> [Int64] {
         let ids = try store.replaceChunks(itemID: itemID, texts: texts)
-        // Embedding is best-effort here; whatever fails is picked up by `embedPending`.
+        // Best-effort; failures are retried by `embedPending`.
         _ = try? await embed(ids: ids, texts: texts)
         return ids
     }
 
-    /// Embeds every chunk that has no vector yet. Returns how many vectors were stored.
+    /// Embeds chunks that have no vector yet, in batches. Returns the number of vectors stored.
     @discardableResult
     public func embedPending(batchSize: Int = 64, maxBatches: Int = .max) async throws -> Int {
         guard embedder != nil else { return 0 }
@@ -46,7 +45,8 @@ public final class Indexer: @unchecked Sendable {
         return stored
     }
 
-    /// Embeds already-stored chunks. Safe to call repeatedly; failures leave them pending.
+    /// Embeds stored chunks. A thrown error leaves them pending; a text the embedder rejects is marked with
+    /// `noVectorSpace`.
     @discardableResult
     public func embed(ids: [Int64], texts: [String]) async throws -> Int {
         guard let embedder, !ids.isEmpty else { return 0 }

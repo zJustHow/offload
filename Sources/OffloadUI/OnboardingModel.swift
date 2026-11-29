@@ -1,8 +1,10 @@
 import Foundation
 import SwiftUI
 
+/// The state of a source, permission or check, shown by `StatusDot`.
 public enum HealthStatus: String, Sendable { case ok, needsAction, optional, unavailable }
 
+/// A data source the user can choose in the first-run guide.
 public struct SourceOption: Identifiable, Equatable, Sendable {
     public enum Style: Sendable { case toggle, folders, chats, action }
     public var id: String
@@ -11,23 +13,24 @@ public struct SourceOption: Identifiable, Equatable, Sendable {
     public var symbol: String
     public var style: Style = .toggle
     public var isOn: Bool = false
-    /// A short status under the title, e.g. "2 folders chosen".
+    /// Short status under the title, e.g. "2 folders chosen".
     public var detail: String?
     public var needsFullDiskAccess = false
-    /// Label of the button for `.action` rows.
+    /// Button label for `.action` rows.
     public var actionTitle: String?
     public init(id: String, title: String, subtitle: String, symbol: String, style: Style = .toggle, isOn: Bool = false, detail: String? = nil, needsFullDiskAccess: Bool = false, actionTitle: String? = nil) {
         self.id = id; self.title = title; self.subtitle = subtitle; self.symbol = symbol; self.style = style; self.isOn = isOn; self.detail = detail; self.needsFullDiskAccess = needsFullDiskAccess; self.actionTitle = actionTitle
     }
 }
 
+/// A macOS permission and whether it is granted.
 public struct PermissionRow: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
     public var detail: String
     public var status: HealthStatus
     public var symbol: String
-    /// Whether the sources chosen earlier need it.
+    /// Whether the chosen sources need this permission.
     public var required: Bool
     public var settingsURL: URL?
     public init(id: String, title: String, detail: String, status: HealthStatus, symbol: String, required: Bool, settingsURL: URL? = nil) {
@@ -35,6 +38,7 @@ public struct PermissionRow: Identifiable, Equatable, Sendable {
     }
 }
 
+/// An assistant model the user can pick, with its readiness.
 public struct ModelOption: Identifiable, Equatable, Sendable {
     public enum Readiness: Sendable { case ready, needsSetup, unavailable }
     public var id: String
@@ -48,6 +52,7 @@ public struct ModelOption: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Progress of the first indexing run, as reported by the app.
 public struct AnalysisState: Equatable, Sendable {
     public enum Phase: Sendable { case idle, running, stopped, finished }
     public var phase: Phase = .idle
@@ -63,9 +68,8 @@ public struct AnalysisState: Equatable, Sendable {
     public init() {}
 }
 
-/// The first-run guide. It owns *where the user is* and *what they may do next*; the app fills in
-/// the facts (which permissions are granted, what a model's status is, how far the analysis is) and
-/// carries out the actions through the callbacks.
+/// The first-run guide's state machine. It owns the current step and the navigation rules; the app supplies the
+/// facts (permissions, model readiness, indexing progress) and performs actions through the callbacks.
 @MainActor
 public final class OnboardingModel: ObservableObject {
     public enum Step: Int, CaseIterable, Sendable { case welcome, sources, permissions, models, aboutYou, privacy, analyze, done }
@@ -76,7 +80,7 @@ public final class OnboardingModel: ObservableObject {
     @Published public var models: [ModelOption] = []
     @Published public var selectedModel = "builtin"
     @Published public var analysis = AnalysisState()
-    /// What ChatGPT or Claude remember about the user, pasted in on the About you step. Saved when the user leaves it.
+    /// The user's summary from ChatGPT or Claude, pasted on the About you step; saved via `onSaveSummary` on leaving.
     @Published public var summary = ""
     @Published public private(set) var goingForward = true
 
@@ -89,17 +93,17 @@ public final class OnboardingModel: ObservableObject {
     public var onStopAnalysis: (() -> Void)?
     public var onStepChanged: ((Step) -> Void)?
     public var onFinish: (() -> Void)?
-    /// Opens "chatgpt" or "claude" with the question that gets it to write down what it remembers about the user.
+    /// Called with "chatgpt" or "claude" to open that assistant with the question that asks for its memory of the user.
     public var onAskForMemory: ((String) -> Void)?
     public var onSaveSummary: ((String) -> Void)?
 
     public init(startAt step: Step = .welcome) { self.step = step }
 
-    // MARK: Navigation
+    // MARK: - Navigation
 
     public var progress: Double { Double(step.rawValue) / Double(Step.allCases.count - 1) }
     public var chosenSources: [SourceOption] { sources.filter(\.isOn) }
-    /// Permissions the chosen sources need and the Mac has not granted.
+    /// Required permissions that are not granted.
     public var missingRequired: [PermissionRow] { permissions.filter { $0.required && $0.status != .ok } }
 
     public var canGoBack: Bool {
@@ -128,7 +132,7 @@ public final class OnboardingModel: ObservableObject {
 
     public var primaryEnabled: Bool { step == .sources ? !chosenSources.isEmpty : true }
 
-    /// What the big button does at this step.
+    /// Performs the primary button's action: starts indexing, finishes, or advances a step.
     public func performPrimary() {
         guard primaryEnabled else { return }
         switch step {
@@ -143,7 +147,7 @@ public final class OnboardingModel: ObservableObject {
         go(to: Step(rawValue: step.rawValue - 1), forward: false)
     }
 
-    /// Leaves the guide from any step (the work done so far is kept).
+    /// Leaves the guide from any step, keeping work done so far.
     public func skipAll() {
         if step == .aboutYou { onSaveSummary?(summary) }
         onFinish?()
@@ -159,7 +163,7 @@ public final class OnboardingModel: ObservableObject {
         onStepChanged?(next)
     }
 
-    // MARK: Choices
+    // MARK: - Choices
 
     public func toggle(_ id: String, _ on: Bool) {
         guard let i = sources.firstIndex(where: { $0.id == id }) else { return }

@@ -1,14 +1,16 @@
 import Foundation
 
-/// A cheap description of one unit of source material. Listing must not read file bodies, message
-/// databases in full, etc.: the pipeline lists everything, drops what it has already processed
-/// (same `fingerprint`), and only then asks the connector to `load` the rest.
+/// Lightweight reference to one source item. Listing must not read item bodies: the pipeline lists everything, skips
+/// refs whose `fingerprint` is unchanged, and only then calls `load` for the rest.
 public struct WorkItemRef: Sendable {
-    public var key: String          // stable inside the bucket: a path, a chat window id, a message-id...
-    public var fingerprint: String  // changes whenever the content changes
+    /// Stable identifier within the bucket (a path, chat window id, Message-ID, ...).
+    public var key: String
+    /// Changes whenever the content changes.
+    public var fingerprint: String
     public var date: Date?
     public var title: String
-    public var uri: String          // where the original lives, shown to the user and the agent
+    /// Location of the original, shown to the user and the agent.
+    public var uri: String
     public var trust: Trust
 
     public init(key: String, fingerprint: String, date: Date?, title: String, uri: String, trust: Trust) {
@@ -17,39 +19,46 @@ public struct WorkItemRef: Sendable {
     }
 }
 
-/// Who a chat slice is with.
+/// The other party of a chat slice.
 public struct ConversationInfo: Sendable {
     public var name: String
     public var isGroup: Bool
     public init(name: String, isGroup: Bool) { self.name = name; self.isGroup = isGroup }
 }
 
+/// Content returned by `Connector.load`.
 public enum ItemContent: Sendable {
     case text(String)
-    /// `Name: message` lines in time order; the user's own lines are labelled "Me".
+    /// `Name: message` lines in chronological order; the user's own lines are labelled "Me".
     case conversation(lines: [String], info: ConversationInfo)
 }
 
+/// A source of items to index (a folder, Mail, a chat app, ...).
 public protocol Connector: Sendable {
     /// Namespace for this source's items, e.g. `files:/Users/me/Documents`.
     var bucket: String { get }
     var kind: SourceKind { get }
-    /// True when `list()` returns every current item, so items that vanished can be deleted.
+    /// True when `list()` returns every current item, so items missing from it can be deleted.
     var listsAllItems: Bool { get }
     func list() async throws -> [WorkItemRef]
+    /// Fills in what `list()` leaves out to stay cheap (title, date), for a ref that is about to be indexed.
+    func details(_ ref: WorkItemRef) -> WorkItemRef
     func load(_ ref: WorkItemRef) async throws -> ItemContent
 }
 
-/// A connector that can re-read just part of its source, so a change on disk can be applied
-/// without walking everything again. Used by live sync (`FolderWatcher` -> `IngestPipeline.sync`).
+public extension Connector {
+    func details(_ ref: WorkItemRef) -> WorkItemRef { ref }
+}
+
+/// A connector that can list part of its source, so live sync (`FolderWatcher` -> `IngestPipeline.sync`) can apply a
+/// change without a full walk.
 public protocol PathScopedConnector: Connector {
-    /// Maps a path reported by the file system to the form this connector uses for item keys, or
-    /// nil when the path is outside the source or is something a full listing would never include
-    /// (hidden, inside a skipped folder). Does no I/O, so it is cheap enough to filter event storms.
+    /// Maps a file system path to this connector's key form, or nil when the path is outside the source or would be
+    /// excluded from a full listing (hidden, in a skipped folder). Does no I/O, so it can filter event bursts cheaply.
     func scopedPath(for path: String) -> String?
-    /// What a full `list()` would return for `path` alone: the file itself, or every eligible file
-    /// beneath a folder. Empty when the path no longer exists. Throws when the whole source is
-    /// unreadable, which callers must not mistake for "everything was deleted".
+    /// Returns what `list()` would return for `path` alone: the file, or every eligible file beneath a folder. Empty
+    /// when the path no longer exists. Throws when the source as a whole is unreadable, so callers do not mistake that
+    /// for deletion.
     func refs(under path: String) throws -> [WorkItemRef]
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 
+/// The indexed item a search hit came from.
 public struct SourceInfo: Sendable, Equatable {
     public let kind: SourceKind
     public let uri: String
@@ -7,14 +8,14 @@ public struct SourceInfo: Sendable, Equatable {
     public let date: Date?
 }
 
-/// Which retrievers surfaced a hit, and at what rank (1 = best). Useful for debugging and evals.
+/// The rank (1 = best) at which each retriever surfaced a hit, for debugging and evals.
 public struct HitSignals: Sendable, Equatable {
     public var lexicalRank: Int?
     public var exactRank: Int?
     public var vectorRank: Int?
 }
 
-/// One excerpt of an indexed item.
+/// One chunk of an indexed item returned by a search.
 public struct SearchHit: Sendable, Identifiable {
     public var id: String
     public var title: String
@@ -27,6 +28,7 @@ public struct SearchHit: Sendable, Identifiable {
     public var signals: HitSignals
 }
 
+/// Search parameters for `HybridSearcher.search`.
 public struct SearchOptions: Sendable {
     public enum Mode: Sendable { case hybrid, lexicalOnly, exactOnly, vectorOnly }
     public var limit = 8
@@ -35,23 +37,17 @@ public struct SearchOptions: Sendable {
     public var since: Date? = nil
     /// Candidates fetched from each retriever before fusion.
     public var candidatePool = 60
-    /// At most this many chunks from one source item (keeps one long document from filling the list).
+    /// Maximum chunks per source item, so one long document cannot fill the results.
     public var perItemCap = 2
-    /// Newer items get up to this fractional boost, decaying with the given half-life; nil disables.
+    /// Maximum fractional score boost for new items, halving every `recencyHalfLifeDays`; nil disables it.
     public var recencyBoost: Double? = 0.15
     public var recencyHalfLifeDays = 365.0
     public init() {}
 }
 
-/// Hybrid retrieval over the raw chunks of everything read.
-///
-/// Three retrievers run per query and are merged with weighted Reciprocal Rank Fusion:
-///  1. **lexical** — BM25 over word-segmented text (handles Chinese, and rare terms);
-///  2. **exact** — FTS5 trigram substring search for identifiers, quoted phrases, emails (order
-///     numbers, contract ids and the like, which neither word tokens nor embeddings match well);
-///  3. **vector** — cosine similarity in the embedder's space (paraphrases, vague wording).
-/// Fusion uses ranks, not scores, because BM25 and cosine live on incomparable scales (and the
-/// built-in Apple embeddings compress cosine scores into a narrow band).
+/// Hybrid retrieval: weighted Reciprocal Rank Fusion of lexical BM25 (word-segmented, handles Chinese), exact FTS5
+/// trigram search (identifiers, quoted phrases, emails), and vector cosine similarity (paraphrases). Fusion uses ranks
+/// because BM25 and cosine scales are incomparable, and Apple embeddings compress cosine into a narrow band.
 public final class HybridSearcher: @unchecked Sendable {
     private let store: KnowledgeStore
     private let embedder: Embedder?
@@ -78,7 +74,7 @@ public final class HybridSearcher: @unchecked Sendable {
         var queryVector: EmbeddedVector?
         if useVector, let embedder { queryVector = try await embedder.embed([q]).first ?? nil }
 
-        // Weights: identifier-like queries lean on exact/lexical matching, vague ones on vectors.
+        // Identifier-like queries weight exact and lexical matches higher; other queries favor vectors.
         let wLex = traits.identifierLike ? 1.3 : 1.0
         let wExact = traits.identifierLike ? 1.3 : 0.8
         let wVec = traits.identifierLike ? 0.6 : 1.0
@@ -107,7 +103,7 @@ public final class HybridSearcher: @unchecked Sendable {
             }
         }
 
-        // Materialize chunk hits (also applies the source/date filters).
+        // Load chunk metadata, apply source and date filters, and apply the recency boost.
         var hits: [SearchHit] = []
         let chunkIDs = chunkHits.keys.compactMap { Int64($0.dropFirst(6)) }
         let meta = try chunkMetadata(chunkIDs)
@@ -137,7 +133,7 @@ public final class HybridSearcher: @unchecked Sendable {
 
         init(_ q: String) {
             var needles: [String] = []
-            // Quoted phrases (straight and curly quotes, plus CJK corner brackets).
+            // Quoted phrases of 3+ characters (straight and curly quotes, CJK corner brackets).
             let quotePairs: [(Character, Character)] = [("\"", "\""), ("“", "”"), ("「", "」"), ("『", "』")]
             for (open, close) in quotePairs {
                 var rest = Substring(q)
@@ -149,7 +145,7 @@ public final class HybridSearcher: @unchecked Sendable {
                     rest = rest[rest.index(after: b)...]
                 }
             }
-            // Identifier-shaped words: contain a digit and are long enough, or look like emails/ids.
+            // Identifier-shaped words: 4+ non-CJK characters including a digit, or emails (5+ characters with `@`).
             let trim = CharacterSet.alphanumerics.inverted
             for raw in q.split(whereSeparator: { $0.isWhitespace }) {
                 let w = String(raw).trimmingCharacters(in: trim.subtracting(CharacterSet(charactersIn: "@.-_#/")))

@@ -14,7 +14,6 @@ final class NotificationDeciderTests: XCTestCase {
 
     private func decider(rules: NotificationRules = NotificationRules()) -> NotificationDecider { NotificationDecider(store: store, rules: rules) }
 
-    /// Earlier decisions about `sender`, each with the outcome it ended in.
     private func history(_ sender: String, app: String? = nil, _ outcomes: [EpisodeOutcome]) throws {
         let key = try store.senderKey(sender)
         for (i, outcome) in outcomes.enumerated() {
@@ -90,7 +89,7 @@ final class NotificationDeciderTests: XCTestCase {
     }
 
     func testTheRatioIsOnlyBetweenAcceptedAndDismissedWhateverElseIsInTheLog() throws {
-        // 1 of 21 answered offers was accepted, however many other outcomes there are around them.
+        // 1 of 21 answered offers accepted; other outcomes do not count.
         try history("Noisy", repeated(.dismissed, 20) + [.accepted] + repeated(.expired, 100) + repeated(.pending, 100) + repeated(.selfTask, 100))
         XCTAssertEqual(try decider().decide(event("Noisy", "hi"), now: now).action, .ignore)
         try history("Quiet", repeated(.dismissed, 19) + [.accepted] + repeated(.selfTask, 100))
@@ -141,7 +140,7 @@ final class NotificationDeciderTests: XCTestCase {
         try history("Mom", repeated(.dismissed, 3))
         let skipped = event("Mom", "Dinner Sunday?")
         XCTAssertEqual(try d.shadow(skipped, now: now)?.action, .ignore)
-        // She was skipped, but an offer of help with her was then accepted.
+        // The skipped notification is later resolved as accepted.
         try store.resolveEpisode(id: "notification:" + skipped.id, outcome: .accepted, at: now)
         XCTAssertEqual(try d.decide(event("Mom", "Are you coming?", minutesAgo: 0), now: now).action, .intervene, "1 of 4 is 25%")
     }
@@ -157,11 +156,11 @@ final class NotificationDeciderTests: XCTestCase {
 
     func testTheWholeLoopLearnsFromWhatTheUserDoes() throws {
         let d = decider()
-        // Priya writes, and the user then asks the assistant for the very thing.
+        // The user asks the assistant for exactly what Priya's notification needed.
         try d.shadow(event(), now: now)
         XCTAssertEqual(try store.linkSelfTask("Draft a reply to Priya about the Orion term sheet", at: now), "notification:" + event().id)
         XCTAssertEqual(try store.episode(id: "notification:" + event().id)?.outcome, .selfTask)
-        // A promo sender writes three times, and each time the user turns down what was offered.
+        // Three offers for a promo sender, each dismissed.
         for (i, minutes) in [30.0, 20, 10].enumerated() {
             let promo = event("Deals Daily", "Flash sale ends tonight \(i)", minutesAgo: minutes)
             try d.shadow(promo, now: now)

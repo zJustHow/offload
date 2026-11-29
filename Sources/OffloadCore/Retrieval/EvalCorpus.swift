@@ -1,13 +1,8 @@
 import Foundation
 
-/// A small, hand-written, bilingual (English/Chinese) personal-data corpus with labelled queries.
-///
-/// It is **synthetic and written by the same author as the retrieval code**, so it is a regression
-/// harness and a way to compare configurations against each other — not a benchmark, and absolute
-/// numbers should not be read as real-world accuracy. It deliberately contains the situations that
-/// separate the retrievers: identifiers (where embeddings fail), paraphrases with little word
-/// overlap (where BM25 fails), Chinese text, distractors that share vocabulary with the answer,
-/// and cross-language queries (which per-language embedders cannot answer at all).
+/// A small synthetic English/Chinese corpus with labelled queries, written by the retrieval code's author: a
+/// regression harness for comparing configurations, not a real-world benchmark. Covers identifiers, paraphrases,
+/// Chinese text, vocabulary-sharing distractors, and cross-language queries.
 public enum EvalCorpus {
     public struct Doc: Sendable { public let id: String; public let text: String }
 
@@ -105,7 +100,7 @@ public enum EvalCorpus {
         Query(text: "最近在看什么书", relevant: ["book_zh"], category: .paraphrase),
         Query(text: "每周几练什么动作", relevant: ["gym_zh"], category: .paraphrase),
 
-        // identifier: exact strings that neither word segmentation nor embeddings capture reliably
+        // identifier: exact strings that neither word segmentation nor embeddings match reliably
         Query(text: "K7P2QX", relevant: ["flight_en"], category: .identifier),
         Query(text: "confirmation code K7P2QX", relevant: ["flight_en"], category: .identifier),
         Query(text: "member ID XJK0048821", relevant: ["ins_en"], category: .identifier),
@@ -116,8 +111,7 @@ public enum EvalCorpus {
         Query(text: "\"liquidation preference\"", relevant: ["fund_en"], category: .identifier),
         Query(text: "$4,200", relevant: ["tax_en"], category: .identifier),
 
-        // cross-lingual: the answer is in the other language. Per-language embedders cannot do this;
-        // only a multilingual embedder (e.g. a bge-m3 endpoint) can. Reported separately.
+        // cross-lingual: needs a multilingual embedder (e.g. bge-m3). Reported separately.
         Query(text: "rental deposit amount for my apartment in Shanghai", relevant: ["lease_zh", "lease_en"], category: .crossLingual),
         Query(text: "孩子在哪所学校上学", relevant: ["school_zh", "school_en"], category: .crossLingual),
         Query(text: "my insurance reimbursement percentage", relevant: ["ins_zh", "ins_en"], category: .crossLingual),

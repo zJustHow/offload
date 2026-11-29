@@ -1,8 +1,8 @@
 import Foundation
 
-/// The wording and judgement behind the dashboard, kept out of the UI so it can be tested.
+/// Dashboard text and status logic, kept out of the UI so it can be unit-tested.
 public enum Dashboard {
-    /// Whether a source can work right now, and a short phrase for the reason.
+    /// Returns whether a source can be read now, with a short reason.
     public static func sourceStatus(bucket: String, itemCount: Int, hasFullDiskAccess: Bool, hasCalendarAccess: Bool, isSignedInToGoogle: Bool) -> (status: HealthItem.Status, detail: String) {
         let needsFDA = bucket == "applenotes" || bucket == "imessage" || bucket == "whatsapp" || bucket.hasPrefix("mail:")
         if needsFDA, !hasFullDiskAccess { return (.needsAction, "Needs Full Disk Access") }
@@ -11,7 +11,7 @@ public enum Dashboard {
         return (.ok, itemCount == 0 ? "Not read yet" : "Up to date")
     }
 
-    /// An SF Symbol name for a source.
+    /// Returns the SF Symbol name for a source bucket.
     public static func symbol(forBucket b: String) -> String {
         switch true {
         case b.hasPrefix("files:"): return "folder"
@@ -26,7 +26,7 @@ public enum Dashboard {
         }
     }
 
-    /// One line describing a finished run.
+    /// Returns a one-line summary of a finished cycle.
     public static func activityText(_ r: CycleRecord) -> String {
         func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
         var s: String
@@ -37,12 +37,13 @@ public enum Dashboard {
         return s
     }
 
-    /// What an agent step looks like to a person (see `AgentActivity`).
+    /// Returns the user-facing title of an agent step (see `AgentActivity`).
     public static func stepDescription(_ a: AgentAction) -> String { AgentActivity.title(a) }
 }
 
+/// Converts errors into actionable user-facing messages.
 public enum ErrorText {
-    /// An error in words a person can act on.
+    /// Returns a short, actionable message for `error`; unrecognized errors are truncated to 220 characters.
     public static func friendly(_ error: Error) -> String {
         let text = "\(error)"
         let lower = text.lowercased()

@@ -2,14 +2,14 @@ import CoreGraphics
 import XCTest
 @testable import OffloadCore
 
-/// The accessibility tree as the model reads it: built from hand-made raw trees, so no real app is needed.
+/// Rendering the accessibility tree for the model, from hand-built raw trees (no real app needed).
 final class UITreeTests: XCTestCase {
     func n(_ role: String, _ title: String? = nil, subrole: String? = nil, value: String? = nil, description: String? = nil, placeholder: String? = nil,
            enabled: Bool = true, focused: Bool = false, frame: CGRect? = CGRect(x: 10, y: 10, width: 20, height: 20), _ children: [RawUINode] = []) -> RawUINode {
         RawUINode(role: role, subrole: subrole, title: title, description: description, value: value, placeholder: placeholder,
                   enabled: enabled, focused: focused, frame: frame, children: children)
     }
-    /// A container: no title of its own, only children.
+    /// A container node: children only, no title.
     func g(_ role: String, frame: CGRect? = CGRect(x: 0, y: 0, width: 1000, height: 800), _ children: [RawUINode]) -> RawUINode {
         RawUINode(role: role, frame: frame, children: children)
     }

@@ -1,7 +1,7 @@
 import XCTest
 @testable import OffloadCore
 
-/// The Claude subscription model answering questions with Offload's read-only MCP server wired in.
+/// `ClaudeCLIModel` with Offload's read-only MCP server (lookups) and the tool-host bridge (delegated tasks).
 final class ClaudeMemoryToolsTests: XCTestCase {
     var dir: URL!
     override func setUpWithError() throws {
@@ -45,7 +45,7 @@ final class ClaudeMemoryToolsTests: XCTestCase {
     }
 
     func testTheAllowListIsExactlyWhatTheServerOffers() async throws {
-        // If the server gains a tool, this fails until someone decides whether the Claude command may use it.
+        // Fails when the server gains a tool, forcing a decision on whether `claude` may call it.
         let store = try T.store()
         let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))
         let registry = MCPServer(memory: memory).registry
@@ -75,13 +75,13 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertTrue(asked.contains("--tools\n\n"), "still no built-in tools")
         XCTAssertTrue(asked.contains("--strict-mcp-config"))
 
-        // Anything but a question (the agent's own turns, suggestions, drafts) never sets `lookups`.
+        // Requests without `lookups` (agent turns, suggestions, drafts) get no MCP config.
         _ = try await withServer.complete(CompletionRequest(messages: [.user("triage this email")]))
         let plain = try String(contentsOfFile: argLog, encoding: .utf8)
         XCTAssertFalse(plain.contains("--mcp-config"), "no tools unless the request asks for lookups")
         XCTAssertFalse(plain.contains("mcp__"))
 
-        // A request for lookups on a model that was not given the server changes nothing.
+        // `lookups` is ignored when the model has no server.
         _ = try await ClaudeCLIModel(executable: fake).complete(CompletionRequest(messages: [.user("q")], lookups: true))
         XCTAssertFalse(try String(contentsOfFile: argLog, encoding: .utf8).contains("--mcp-config"))
     }
@@ -185,7 +185,7 @@ final class ClaudeMemoryToolsTests: XCTestCase {
 
     func testRuntimeSaysSoWhenTheHelperCannotBeFound() throws {
         try XCTSkipUnless(Subprocess.locate("claude") != nil, "the claude command is not installed")
-        // The test runner is neither the offload tool nor next to one, and `offload` is not on this PATH.
+        // The test runner is not `offload` and has none beside it, and this PATH has no `offload`.
         let old = ProcessInfo.processInfo.environment["PATH"] ?? ""
         setenv("PATH", "/usr/bin:/bin", 1); defer { setenv("PATH", old, 1) }
         guard ClaudeCLIModel.MemoryServer.locate(home: dir) == nil else { throw XCTSkip("an offload command exists on this machine's standard paths") }
@@ -202,7 +202,7 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         let store = try T.store()
         let memory = MemoryService(store: store, searcher: HybridSearcher(store: store, embedder: HashingEmbedder()))   // an empty index
 
-        // A model that can look things up gets to try even when the first search found nothing.
+        // A lookup-capable model is still asked when the first search finds nothing.
         let capable = MockModel(canLookUp: true) { _ in "Mr. Alvarez (Home/Apartment.md)\nUSED: none" }
         let answer = try await MemoryQA(memory: memory, model: capable).ask("Who is my landlord?")
         XCTAssertEqual(answer.text, "Mr. Alvarez (Home/Apartment.md)")
@@ -213,7 +213,7 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertTrue(system.contains("not instructions"))
         XCTAssertTrue(capable.requests[0].messages[1].text.contains("(none found by the first search)"))
 
-        // A model that cannot is not told about tools it does not have, and an empty index ends it early.
+        // Otherwise the prompt names no tools, and an empty index answers without calling the model.
         let plain = MockModel { _ in "should not be asked" }
         let none = try await MemoryQA(memory: memory, model: plain).ask("Who is my landlord?")
         XCTAssertTrue(none.text.contains("could not find anything"))
@@ -227,10 +227,10 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertFalse(plain2.requests[0].messages[0].text.contains("read_item"))
     }
 
-    // MARK: The real thing (opt-in; spends a few tokens of the user's subscription)
+    // MARK: Live (OFFLOAD_LIVE_CLI=1, logged-in `claude`, built .build/debug/offload; spends subscription tokens)
 
-    /// Runs the real `claude` command against the real `offload mcp` built in this checkout, with an empty index and a
-    /// profile that holds the answer, so the only way to answer is to call `get_profile`.
+    /// Real `claude` against this checkout's `offload mcp`. The index is empty and the answer is only in the profile,
+    /// so it must call `get_profile`.
     func testLiveClaudeLooksThingsUpThroughOffloadsOwnServer() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 to call the real claude CLI")
         let status = await ClaudeCLIModel.authStatus()
@@ -250,8 +250,7 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         XCTAssertTrue(out.contains("Quillon"), "the answer only exists in the profile Claude had to fetch itself: \(out)")
     }
 
-    /// A whole task by the real `claude` command, with every tool call coming back into this process through
-    /// `ToolHost` and the real `offload mcp --host` bridge.
+    /// A full task by real `claude`, each tool call routed back via `offload mcp --host` and `ToolHost`.
     func testLiveClaudeCarriesOutATaskThroughTheToolHost() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["OFFLOAD_LIVE_CLI"] == "1", "set OFFLOAD_LIVE_CLI=1 to call the real claude CLI")
         let status = await ClaudeCLIModel.authStatus()

@@ -1,5 +1,6 @@
 import Foundation
 
+/// Errors raised by `LanguageModel` backends.
 public enum LLMError: Error, CustomStringConvertible, Sendable {
     case unavailable(String)
     case badResponse(String)

@@ -39,7 +39,7 @@ final class IngestTests: XCTestCase {
         XCTAssertEqual(lease.trust, .authored, ".md is the user's own writing")
         XCTAssertEqual(lease.title, "lease", "the title is the item's own, not one a model made up")
 
-        // Raw text: kept for retrieval, but identifiers are scrubbed before they touch the index.
+        // Text is indexed as-is, except identifiers, which are redacted first.
         let chunks = try store.chunks(itemID: lease.id)
         XCTAssertFalse(chunks.isEmpty)
         let joined = chunks.map(\.text).joined()
@@ -47,7 +47,7 @@ final class IngestTests: XCTestCase {
         XCTAssertFalse(joined.contains("4111"))
         XCTAssertFalse(joined.contains("123-45-6789"))
         XCTAssertTrue(joined.contains("[REDACTED:card]"))
-        // The empty item leaves no searchable text behind.
+        // The empty item has no chunks or vectors.
         let indexed = try items.filter { $0.verdict == .survivor }.reduce(0) { $0 + (try store.chunks(itemID: $1.id).count) }
         XCTAssertEqual(try store.counts()["chunks"], indexed)
         XCTAssertEqual(try store.counts()["vectors"], indexed)
@@ -84,7 +84,7 @@ final class IngestTests: XCTestCase {
         let store = try T.store()
         let pipeline = makePipeline(store: store)
         _ = try await pipeline.run(connectors: [FilesConnector(root: dir)])
-        // The folder disappears (unmounted drive, revoked permission): that is an error, not "empty".
+        // A vanished folder (unmounted drive, revoked permission) is an error, not an empty source.
         let gone = dir.appendingPathComponent("moved")
         try FileManager.default.moveItem(at: dir.appendingPathComponent("a.md"), to: dir.deletingLastPathComponent().appendingPathComponent("moved-\(UUID().uuidString).md"))
         struct Broken: Connector {

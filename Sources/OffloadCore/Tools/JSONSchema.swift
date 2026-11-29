@@ -1,7 +1,6 @@
 import Foundation
 
-/// Small builders for the JSON Schema objects that describe a tool's input, so a tool definition
-/// reads as a declaration instead of nested dictionary literals.
+/// Builders for the JSON Schema objects that describe tool inputs.
 public enum JSONSchema {
     public static func object(_ properties: [String: JSONValue] = [:], required: [String] = []) -> JSONValue {
         var o: JSONObject = ["type": "object", "properties": .object(properties)]
@@ -41,9 +40,8 @@ public enum JSONSchema {
     public static let none: JSONValue = object()
 }
 
-/// Models are loose about argument types. `coerce` repairs what can be repaired unambiguously
-/// (`"10"` for an integer, `"true"` for a boolean, a JSON array sent as a string, a lone string
-/// for a list of strings); `validate` then reports what is still wrong, in words a model can act on.
+/// `coerce` repairs unambiguous type slips (`"10"` for an integer, JSON sent as a string, a lone string for a list);
+/// `validate` reports what is still wrong in words a model can act on.
 public enum SchemaCheck {
     public static func coerce(_ arguments: JSONObject, to schema: JSONValue) -> JSONObject {
         guard let properties = schema["properties"]?.asObject else { return arguments }
@@ -78,8 +76,8 @@ public enum SchemaCheck {
         }
     }
 
-    /// Problems with `arguments` against `schema`, empty when it is acceptable. Unknown properties
-    /// are ignored: models add them, and a harmless extra is not worth a failed step.
+    /// Problems with `arguments`, empty when valid. Unknown properties are ignored (despite `additionalProperties:
+    /// false`): models add them, and a harmless extra is not worth a failed step.
     public static func validate(_ arguments: JSONObject, against schema: JSONValue) -> [String] {
         var problems: [String] = []
         let required = schema["required"]?.asArray?.compactMap(\.asString) ?? []

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Schema creation and versioning. Each version is a block that runs once, in order, on a
-/// database older than it.
+/// Numbered schema versions; each runs once, in order, on an older database (`PRAGMA user_version`).
 enum Schema {
     static let currentVersion = 2
 
@@ -15,9 +14,7 @@ enum Schema {
         }
     }
 
-    /// Version 2 removed the knowledge base and the model that read every item. Its tables go, and
-    /// so do the items that model had turned away (as junk or sensitive), so that the next read
-    /// indexes them like everything else; items set aside because they were empty stay set aside.
+    /// Removes the knowledge base, and the items its triage model rejected (except empty ones) so they are re-read.
     private static let v2 = """
     DROP TRIGGER IF EXISTS notes_ai;
     DROP TRIGGER IF EXISTS notes_ad;

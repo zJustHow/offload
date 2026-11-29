@@ -1,9 +1,9 @@
 import Foundation
 @testable import OffloadCore
 
-/// Stand-ins used only by tests; they used to live in the product library.
+// Test doubles for models, MCP servers and the secret store.
 
-/// Scripted model for tests and offline demos. The handler sees the full request.
+/// Scripted `LanguageModel`: `handler` answers each request, and every request is recorded.
 final class MockModel: LanguageModel, @unchecked Sendable {
     let name: String
     let capabilities: ModelCapabilities
@@ -30,6 +30,7 @@ final class MockModel: LanguageModel, @unchecked Sendable {
     }
 }
 
+/// In-memory `SecretStore`, standing in for the Keychain.
 final class MemorySecretStore: SecretStore, @unchecked Sendable {
     private let lock = NSLock(); private var values: [String: String] = [:]
     init() {}
@@ -39,7 +40,7 @@ final class MemorySecretStore: SecretStore, @unchecked Sendable {
 }
 
 
-/// A model with native tool calling that replays scripted replies and records every request.
+/// Native tool-calling model: replays scripted replies (then a COULD_NOT finish) and records every request.
 final class NativeMockModel: LanguageModel, @unchecked Sendable {
     let name = "native-mock"
     let capabilities: ModelCapabilities
@@ -65,8 +66,9 @@ final class NativeMockModel: LanguageModel, @unchecked Sendable {
 
 func nativeCall(_ id: String, _ name: String, _ args: JSONObject = [:]) -> ModelToolCall { ModelToolCall(id: id, name: name, arguments: args) }
 
-/// A tiny MCP server written in bash (newline-delimited JSON-RPC on stdin/stdout), for tests that
-/// need a real child process: tools `echo` (read-only), `delete all` (unvetted) and `env`.
+/// Writes a bash MCP server (newline-delimited JSON-RPC over stdio) for tests that need a real child process. Tools:
+/// `echo` (read-only; its description carries a prompt injection), `delete all` (no read-only hint, and a name that
+/// needs sanitizing) and `env` (reports ANTHROPIC_API_KEY and MY_SETTING, to check what the child inherits).
 func writeStubMCPServer(into dir: URL, name: String = "server.sh") throws -> String {
         let script = """
         #!/bin/bash
@@ -89,8 +91,7 @@ func writeStubMCPServer(into dir: URL, name: String = "server.sh") throws -> Str
     return url.path
 }
 
-/// A model that runs its own loop, like Claude's command-line tool: it is handed a whole task and an endpoint,
-/// and "thinks" by calling tools back through the tool host. The script plays the part of that loop.
+/// Stands in for a self-looping backend (the `claude` CLI): `script` plays the model, calling tools via the tool host.
 final class DelegatingMockModel: LanguageModel, @unchecked Sendable {
     let name = "delegating-mock"
     let capabilities: ModelCapabilities

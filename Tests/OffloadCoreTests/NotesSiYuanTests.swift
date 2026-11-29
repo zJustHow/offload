@@ -9,7 +9,7 @@ final class NotesSiYuanTests: XCTestCase {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: tmp) }
 
-    // MARK: protobuf / gzip helpers (build real wire-format bytes)
+    // MARK: Protobuf and gzip helpers (real wire-format bytes)
 
     func varint(_ v: Int) -> Data {
         var out = Data(), n = UInt64(v)
@@ -33,7 +33,7 @@ final class NotesSiYuanTests: XCTestCase {
         let original = Data(String(repeating: "Hello notes 你好 ", count: 200).utf8)
         let gz = try await gzipViaSystemTool(original)
         XCTAssertEqual(try Gzip.decompress(gz), original)
-        // A header with a file name (gzip without -n) has extra bytes to skip.
+        // A header with a file name (gzip without -n) carries extra bytes to skip.
         let named = tmp.appendingPathComponent("named.txt"); try original.write(to: named)
         let r = try await Subprocess.run(executable: URL(fileURLWithPath: "/usr/bin/gzip"), arguments: ["-c", named.path], timeout: 20)
         XCTAssertEqual(try Gzip.decompress(r.stdout), original)

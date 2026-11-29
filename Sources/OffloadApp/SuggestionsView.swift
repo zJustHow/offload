@@ -23,7 +23,7 @@ struct SuggestionsView: View {
                     }
                     ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
                         SuggestionCard(card: card, model: model)
-                            // Cards arrive one after another with Apple's ease-out-expo curve.
+                            // Staggered entrance, one card after another.
                             .opacity(appeared ? 1 : 0).offset(y: appeared ? 0 : 14)
                             .animation(IntelligenceStyle.entrance.delay(0.06 * Double(index)), value: appeared)
                     }
@@ -38,7 +38,7 @@ struct SuggestionsView: View {
 struct SuggestionCard: View {
     let card: Card
     @ObservedObject var model: AppModel
-    /// The draft as the user changed it; nil until they do. Only this is kept when they finish, never the version before.
+    /// The user's edited draft, nil until edited. Only this is saved on Done; the original draft is not kept.
     @State private var draft: String?
     @State private var editing = false
     private var shown: String { draft ?? card.preparedContent }
@@ -77,7 +77,7 @@ struct SuggestionCard: View {
         .padding(16).surfaceCard()
     }
 
-    /// Confidence is a brightness: a white pill for high, a gray one for medium, an outline for low.
+    /// Confidence as brightness: white pill for high, gray for medium, outline only for low.
     private var confidenceFill: Color {
         switch card.confidence { case .high: return Color.white.opacity(0.95); case .medium: return Theme.surfaceRaised; case .low: return .clear }
     }
