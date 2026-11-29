@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// An Apple Intelligence-style glow in grayscale: stacked strokes of `shape`, each a rotating angular gradient of
-/// `IntelligenceStyle.hexes`, progressively wider and blurrier for a crisp core and soft halo. `phase` (seconds)
+/// An Apple Intelligence-style glow in the caret's Spotlight colors: stacked strokes of `shape`, each a rotating
+/// angular gradient of `IntelligenceStyle.hexes`, progressively wider and blurrier for a crisp core and soft halo. `phase` (seconds)
 /// drives rotation and stop drift; a fixed value gives a still frame.
 public struct IntelligenceGlow<S: InsettableShape>: View {
     let shape: S

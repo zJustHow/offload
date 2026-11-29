@@ -247,13 +247,14 @@ final class ScreenRenderTests: XCTestCase {
         XCTAssertFalse(Lumen.allows(r: 0.2, g: 0.5, b: 0.95), "system blue is not the caret's light")
         XCTAssertFalse(Lumen.allows(r: 0.3, g: 0.8, b: 0.4), "green")
         XCTAssertFalse(Lumen.allows(r: 0.9, g: 0.2, b: 0.3), "red")
-        XCTAssertTrue(Lumen.allows(r: Lumen.goldRGB.r, g: Lumen.goldRGB.g, b: Lumen.goldRGB.b))
-        XCTAssertTrue(Lumen.allows(r: Lumen.coolRGB.r, g: Lumen.coolRGB.g, b: Lumen.coolRGB.b))
+        for t in stride(from: -0.2, through: 1.2, by: 0.02) { let c = Lumen.rgb(at: t); XCTAssertTrue(Lumen.allows(r: c.r, g: c.g, b: c.b), "the light at \(t)") }
         XCTAssertTrue(Lumen.allows(r: 0.5, g: 0.5, b: 0.5), "grays are fine")
-        XCTAssertTrue(Lumen.allows(r: 0.68, g: 0.69, b: 0.65), "the near-gray where the gold and blue overlap")
+        XCTAssertTrue(Lumen.allows(r: 0.68, g: 0.69, b: 0.65), "a near-gray")
         XCTAssertFalse(Lumen.allows(r: 0.45, g: 0.6, b: 0.45), "but a visible green is not")
         // Checks the palettes directly, catching colors that no rendered screen uses.
-        for hex in IntelligenceStyle.hexes { XCTAssertTrue(((hex >> 16) & 0xFF) == ((hex >> 8) & 0xFF) && ((hex >> 8) & 0xFF) == (hex & 0xFF), String(hex, radix: 16)) }
+        for hex in IntelligenceStyle.hexes {
+            XCTAssertTrue(Lumen.allows(r: CGFloat((hex >> 16) & 0xFF) / 255, g: CGFloat((hex >> 8) & 0xFF) / 255, b: CGFloat(hex & 0xFF) / 255), String(hex, radix: 16))
+        }
         for c in [Theme.good, Theme.warn, Theme.secondary, Theme.tertiary] {
             let n = NSColor(c).usingColorSpace(.sRGB)!
             XCTAssertEqual(n.redComponent, n.greenComponent, accuracy: 0.001); XCTAssertEqual(n.greenComponent, n.blueComponent, accuracy: 0.001)

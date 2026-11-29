@@ -1,7 +1,7 @@
 import AppKit
 
-/// A Spotlight-style text caret for one window (the notch panel or an app window): a white bar with a faint `Lumen`
-/// glow, warm gold below and cool at the top.
+/// A Spotlight-style text caret for one window (the notch panel or an app window): a white bar in Spotlight's `Lumen`
+/// glow, sky blue at the top through mint to amber at the bottom.
 ///
 /// The system caret cannot be restyled and SwiftUI text fields use their own field editor, so this makes the focused
 /// text view's caret clear and keeps a `GlowCaretView` at its insertion point. The view is added to the window's
@@ -132,33 +132,33 @@ public final class GlowCaret {
     }
 }
 
-/// The caret's view: a white bar with a soft glow. Never hit-tested.
+/// The caret's view: a white bar with Spotlight's glow. Never hit-tested.
 final class GlowCaretView: NSView {
     static let width: CGFloat = 2
-    /// Glow layers in `Lumen` colors: cool at the top, warm white around the bar, gold along the lower half. Each is a
-    /// capsule wider than the bar (a 2-pt line's own shadow is too faint) blurred by `radius`; `dy` offsets it up
-    /// (positive) or down as a fraction of the bar's height.
-    static let glow: [(r: CGFloat, g: CGFloat, b: CGFloat, opacity: Float, radius: CGFloat, width: CGFloat, dy: CGFloat)] = [
-        (Lumen.coolRGB.r, Lumen.coolRGB.g, Lumen.coolRGB.b, 0.45, 4, 5, 0.28),
-        (Lumen.warmWhiteRGB.r, Lumen.warmWhiteRGB.g, Lumen.warmWhiteRGB.b, 0.55, 3, 4, 0),
-        (Lumen.goldRGB.r, Lumen.goldRGB.g, Lumen.goldRGB.b, 0.95, 5, 7, -0.22),
-    ]
+    /// Peak opacity of the glow, right beside the bar.
+    static let glowOpacity: CGFloat = 0.5
+    /// The glow's wide halo reaches further above and below the bar than to the sides (as Spotlight's does): its
+    /// vertical width, as a fraction of the bar's height. The tight bloom is the same both ways.
+    static let verticalHaloWidth: CGFloat = 0.45
+    /// How far past each end of the bar the glow's source extends, as a fraction of the bar's height.
+    static let glowOvershoot: CGFloat = 0.04
+    /// How far the tight bloom beside the bar fades toward white (0 keeps the spectrum's color).
+    static let nearWhite: CGFloat = 0.5
+
     private let core = CALayer()
-    private var halos: [CALayer] = []
+    /// The glow: an image of the `Lumen` spectrum under the measured falloff, redrawn when the bar's height or the
+    /// screen's scale changes.
+    private let halo = CALayer()
+    private var haloKey: (height: CGFloat, scale: CGFloat)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
-        for g in Self.glow {
-            let l = CALayer()
-            l.shadowColor = CGColor(srgbRed: g.r, green: g.g, blue: g.b, alpha: 1)
-            l.shadowOpacity = g.opacity; l.shadowRadius = g.radius; l.shadowOffset = .zero
-            layer?.addSublayer(l); halos.append(l)
-        }
+        layer?.addSublayer(halo)
         // The bar, with a tight white bloom so its edge looks lit.
         core.backgroundColor = .white
-        core.shadowColor = .white; core.shadowOpacity = 0.9; core.shadowRadius = 1.5; core.shadowOffset = .zero
+        core.shadowColor = .white; core.shadowOpacity = 0.6; core.shadowRadius = 1.2; core.shadowOffset = .zero
         layer?.addSublayer(core)
         isHidden = true
     }
@@ -196,17 +196,64 @@ final class GlowCaretView: NSView {
         frame = f
         let b = CGRect(origin: .zero, size: f.size)
         let path = CGPath(roundedRect: b, cornerWidth: Self.width / 2, cornerHeight: Self.width / 2, transform: nil)
-        for (l, g) in zip(halos, Self.glow) {
-            l.frame = b
-            let w = g.width, h = f.height * 0.8
-            let r = CGRect(x: (Self.width - w) / 2, y: (f.height - h) / 2 + g.dy * f.height, width: w, height: h)
-            l.shadowPath = CGPath(roundedRect: r, cornerWidth: w / 2, cornerHeight: w / 2, transform: nil)
+        let scale = window?.backingScaleFactor ?? 2
+        let h = f.height.rounded()
+        if haloKey?.height != h || haloKey?.scale != scale, let g = Self.glowImage(barHeight: h, scale: scale) {
+            halo.contents = g.image; halo.contentsScale = scale; haloKey = (h, scale)
         }
+        let (padX, padY) = Self.glowPadding(barHeight: h)
+        halo.frame = b.insetBy(dx: -padX, dy: -padY)
         core.frame = b; core.cornerRadius = Self.width / 2; core.shadowPath = path
         CATransaction.commit()
         let wasHidden = isHidden
         isHidden = false
         if restartBlink || wasHidden || layer?.animation(forKey: "blink") == nil { startBlinking() }
+    }
+
+    /// Returns how far the glow image reaches beyond the bar on each side and above and below, in points.
+    static func glowPadding(barHeight h: CGFloat) -> (x: CGFloat, y: CGFloat) {
+        ((0.75 * h).rounded(.up), (0.95 * h).rounded(.up))
+    }
+
+    /// Renders the glow for a bar `barHeight` points tall at `scale` pixels per point: at each pixel, the `Lumen`
+    /// color for its height times the falloff from the bar, horizontally from its sides and vertically from a source
+    /// slightly longer than the bar. Row 0 is the top. Returns nil only if the bitmap cannot be made.
+    static func glowImage(barHeight h: CGFloat, scale: CGFloat) -> (image: CGImage, pixels: [UInt8], width: Int, height: Int)? {
+        guard h > 0, scale > 0 else { return nil }
+        let (padX, padY) = glowPadding(barHeight: h)
+        let pw = Int(((width + 2 * padX) * scale).rounded()), ph = Int(((h + 2 * padY) * scale).rounded())
+        let over = glowOvershoot * h, top = -over, bottom = h + over
+        func across(_ u: CGFloat) -> CGFloat { Lumen.falloff.reduce(0) { $0 + $1.weight * exp(-pow(u / ($1.width * h), 2)) } }
+        func along(_ y: CGFloat) -> CGFloat {
+            // The tight bloom with the same width as across; the halo with its longer vertical reach. Each is a box
+            // from `top` to `bottom` blurred by a Gaussian.
+            zip(Lumen.falloff, [Lumen.falloff[0].width, verticalHaloWidth]).reduce(0) { sum, l in
+                let w = l.1 * h
+                return sum + l.0.weight * 0.5 * (erf((y - top) / w) - erf((y - bottom) / w))
+            }
+        }
+        let alongRows = (0..<ph).map { along((CGFloat($0) + 0.5) / scale - padY) }
+        let colors = (0..<ph).map { Lumen.rgb(at: ((CGFloat($0) + 0.5) / scale - padY) / h) }
+        let us = (0..<pw).map { max(0, abs((CGFloat($0) + 0.5) / scale - padX - width / 2) - width / 2) }
+        let acrossCols = us.map(across)
+        // Close to the bar the light is whiter, as on Spotlight's: the tight bloom's share, times `nearWhite`.
+        let whiteCols = zip(us, acrossCols).map { u, total in
+            nearWhite * Lumen.falloff[0].weight * exp(-pow(u / (Lumen.falloff[0].width * h), 2)) / max(total, 0.0001)
+        }
+        var px = [UInt8](repeating: 0, count: pw * ph * 4)
+        for y in 0..<ph {
+            let c = colors[y]
+            for x in 0..<pw {
+                let a = min(glowOpacity * acrossCols[x] * alongRows[y], 1), w = whiteCols[x], i = (y * pw + x) * 4
+                func channel(_ v: CGFloat) -> UInt8 { UInt8(((v + (1 - v) * w) * a * 255).rounded()) }
+                px[i] = channel(c.r); px[i + 1] = channel(c.g); px[i + 2] = channel(c.b); px[i + 3] = UInt8((a * 255).rounded())
+            }
+        }
+        let image: CGImage? = px.withUnsafeMutableBytes { buf in
+            CGContext(data: buf.baseAddress, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+        return image.map { ($0, px, pw, ph) }
     }
 
     func hide() { isHidden = true; layer?.removeAnimation(forKey: "blink") }

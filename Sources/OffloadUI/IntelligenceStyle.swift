@@ -1,11 +1,18 @@
 import SwiftUI
 
-/// Shared motion curves and the grayscale palette for the animated glow and orb.
+/// Shared motion curves and the palette for the animated whole-display glow.
 ///
-/// The `expressive`, `entrance` and `settle` curves come from the CSS of apple.com/apple-intelligence. The grays are
-/// our own: seven brightness levels, so the monochrome glow and orb still have light and shade to drift through.
+/// The `expressive`, `entrance` and `settle` curves come from the CSS of apple.com/apple-intelligence. The colors are
+/// the caret's (`Lumen.spectrum`, measured off Spotlight's caret): sky blue up to amber and back down, so the ring
+/// closes seamlessly.
 public enum IntelligenceStyle {
-    public static let hexes: [UInt32] = [0xFFFFFF, 0xCFCFCF, 0xEDEDED, 0xA6A6A6, 0xF6F6F6, 0xBDBDBD, 0xDDDDDD]
+    public static let hexes: [UInt32] = {
+        let up = Lumen.spectrum.map { s -> UInt32 in
+            func byte(_ v: CGFloat) -> UInt32 { UInt32((min(max(v, 0), 1) * 255).rounded()) }
+            return byte(s.rgb.r) << 16 | byte(s.rgb.g) << 8 | byte(s.rgb.b)
+        }
+        return up + up.dropFirst().dropLast().reversed()
+    }()
     public static let colors: [Color] = hexes.map { Color(hex: $0) }
 
     /// Expressive ease in/out.

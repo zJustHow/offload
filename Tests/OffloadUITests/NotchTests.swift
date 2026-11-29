@@ -579,7 +579,7 @@ final class NotchRenderTests: XCTestCase {
     }
 
     /// Returns the highest saturation over `rows`, sampling every `step`-th column. With `allowingLumen`, colors
-    /// `Lumen` allows (its gold and cool blue) are ignored.
+    /// `Lumen` allows (its sky blue to amber) are ignored.
     func colorfulness<Rows: Sequence>(_ img: NSBitmapImageRep, rows: Rows, xRange: ClosedRange<Int>, step: Int, allowingLumen: Bool = false) -> CGFloat where Rows.Element == Int {
         var best: CGFloat = 0
         for y in rows {
@@ -593,7 +593,7 @@ final class NotchRenderTests: XCTestCase {
         return best
     }
 
-    /// Only `Lumen`'s pale gold and blue (breathing dot, shimmering status) may carry a hue.
+    /// Only `Lumen`'s pale light (breathing dot, shimmering status) may carry a hue.
     func testEveryStateIsBlackWhiteAndGrayOnly() throws {
         let w = Int(NotchView.canvas.width), h = Int(NotchView.canvas.height)
         func model(_ setup: (NotchModel) -> Void) -> NotchModel { let m = NotchModel(); setup(m); return m }
@@ -880,13 +880,25 @@ final class GlowCaretTests: XCTestCase {
         XCTAssertNil(v.hitTest(NSPoint(x: 1, y: 9)))
     }
 
-    func testTheGlowIsLightWarmBelowAndCoolAbove() {
+    func testTheGlowRunsFromSkyBlueThroughMintToAmber() throws {
         // Bright colors only, so the glow reads as tinted light rather than as color.
-        for g in GlowCaretView.glow { XCTAssertGreaterThanOrEqual((g.r + g.g + g.b) / 3, 0.7); XCTAssertEqual(max(g.r, g.g, g.b), 1) }
-        let below = GlowCaretView.glow.filter { $0.dy < 0 }, above = GlowCaretView.glow.filter { $0.dy > 0 }
-        XCTAssertTrue(below.allSatisfy { $0.r > $0.b }, "warm gold along the lower half, as Spotlight's caret")
-        XCTAssertTrue(above.allSatisfy { $0.b > $0.r }, "a hint of cool light at the top")
-        XCTAssertGreaterThan(below.map(\.opacity).max() ?? 0, above.map(\.opacity).max() ?? 1, "the warm light is the strong one")
+        for s in Lumen.spectrum { XCTAssertGreaterThanOrEqual((s.rgb.r + s.rgb.g + s.rgb.b) / 3, 0.7); XCTAssertEqual(max(s.rgb.r, s.rgb.g, s.rgb.b), 1) }
+        XCTAssertEqual(Lumen.spectrum.map(\.t), Lumen.spectrum.map(\.t).sorted(), "top to bottom")
+        // Reads the rendered glow beside the bar near its top, middle and bottom, as on Spotlight's caret.
+        let h: CGFloat = 20, scale: CGFloat = 2
+        let g = try XCTUnwrap(GlowCaretView.glowImage(barHeight: h, scale: scale))
+        let (padX, padY) = GlowCaretView.glowPadding(barHeight: h)
+        func pixel(t: CGFloat, dx: CGFloat) -> (r: Int, g: Int, b: Int, a: Int) {
+            let x = Int((padX + GlowCaretView.width + dx) * scale), y = Int((padY + t * h) * scale), i = (y * g.width + x) * 4
+            return (Int(g.pixels[i]), Int(g.pixels[i + 1]), Int(g.pixels[i + 2]), Int(g.pixels[i + 3]))
+        }
+        let top = pixel(t: 0.05, dx: 2), mid = pixel(t: 0.46, dx: 2), bottom = pixel(t: 0.95, dx: 2)
+        XCTAssertGreaterThan(Double(top.b), Double(top.r) * 1.3, "sky blue at the top")
+        XCTAssertGreaterThan(mid.g, mid.r); XCTAssertGreaterThan(mid.g, mid.b, "mint in the middle")
+        XCTAssertGreaterThan(Double(bottom.r), Double(bottom.b) * 1.3, "amber at the bottom")
+        XCTAssertGreaterThan(pixel(t: 0.5, dx: 1).a, pixel(t: 0.5, dx: 6).a, "fades away from the bar")
+        XCTAssertGreaterThan(pixel(t: -0.2, dx: 1).a, 0, "spills past the top")
+        XCTAssertLessThan(pixel(t: 0.5, dx: padX - GlowCaretView.width - 1).a, 4, "and has faded out at the image's edge")
     }
 }
 

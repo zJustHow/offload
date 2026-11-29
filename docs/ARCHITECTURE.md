@@ -297,7 +297,7 @@ tested against a stand-in executable, nothing more.
   `NSVisualEffectView` in the dark `underWindowBackground` material: the lighter ones turn pale gray over a bright desktop
   and wash out the white text). It stays frosted when the window is in the background; still renders draw the flat canvas.
   The Settings window follows the same layout (a dark sidebar with the list of settings sections beside a canvas with the content), as do Suggestions and the chat picker; inside Settings the native form controls are re-skinned (pill switches, outlined buttons, white accent) rather than replaced. The menu-bar menu itself stays a native menu, which cannot be styled. The only animated ornaments are a small breathing white dot (`ThinkingDot`) and the shimmering status text; the
-  glows left are the white whole-display glow while the agent operates the Mac, because that is a safety signal, not
+  glows left are the whole-display glow while the agent operates the Mac, because that is a safety signal, not
   decoration, and the text caret's faint one (below). In the notch the surface stays black so it joins the hardware notch; inside it the input is laid out
   as Spotlight's field: no box of its own (an opaque field would cut across the fade), the text straight on the surface,
   and the send arrow a bare light-gray glyph like Spotlight's microphone (`NotchGlyphButton`). Every open surface is solid black at the top and dissolves into translucent
@@ -306,12 +306,13 @@ tested against a stand-in executable, nothing more.
   down to 22% opacity, so the footer stays readable. An earlier version used `.ultraThinMaterial`, which in this
   borderless panel blurs so hard that the desktop reads as a flat, opaque gray. The drop shadow is drawn outside the
   shape only, so it does not show through the glass. The text caret is also Spotlight's: a bright white bar with a
-  soft glow, warm gold along its lower half and faintly cool at the top (`GlowCaret`). It is the same in the notch and
+  soft glow running, like Spotlight's, from sky blue at the top through mint to amber at the bottom (`GlowCaret`). It is the same in the notch and
   in every app window (`WindowManager` attaches one per window), in one-line fields and multi-line editors alike. Its light is a
   shared style, `Lumen`, and the few things that mean "the assistant is alive and working" wear it too: the breathing
   dot (its glow swells with the breath), the letters the shimmer's band lights up as it sweeps through "Thinking…" or
   "Reading Apple Notes", and Offload's mark (a steady halo). Nothing else glows: on buttons, cards or body text it would
-  stop meaning anything, and the whole-display glow stays white. These are the only hues in the interface, asked for by
+  stop meaning anything. The whole-display glow wears the same light, sky blue up to amber and back around the
+  screen's edge (`IntelligenceStyle.hexes` is built from `Lumen.spectrum`). These are the only hues in the interface, asked for by
   the user and kept pale and faint. AppKit's caret cannot be restyled and SwiftUI's text fields insist on their own field editor, so the system
   caret is made clear and an overlay is kept at the insertion point. The overlay sits in the window's container view
   (the notch's own, or `GlowCaretHostView` for app windows), above the SwiftUI hosting view: an AppKit view added inside
@@ -320,7 +321,7 @@ tested against a stand-in executable, nothing more.
   numbers are likewise read off screenshots. All of it is an approximation to tune in `Theme`.
 * **How it was checked.** Because the animations cannot be watched here, every state is rendered to PNG with
   `ImageRenderer` (`offload-previews <dir>`) and was inspected, and a pixel test renders every notch state and asserts
-  that no pixel anywhere carries a hue but `Lumen`'s (pale gold and cool blue: a saturated accent, system blue
+  that no pixel anywhere carries a hue but `Lumen`'s (pale sky blue through mint to amber: a saturated accent, system blue
   included, still fails), and a second one does the same for every first-run screen, Home (with every
   status icon) and the whole-display glow (both fail if a colored button or glow comes back). The pixel tests cannot see
   the live glass or the caret (both are drawn by the system, not by `ImageRenderer`); for those,

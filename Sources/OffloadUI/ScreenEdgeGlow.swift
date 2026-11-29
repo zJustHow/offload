@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The whole-display glow shown while the assistant operates the Mac, a safety signal of who controls the mouse.
+/// The whole-display glow shown while the assistant operates the Mac, a safety signal of who controls the mouse. It
+/// wears the caret's Spotlight light (sky blue through mint to amber), drifting around the screen's edge.
 /// Never hit-tested; a non-nil `phase` renders a still frame.
 public struct ScreenEdgeGlowView: View {
     var visible: Bool

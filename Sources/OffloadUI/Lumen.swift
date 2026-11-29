@@ -1,24 +1,54 @@
 import SwiftUI
 
-/// The caret light, modeled on Spotlight's: a white core with warm gold below and faint cool blue-white above. Used
-/// by the text caret (`GlowCaretView`) and by elements that mean "the assistant is working": the breathing dot, the
-/// shimmer's lit letters, and Offload's mark. These are the interface's only hues; keep them pale and off buttons,
-/// cards and body text.
+/// The caret light, measured off Spotlight's caret: a white core whose glow runs top to bottom through sky blue, cyan,
+/// mint and pale yellow to amber. Used by the text caret (`GlowCaretView`) and by elements that mean "the assistant
+/// is working": the breathing dot, the shimmer's lit letters, and Offload's mark. These are the interface's only hues;
+/// keep them pale and off buttons, cards and body text.
 public enum Lumen {
     public typealias RGB = (r: CGFloat, g: CGFloat, b: CGFloat)
-    /// Cool blue-white, above the core.
-    public static let coolRGB: RGB = (0.70, 0.86, 1.00)
-    /// Warm white, close around the core.
-    public static let warmWhiteRGB: RGB = (1.00, 0.96, 0.84)
-    /// Warm gold, below the core; the strongest.
-    public static let goldRGB: RGB = (1.00, 0.80, 0.42)
+    /// One color of the light. `t` is the height on the lit object: 0 at its top, 1 at its bottom; the glow above and
+    /// below takes the end colors.
+    public typealias Stop = (t: CGFloat, rgb: RGB)
 
-    public static var cool: Color { color(coolRGB) }
-    public static var warmWhite: Color { color(warmWhiteRGB) }
-    public static var gold: Color { color(goldRGB) }
-    private static func color(_ c: RGB) -> Color { Color(.sRGB, red: c.r, green: c.g, blue: c.b) }
+    /// The light's colors, top to bottom, read off a screenshot of Spotlight's caret (each pixel's offset from the
+    /// background, scaled to full brightness).
+    public static let spectrum: [Stop] = [
+        (-0.10, (0.50, 0.72, 1.00)),   // sky blue, above the bar
+        (0.10, (0.64, 0.88, 1.00)),    // cyan
+        (0.30, (0.78, 1.00, 0.97)),    // aqua
+        (0.46, (0.86, 1.00, 0.86)),    // mint
+        (0.62, (0.97, 1.00, 0.76)),    // pale yellow
+        (0.78, (1.00, 0.93, 0.68)),    // warm yellow
+        (1.02, (1.00, 0.81, 0.57)),    // amber, below the bar
+    ]
 
-    /// Allowed hue ranges in degrees: gold to warm white, and cool blue. Pixel tests flag any other tint as stray.
+    /// Returns the light's color at height `t` on the lit object.
+    public static func rgb(at t: CGFloat) -> RGB {
+        guard let first = spectrum.first, let last = spectrum.last else { return (1, 1, 1) }
+        if t <= first.t { return first.rgb }
+        if t >= last.t { return last.rgb }
+        let i = spectrum.firstIndex { $0.t > t }!
+        let a = spectrum[i - 1], b = spectrum[i], f = (t - a.t) / (b.t - a.t)
+        return (a.rgb.r + (b.rgb.r - a.rgb.r) * f, a.rgb.g + (b.rgb.g - a.rgb.g) * f, a.rgb.b + (b.rgb.b - a.rgb.b) * f)
+    }
+
+    /// Returns the spectrum as a top-to-bottom gradient for a frame that extends `pad` above and below an object of
+    /// height `height`, so the colors land where they do on the caret.
+    static func gradient(height: CGFloat, pad: CGFloat) -> LinearGradient {
+        let total = max(height + 2 * pad, 1)
+        let stops = spectrum.map { s in
+            Gradient.Stop(color: Color(.sRGB, red: s.rgb.r, green: s.rgb.g, blue: s.rgb.b), location: min(max((pad + s.t * height) / total, 0), 1))
+        }
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+    }
+
+    /// The glow's falloff, also measured off Spotlight's caret: a tight bloom plus a wide halo. Each pair is a weight
+    /// and a width, as a fraction of the lit object's height; a pixel `u` outside the object gets
+    /// `weight * exp(-(u / width)²)`.
+    static let falloff: [(weight: CGFloat, width: CGFloat)] = [(0.58, 0.10), (0.42, 0.28)]
+
+    /// Allowed hue ranges in degrees: amber to pale yellow, and cyan to sky blue. Pixel tests flag any other tint as
+    /// stray.
     static let hueRanges: [ClosedRange<Double>] = [20...70, 180...240]
 
     /// Returns the hue of an sRGB color in degrees, or nil for grays.
@@ -31,14 +61,14 @@ public enum Lumen {
         return h < 0 ? h + 360 : h
     }
 
-    /// Maximum allowed saturation, (max - min) / max. Gold, the strongest, is 0.58; fading over black keeps the ratio
-    /// (up to 8-bit rounding in faint pixels) and over gray lowers it. Saturated accents (system blue: 0.79) fail even
-    /// with a nearby hue.
+    /// Maximum allowed saturation, (max - min) / max. Sky blue, the strongest, is 0.50; fading over black keeps the
+    /// ratio (up to 8-bit rounding in faint pixels) and over gray lowers it. Saturated accents (system blue: 0.79) fail
+    /// even with a nearby hue.
     static let maxSaturation: Double = 0.70
 
-    /// Where gold and blue overlap they mix toward gray through faint yellow-greens, so any hue between the two ranges
-    /// is allowed up to this saturation.
-    static let blendSaturation: Double = 0.12
+    /// Between the two ranges the light passes through pale aqua and mint (aqua, the strongest, is 0.22), so any hue
+    /// there is allowed up to this saturation. A visible green still fails.
+    static let blendSaturation: Double = 0.24
 
     /// Returns whether a pixel's color is gray or within the light's hue and saturation limits.
     static func allows(r: CGFloat, g: CGFloat, b: CGFloat) -> Bool {
@@ -49,19 +79,32 @@ public enum Lumen {
     }
 }
 
-/// A `Lumen` glow following the view's shape: cool above, gold below, warm white close in. `radius` sets the spread;
-/// `intensity` (0...1) scales the opacity and can be animated.
+/// A `Lumen` glow following the view's shape, colored like the caret's: sky blue above, through mint, to amber below,
+/// with a tight white bloom at the edge. `radius` sets the spread; `intensity` (0...1) scales the opacity and can be
+/// animated.
 struct LumenGlow: ViewModifier {
     var radius: CGFloat
     var intensity: Double
     func body(content: Content) -> some View {
         let i = min(max(intensity, 0), 1)
-        // Each `.shadow` also shadows the earlier ones, so order matters: tight warm white first, then cool and gold
-        // offset up and down so both read, as on the caret. Applied last, the warm white would tint everything.
+        // The colored light is the spectrum masked by the blurred shape, in the caret's two widths; it sits behind the
+        // content so the shape itself stays white.
         content
-            .shadow(color: Lumen.warmWhite.opacity(0.5 * i), radius: radius * 0.3)
-            .shadow(color: Lumen.cool.opacity(0.85 * i), radius: radius * 0.75, y: -radius * 0.55)
-            .shadow(color: Lumen.gold.opacity(0.85 * i), radius: radius * 0.8, y: radius * 0.55)
+            .shadow(color: .white.opacity(0.5 * i), radius: radius * 0.25)
+            .background {
+                GeometryReader { g in
+                    let pad = radius * 3
+                    Lumen.gradient(height: g.size.height, pad: pad)
+                        .frame(width: g.size.width + 2 * pad, height: g.size.height + 2 * pad)
+                        .position(x: g.size.width / 2, y: g.size.height / 2)
+                }
+                .mask {
+                    ZStack {
+                        content.blur(radius: radius * 0.45).opacity(0.9 * i)
+                        content.blur(radius: radius * 1.1).opacity(0.75 * i)
+                    }
+                }
+            }
     }
 }
 
