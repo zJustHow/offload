@@ -211,7 +211,8 @@ struct Previews {
         save(HomeView(model: Fixtures.home(), fixedPhase: 2.6).environment(\.stillMotion, true), "home")
         save(HomeView(model: Fixtures.home(running: true), fixedPhase: 2.6).environment(\.stillMotion, true), "home-running")
 
-        let edge = ZStack { Color(hex: 0x101010); ScreenEdgeGlowView(visible: true, phase: 2.0).padding(2) }.frame(width: 640, height: 400)
+        // Shaped like a MacBook with a notch: rounded top corners, square bottom ones.
+        let edge = ZStack { Color(hex: 0x101010); ScreenEdgeGlowView(visible: true, phase: 2.0, corners: RectangleCornerRadii(topLeading: 19.5, topTrailing: 19.5)).padding(2) }.frame(width: 640, height: 400)
         save(edge, "edge-glow")
     }
 }

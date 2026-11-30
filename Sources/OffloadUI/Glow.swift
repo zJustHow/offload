@@ -13,8 +13,21 @@ public struct IntelligenceGlow<S: InsettableShape>: View {
         self.shape = shape; self.phase = phase; self.intensity = intensity; self.lineWidth = lineWidth
     }
 
-    private static var layers: [(width: CGFloat, blur: CGFloat, opacity: Double, speed: Double)] {
-        [(1.0, 0, 1.0, 34), (2.0, 3, 0.95, 28), (3.2, 9, 0.7, 22), (5.0, 20, 0.5, 16)]
+    /// Each layer's stroke width (× `lineWidth`), blur, opacity, and place in the fan (see `turn`), core first.
+    private static var layers: [(width: CGFloat, blur: CGFloat, opacity: Double, fan: Double)] {
+        [(1.0, 0, 1.0, 1.5), (2.0, 3, 0.95, 0.5), (3.2, 9, 0.7, -0.5), (5.0, 20, 0.5, -1.5)]
+    }
+
+    /// Returns the gradient angle, in degrees within one turn, of the layer at place `fan`. The layers share one
+    /// rotation of 25°/s and fan out from it, up to 14° per place and back, so each moves at 18–32°/s but they stay
+    /// within ±21° of one another: at fixed different speeds they would drift apart without bound, and whenever they
+    /// came to sit a third of a turn apart their colors would cancel into gray-green all round.
+    ///
+    /// Computed in Double and reduced to one turn because the live phase is the clock's seconds since 2001: given the
+    /// raw angle (about 2e10°), the renderer, working in Float, sees the gradient's start and end as one number and
+    /// paints its first color, sky blue, all the way round.
+    static func turn(phase: Double, fan: Double) -> Double {
+        (phase * 25 + fan * 14 * sin(phase * 0.35 + 0.7)).truncatingRemainder(dividingBy: 360)
     }
 
     public var body: some View {
@@ -22,7 +35,7 @@ public struct IntelligenceGlow<S: InsettableShape>: View {
             ForEach(Array(Self.layers.enumerated()), id: \.offset) { i, l in
                 shape
                     .strokeBorder(
-                        AngularGradient(stops: IntelligenceStyle.gradientStops(phase: phase, layer: i), center: .center, angle: .degrees(phase * l.speed)),
+                        AngularGradient(stops: IntelligenceStyle.gradientStops(phase: phase, layer: i), center: .center, angle: .degrees(Self.turn(phase: phase, fan: l.fan))),
                         lineWidth: lineWidth * l.width)
                     .blur(radius: l.blur)
                     .opacity(l.opacity * intensity)

@@ -371,6 +371,9 @@ tested against a stand-in executable, nothing more.
   menu bar, and lets clicks through everywhere except the visible surface. A click on the notch, or ⌘⇧Space (a
   combination that types no character, because a global monitor can see a key but not swallow it), opens it. While
   the agent operates the Mac the whole display glows (`ScreenEdgeGlowController`) so there is no doubt who has the mouse.
+  The glow follows each display's own corners (`ScreenCorners`): a notched MacBook's rounded top and square bottom,
+  an external display's square ones. They are read off the outline AppKit keeps for the display, the undocumented
+  `NSScreen.bezelPath`; without it, a screen with a notch is assumed to round its top corners only.
 * **Visual language.** The look is ChatGPT's dark theme, in black, white and gray only (no hue anywhere): one flat canvas
   (`Theme.canvas`, ~#212121), a darker sidebar (~#171717), hairline borders, a white pill for the one thing to press and an outlined pill for everything else
   (`PrimaryButtonStyle`, `QuietButtonStyle`), a round white send arrow (`SendButton`), sentence-case section labels, and
@@ -422,7 +425,9 @@ tested against a stand-in executable, nothing more.
   `ImageRenderer` (`offload-previews <dir>`) and was inspected, and a pixel test renders every notch state and asserts
   that no pixel anywhere carries a hue but `Lumen`'s (pale sky blue through mint to amber: a saturated accent, system blue
   included, still fails), and a second one does the same for every first-run screen, Home (with every
-  status icon) and the whole-display glow (both fail if a colored button or glow comes back). The pixel tests cannot see
+  status icon) and the whole-display glow (both fail if a colored button or glow comes back). Stills use small phases,
+  but the live clock passes seconds since 2001, so `ScreenEdgeGlowTests` also renders the glow at clock time: an
+  angle that large once collapsed its gradient to a single sky blue on screen while every still looked right. The pixel tests cannot see
   the live glass or the caret (both are drawn by the system, not by `ImageRenderer`); for those,
   `OFFLOAD_LIVE_NOTCH=<dir> swift test --filter NotchLiveTests` opens the real panel over a backdrop and saves screenshots.
 
