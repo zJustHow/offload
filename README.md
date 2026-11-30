@@ -249,5 +249,12 @@ services or the screen run only when enabled:
 | `OFFLOAD_LIVE_AX=1` | reading the front app's accessibility tree |
 | `OFFLOAD_LIVE_NOTCH=<dir>` | the live notch panel, with screenshots saved to `<dir>` |
 
+`ObservationTokenLiveTests` (with `OFFLOAD_LIVE_SCREEN=1`) measures what one look at the screen costs in tokens:
+`ui_tree` against `screenshot` and `screen_text`, on the mock pages and the drawn window. It counts exactly with
+Claude when `OFFLOAD_LIVE_CLI=1` (`OFFLOAD_TOKEN_MODEL` picks the model), and with a vision model on Ollama when
+`OFFLOAD_LIVE_OLLAMA=<model>`. `OFFLOAD_TOKEN_APPS="Calculator,Font Book"` adds real apps, and
+`OFFLOAD_TOKEN_REPORT=<file>` saves the tables. Screenshots never leave the Mac: a blank picture of the same size is
+counted in their place.
+
 `docs/ARCHITECTURE.md` lists what is verified automatically, what was only run by hand, and what has not been
 tested.

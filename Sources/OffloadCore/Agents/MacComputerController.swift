@@ -58,8 +58,16 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
     ///     as user content.
     ///   - maxLongEdge: Maximum screenshot long edge in pixels. Displays no larger (in points) are captured 1:1; tests
     ///     pass smaller values to exercise scaling.
-    public init(excludingOwnWindows: Bool = false, maxLongEdge: CGFloat = 1568) {
+    public init(excludingOwnWindows: Bool = false, maxLongEdge: CGFloat = defaultLongEdge) {
         self.excludesOwnWindows = excludingOwnWindows; self.longEdge = maxLongEdge
+    }
+
+    public static let defaultLongEdge: CGFloat = 1568
+
+    /// Pixel size of a screenshot of a display `width` × `height` points: one pixel per point, scaled down to fit `longEdge`.
+    public static func captureSize(width: Int, height: Int, longEdge: CGFloat = defaultLongEdge) -> (width: Int, height: Int) {
+        let k = min(1, longEdge / CGFloat(max(width, height, 1)))
+        return (Int(CGFloat(width) * k), Int(CGFloat(height) * k))
     }
 
     public func screenshot() async throws -> Data {
@@ -68,10 +76,10 @@ public final class MacComputerController: ComputerController, @unchecked Sendabl
         // Prefer the main (menu bar) display; the list order is not reliable with multiple displays.
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else { throw ComputerError.noDisplay }
         let own = excludesOwnWindows ? content.windows.filter { $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier } : []
-        let k = min(1, longEdge / CGFloat(max(display.width, display.height)))
+        let size = Self.captureSize(width: display.width, height: display.height, longEdge: longEdge)
         let config = SCStreamConfiguration()
-        config.width = Int(CGFloat(display.width) * k)
-        config.height = Int(CGFloat(display.height) * k)
+        config.width = size.width
+        config.height = size.height
         config.showsCursor = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: own), configuration: config)
         setGeometry(scaleX: CGFloat(display.width) / CGFloat(image.width), scaleY: CGFloat(display.height) / CGFloat(image.height), origin: display.frame.origin)
