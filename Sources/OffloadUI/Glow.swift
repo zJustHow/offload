@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// An Apple Intelligence-style glow in the caret's Spotlight colors: stacked strokes of `shape`, each a rotating
-/// angular gradient of `IntelligenceStyle.hexes`, progressively wider and blurrier for a crisp core and soft halo. `phase` (seconds)
-/// drives rotation and stop drift; a fixed value gives a still frame.
+/// angular gradient of `IntelligenceStyle.hexes`, progressively wider and blurrier for a crisp core and soft halo
+/// (`IntelligenceStyle.glowRings`). `phase` (seconds) sets the rotation and stop drift. Meant for still frames: animated
+/// by SwiftUI it re-renders every blurred ring on the main thread each frame, so the display glow on screen is drawn by
+/// Core Animation from the same rings (`ScreenEdgeGlowLayerView`).
 public struct IntelligenceGlow<S: InsettableShape>: View {
     let shape: S
     var phase: Double
@@ -13,46 +15,19 @@ public struct IntelligenceGlow<S: InsettableShape>: View {
         self.shape = shape; self.phase = phase; self.intensity = intensity; self.lineWidth = lineWidth
     }
 
-    /// Each layer's stroke width (× `lineWidth`), blur, opacity, and place in the fan (see `turn`), core first.
-    private static var layers: [(width: CGFloat, blur: CGFloat, opacity: Double, fan: Double)] {
-        [(1.0, 0, 1.0, 1.5), (2.0, 3, 0.95, 0.5), (3.2, 9, 0.7, -0.5), (5.0, 20, 0.5, -1.5)]
-    }
-
-    /// Returns the gradient angle, in degrees within one turn, of the layer at place `fan`. The layers share one
-    /// rotation of 25°/s and fan out from it, up to 14° per place and back, so each moves at 18–32°/s but they stay
-    /// within ±21° of one another: at fixed different speeds they would drift apart without bound, and whenever they
-    /// came to sit a third of a turn apart their colors would cancel into gray-green all round.
-    ///
-    /// Computed in Double and reduced to one turn because the live phase is the clock's seconds since 2001: given the
-    /// raw angle (about 2e10°), the renderer, working in Float, sees the gradient's start and end as one number and
-    /// paints its first color, sky blue, all the way round.
-    static func turn(phase: Double, fan: Double) -> Double {
-        (phase * 25 + fan * 14 * sin(phase * 0.35 + 0.7)).truncatingRemainder(dividingBy: 360)
-    }
-
     public var body: some View {
         ZStack {
-            ForEach(Array(Self.layers.enumerated()), id: \.offset) { i, l in
+            ForEach(Array(IntelligenceStyle.glowRings.enumerated()), id: \.offset) { i, l in
                 shape
                     .strokeBorder(
-                        AngularGradient(stops: IntelligenceStyle.gradientStops(phase: phase, layer: i), center: .center, angle: .degrees(Self.turn(phase: phase, fan: l.fan))),
+                        AngularGradient(stops: IntelligenceStyle.gradientStops(phase: phase, layer: i), center: .center,
+                                        angle: .degrees(IntelligenceStyle.turn(phase: phase, fan: l.fan))),
                         lineWidth: lineWidth * l.width)
                     .blur(radius: l.blur)
                     .opacity(l.opacity * intensity)
             }
         }
         .compositingGroup()
-    }
-}
-
-/// `IntelligenceGlow` driven by `MotionClock`.
-public struct AnimatedGlow<S: InsettableShape>: View {
-    let shape: S
-    var intensity: Double
-    var lineWidth: CGFloat
-    public init(shape: S, intensity: Double = 1, lineWidth: CGFloat = 2.5) { self.shape = shape; self.intensity = intensity; self.lineWidth = lineWidth }
-    public var body: some View {
-        MotionClock { IntelligenceGlow(shape: shape, phase: $0, intensity: intensity, lineWidth: lineWidth) }
     }
 }
 

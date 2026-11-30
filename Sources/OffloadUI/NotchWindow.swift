@@ -216,31 +216,27 @@ public final class NotchWindowController {
 
 // MARK: - Whole-display glow
 
-@MainActor
-final class EdgeGlowState: ObservableObject { @Published var visible = false }
-
-private struct EdgeGlowHost: View {
-    @ObservedObject var state: EdgeGlowState
-    var corners: RectangleCornerRadii
-    var body: some View { ScreenEdgeGlowView(visible: state.visible, corners: corners).padding(1) }
-}
-
 /// A click-through glow around every display, following each one's corners, shown while the assistant operates the
-/// Mac. Hiding fades the glow and orders the panels out afterwards.
+/// Mac. Core Animation runs it (`ScreenEdgeGlowLayerView`), so it costs the app nothing per frame and cannot slow the
+/// notch. Hiding fades the glow and orders the panels out afterwards.
 @MainActor
 public final class ScreenEdgeGlowController {
     private var panels: [NSPanel] = []
-    private let state = EdgeGlowState()
+    private var glows: [ScreenEdgeGlowLayerView] = []
+    private var visible = false
     private var hideTask: Task<Void, Never>?
 
     public init() {}
 
     public func show() {
         hideTask?.cancel()
+        visible = true
         if panels.isEmpty {
             for screen in NSScreen.screens {
                 let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-                p.contentView = NSHostingView(rootView: EdgeGlowHost(state: state, corners: ScreenCorners.radii(of: screen)))
+                let glow = ScreenEdgeGlowLayerView(corners: ScreenCorners.radii(of: screen))
+                p.contentView = glow
+                glows.append(glow)
                 p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
                 p.ignoresMouseEvents = true
                 p.level = .statusBar
@@ -250,17 +246,21 @@ public final class ScreenEdgeGlowController {
                 panels.append(p)
             }
         }
-        state.visible = true
+        glows.forEach { $0.setVisible(true) }
     }
 
     public func hide() {
-        state.visible = false
+        visible = false
+        glows.forEach { $0.setVisible(false) }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
-            guard !Task.isCancelled, let self, !self.state.visible else { return }
+            guard !Task.isCancelled, let self, !self.visible else { return }
             self.panels.forEach { $0.orderOut(nil) }
-            self.panels = []
+            self.panels = []; self.glows = []
         }
     }
+
+    /// The glow views, for tests.
+    var glowsForTesting: [ScreenEdgeGlowLayerView] { glows }
 }

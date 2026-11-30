@@ -374,6 +374,15 @@ tested against a stand-in executable, nothing more.
   The glow follows each display's own corners (`ScreenCorners`): a notched MacBook's rounded top and square bottom,
   an external display's square ones. They are read off the outline AppKit keeps for the display, the undocumented
   `NSScreen.bezelPath`; without it, a screen with a notch is assumed to round its top corners only.
+  On screen the glow is drawn by Core Animation (`ScreenEdgeGlowLayerView`): each ring is a conic gradient seen through
+  its soft band, rendered once as a nine-slice image, and the turn and the stops' drift are layer animations that the
+  render server runs. An earlier version animated the SwiftUI glow in a `TimelineView`, which re-rasterized four
+  full-display blurred gradients on the main thread every frame; measured on the 14-inch MacBook Pro, the app's CPU
+  sat at 100% and the notch's own animations fell to about 6 fps whenever the agent clicked or typed. Now the notch
+  keeps 120 Hz and the app spends no CPU on the glow; the GPU spends about 0.22 s per second on it, against about 0.57 s
+  for the SwiftUI glow rendered through Metal (`drawingGroup`). Each ring is split into four strips along the edges, so
+  the offscreen pass its mask needs covers the edge instead of the display (the GPU's busy share fell from 61% to 38%).
+  SwiftUI's `ScreenEdgeGlowView` still draws stills of the same rings for previews and pixel tests.
 * **Visual language.** The look is ChatGPT's dark theme, in black, white and gray only (no hue anywhere): one flat canvas
   (`Theme.canvas`, ~#212121), a darker sidebar (~#171717), hairline borders, a white pill for the one thing to press and an outlined pill for everything else
   (`PrimaryButtonStyle`, `QuietButtonStyle`), a round white send arrow (`SendButton`), sentence-case section labels, and
@@ -427,7 +436,13 @@ tested against a stand-in executable, nothing more.
   included, still fails), and a second one does the same for every first-run screen, Home (with every
   status icon) and the whole-display glow (both fail if a colored button or glow comes back). Stills use small phases,
   but the live clock passes seconds since 2001, so `ScreenEdgeGlowTests` also renders the glow at clock time: an
-  angle that large once collapsed its gradient to a single sky blue on screen while every still looked right. The pixel tests cannot see
+  angle that large once collapsed its gradient to a single sky blue on screen while every still looked right.
+  `ScreenEdgeGlowLayerTests` holds the Core Animation glow to the SwiftUI one: its gradient runs the same way, its two
+  looping rotations add up to the same turn, and each ring's band matches SwiftUI's blurred stroke corner by corner.
+  It also caught a bug: the nine-slice image's stretched middle sat inside a continuous corner's curve, which runs
+  1.53 radii along the edge. A layer mask is not drawn by `CALayer.render(in:)`, so the whole picture was compared on
+  screen instead, against SwiftUI stills at the moment of the screenshot; a layer mask shows nothing through an
+  alpha-only image, so the bands are white with alpha. The pixel tests cannot see
   the live glass or the caret (both are drawn by the system, not by `ImageRenderer`); for those,
   `OFFLOAD_LIVE_NOTCH=<dir> swift test --filter NotchLiveTests` opens the real panel over a backdrop and saves screenshots.
 
