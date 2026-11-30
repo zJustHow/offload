@@ -76,7 +76,7 @@ public extension Runtime {
     func makeAgent(
         computer: ComputerController?, confirm: @escaping @Sendable (String) async -> Bool,
         ask: @escaping @Sendable (String) async -> String? = { _ in nil }, overrides: AssistantOverrides = AssistantOverrides(),
-        approval: (@Sendable (ApprovalRequest) async -> Bool)? = nil, askChoice: (@Sendable (String, [String]) async -> String?)? = nil
+        approval: (@Sendable (ApprovalRequest) async -> Bool)? = nil, askQuestions: (@Sendable ([UserQuestion]) async -> [String?])? = nil
     ) async -> (agent: Agent, notice: String?) {
         let settings = config.agent
         var options = AgentOptions()
@@ -85,7 +85,7 @@ public extension Runtime {
         options.readOnly = overrides.readOnly
         options.observer = ToolAudit.logger()
         options.approval = approval
-        options.askChoice = askChoice
+        options.askQuestions = askQuestions
         options.profile = config.profile
         let extras = await assistantExtras(useMCP: overrides.useMCP)
         options.extraTools = extras.tools

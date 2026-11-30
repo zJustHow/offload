@@ -22,6 +22,7 @@ final class AgentActivityTests: XCTestCase {
             ("web_fetch", ["url": "https://docs.swift.org/x"], "Reading docs.swift.org"),
             ("web_search", ["query": "flights to Lisbon"], "Searching the web for “flights to Lisbon”"),
             ("ask_user", [:], "Asking you a question"),
+            ("ask_user", ["questions": [["question": "Graduation date?"], ["question": "Visa sponsorship?"], ["question": "How did you hear about it?"]]], "Asking you 3 questions"),
             ("exit_plan_mode", [:], "Showing you its plan"),
             ("read_mcp_resource", [:], "Reading from a connected app"),
             ("mcp__linear__create_issue", [:], "Using Linear"),

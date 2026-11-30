@@ -40,7 +40,7 @@ final class NotchGeometryTests: XCTestCase {
             let hidden = NotchLayout.radii(phase: .hidden, notchHeight: notch.height)
             XCTAssertEqual(hidden.bottom, notch.height / 3, accuracy: 0.001, "the hardware notch's own corner")
             for phase in open {
-                let s = NotchLayout.size(phase: phase, notch: notch, steps: 4, answer: prose(300), checklist: 9, planLines: 20, options: 9)
+                let s = NotchLayout.size(phase: phase, notch: notch, steps: 4, answer: prose(300), checklist: 9, planLines: 20, question: prose(3_000), options: Array(repeating: "an answer that is fairly long", count: 9))
                 XCTAssertGreaterThanOrEqual(s.width - notch.width, 235, "\(phase) at \(notch): the shoulders clear the notch")
                 XCTAssertLessThanOrEqual(s.width, NotchLayout.maxWidth, "\(phase) at \(notch)")
                 XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(phase) at \(notch)")
@@ -87,7 +87,7 @@ final class NotchGeometryTests: XCTestCase {
     func testLayoutNeverShrinksBelowTheNotchAndAnswersGrowThenCap() {
         let notch = CGSize(width: 185, height: 32)
         for phase in NotchModel.Phase.allCases {
-            let s = NotchLayout.size(phase: phase, notch: notch, steps: 3, answer: prose(200), checklist: 9, planLines: 20, options: 9)
+            let s = NotchLayout.size(phase: phase, notch: notch, steps: 3, answer: prose(200), checklist: 9, planLines: 20, question: prose(3_000), options: Array(repeating: "an answer that is fairly long", count: 9))
             XCTAssertGreaterThanOrEqual(s.width, notch.width, "\(phase)")
             XCTAssertGreaterThanOrEqual(s.height, notch.height, "\(phase)")
             XCTAssertLessThanOrEqual(s.width, NotchView.canvas.width - 60, "\(phase): leave room around the surface")
@@ -132,6 +132,265 @@ final class NotchGeometryTests: XCTestCase {
         let long = Array(repeating: letter, count: 6).joined(separator: "\n\n")
         XCTAssertEqual(NotchLayout.size(phase: .answer, notch: notch, answer: long).height, notch.height + NotchLayout.maxAnswerHeight)
         XCTAssertTrue(NotchLayout.answerScrolls(long, notch: notch), "past the maximum it scrolls")
+    }
+
+    /// Regression: the question surface had a fixed height with room for about two lines, so a longer question was cut
+    /// off with an ellipsis, and each answer button took a few more points from it.
+    func testAQuestionGetsEveryLineUntilItsMaximum() {
+        let notch = CGSize(width: 185, height: 32), line = NotchLayout.questionLineHeight, gap = NotchLayout.questionLineSpacing
+        XCTAssertEqual(line, 19, "15-pt system text, as the answer")
+        let short = NotchLayout.size(phase: .question, notch: notch, question: "Which account?")
+        XCTAssertEqual(short.height, notch.height + NotchLayout.questionChrome + line, "one line")
+        XCTAssertEqual(short.width, 480)
+        let long = "Name, email, phone (213) 876-2134, Resume.pdf and LinkedIn are filled in, and the University of Chicago Bachelor's "
+            + "entry is there (MyGreenhouse had it saved). What should I put for the graduation date?"
+        XCTAssertFalse(NotchLayout.questionScrolls(long, notch: notch), "it fits, so it does not scroll")
+        let tall = NotchLayout.size(phase: .question, notch: notch, question: long)
+        XCTAssertGreaterThanOrEqual(tall.height, short.height + 2 * (line + gap), "every line of it gets room")
+        XCTAssertEqual(tall.width, short.width, "it grows down, not out")
+        // Answer chips add their own rows instead of taking room from the question.
+        let row = NotchLayout.chipHeight
+        XCTAssertEqual(NotchLayout.size(phase: .question, notch: notch, question: long, options: ["Yes", "No"]).height,
+                       tall.height + NotchLayout.questionSpacing + row, "short answers share a row")
+        let wide = ["Ask me about each one", "Leave them all blank for now", "Use what my resume says", "Skip this application"]
+        XCTAssertEqual(NotchLayout.optionRows(wide, notch: notch), [[0, 1], [2, 3]], "as many as fit, in order")
+        XCTAssertEqual(NotchLayout.size(phase: .question, notch: notch, question: long, options: wide).height,
+                       tall.height + NotchLayout.questionSpacing + 2 * row + NotchLayout.chipSpacing)
+        XCTAssertEqual(NotchLayout.optionRows(wide + ["a fifth"], notch: notch), [[0, 1], [2, 3]], "at most four")
+        XCTAssertEqual(NotchLayout.optionRows([prose(300)], notch: notch), [[0]], "one too wide for a row still gets one, truncated")
+        // Past the maximum it scrolls, and the surface stays inside the panel on every notch.
+        XCTAssertTrue(NotchLayout.questionScrolls(prose(5_000), notch: notch))
+        XCTAssertEqual(NotchLayout.size(phase: .question, notch: notch, question: prose(5_000)).height,
+                       short.height + CGFloat(NotchLayout.maxQuestionLines - 1) * (line + gap))
+        for n in [CGSize(width: 160, height: 30), CGSize(width: 200, height: 38), CGSize(width: 250, height: 44)] {
+            let s = NotchLayout.size(phase: .question, notch: n, question: prose(5_000), options: wide.map { $0 + " and then some more" })
+            XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(n)")
+        }
+        XCTAssertEqual(NotchLayout.size(phase: .confirm, notch: notch, question: long), NotchLayout.size(phase: .confirm, notch: notch), "only the question")
+    }
+
+    /// The question surface is sized from these measurements: a point short per line drops the last line, and a chip
+    /// measured narrower than drawn could put one row too many in the view.
+    @MainActor func testQuestionMeasurementMatchesWhatIsDrawn() {
+        let notch = CGSize(width: 185, height: 32), width = NotchLayout.questionContentWidth(notch: notch)
+        for text in ["Which account?", "Which address?\nWork or home?", "这份申请表还要填毕业日期和是否需要签证担保，你希望我怎么填？另外，你是从哪里知道这个职位的？", prose(400)] {
+            let drawn = Text(text).font(.system(size: NotchLayout.questionFontSize)).lineSpacing(NotchLayout.questionLineSpacing)
+                .frame(width: width).fixedSize(horizontal: false, vertical: true)
+            XCTAssertLessThanOrEqual(NSHostingView(rootView: drawn).fittingSize.height, NotchLayout.questionContentHeight(text, notch: notch), text)
+        }
+        for label in ["Yes", "work@acme.com", "Ask me about each one", "朋友推荐", "LinkedIn"] {
+            let drawn = Button(label) {}.buttonStyle(NotchChip()).fixedSize()
+            XCTAssertEqual(NSHostingView(rootView: drawn).fittingSize.width, NotchLayout.chipWidth(label, limit: width), label)
+        }
+    }
+
+    /// In the real view, the answer row sits exactly on the bottom padding for every length of question: the question
+    /// is not squeezed (the row would be pushed past the padding and cut off), and no empty band shows under the row.
+    @MainActor func testTheQuestionSurfaceFitsTheQuestion() throws {
+        let (model, host, geo) = hostedInput()
+        model.input = "fill in the application"; model.submit()
+        let questions: [(String, [String])] = [
+            ("Which account?", []),
+            ("Name, email, phone (213) 876-2134, Resume.pdf and LinkedIn are filled in, and the University of Chicago Bachelor's entry is there "
+             + "(MyGreenhouse had it saved). The form also asks for a graduation date and whether you need visa sponsorship. What should I put?", []),
+            ("这份申请表还要填毕业日期和是否需要签证担保，你希望我怎么填？另外，你是从哪里知道这个职位的？", ["LinkedIn", "朋友推荐", "学校招聘会"]),
+            ("How did you hear about the role?", ["Ask me about each one", "Leave them all blank for now", "Use what my resume says", "Skip this application"]),
+            (prose(5_000), ["Yes", "No"]),
+        ]
+        func find(_ view: NSView) -> NSTextField? { (view as? NSTextField) ?? view.subviews.lazy.compactMap(find).first }
+        // The field's center, down from the top, once the surface's spring has settled.
+        func settledField() throws -> CGFloat {
+            var last = -1.0
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                let field = try XCTUnwrap(find(host), "the answer field"), frame = field.convert(field.bounds, to: host)
+                let y = host.isFlipped ? frame.midY : host.bounds.height - frame.midY
+                if abs(y - last) < 0.01 { return y }
+                last = y
+            }
+            return last
+        }
+        for (question, options) in questions {
+            Task { @MainActor in _ = await model.requestAnswer(question: question, options: options) }
+            let center = try settledField()
+            XCTAssertEqual(model.question, question)
+            // The field is centered in the answer row.
+            let rowBottom = center + NotchLayout.questionRow / 2
+            let surface = NotchView.surfaceSize(model: model, geometry: geo)
+            let what = "\(question.prefix(40))… with \(options.count) options"
+            XCTAssertLessThanOrEqual(rowBottom, surface.height - 14 + 0.5, "the row ends above the bottom padding: \(what)")
+            XCTAssertGreaterThanOrEqual(rowBottom, surface.height - 14 - 1.5, "no empty band under the row: \(what)")
+        }
+        model.skipQuestion()
+    }
+
+    /// A long request wraps and the surface extends downward a line at a time, instead of the field scrolling it
+    /// sideways out of view; past `maxInputLines` the field scrolls.
+    func testLongRequestsExtendTheInputDownward() {
+        let notch = CGSize(width: 185, height: 32), line = NotchLayout.inputLineHeight
+        let empty = NotchLayout.size(phase: .input, notch: notch)
+        XCTAssertEqual(line, 21, "18-pt system text")
+        XCTAssertEqual(NotchLayout.size(phase: .input, notch: notch, input: "when is my flight"), empty, "one line: no change")
+        let request = "reply to Priya that Friday works for lunch and ask about the report"
+        let wrapped = NotchLayout.size(phase: .input, notch: notch, input: request)
+        XCTAssertEqual(wrapped.width, empty.width, "it grows down, not out")
+        XCTAssertEqual(wrapped.height, empty.height + line, "two lines")
+        XCTAssertEqual(NotchLayout.size(phase: .input, notch: notch, input: "a\nb\nc").height, empty.height + 2 * line, "line breaks count")
+        let capped = empty.height + CGFloat(NotchLayout.maxInputLines - 1) * line
+        XCTAssertEqual(NotchLayout.size(phase: .input, notch: notch, input: prose(5_000)).height, capped, "capped; longer requests scroll")
+        XCTAssertEqual(NotchLayout.size(phase: .thinking, notch: notch, input: request), NotchLayout.size(phase: .thinking, notch: notch), "only the input")
+        // The breathing dot narrows the field, so text that just fits beside the send button wraps beside the dot.
+        let text = prose(200)
+        let edge = (1...text.count).map { String(text.prefix($0)) }.last { NotchLayout.inputTextHeight($0, notch: notch, refining: false) == line }!
+        XCTAssertGreaterThan(NotchLayout.inputTextHeight(edge, notch: notch, refining: true), line)
+        // However long the request, the surface stays inside the panel on every notch, chips included.
+        for n in [CGSize(width: 160, height: 30), CGSize(width: 200, height: 38), CGSize(width: 250, height: 44)] {
+            let s = NotchLayout.size(phase: .input, notch: n, input: prose(5_000), refining: true, suggestions: 3)
+            XCTAssertLessThanOrEqual(s.height, NotchView.canvas.height - 60, "\(n)")
+        }
+    }
+
+    /// The surface is sized from the layout's measurement of the input, so it must match the field the view draws:
+    /// a line short and the last line is cut off, a line over and an empty band shows under it.
+    @MainActor func testInputMeasurementMatchesTheField() throws {
+        let (model, host, geo) = hostedInput()
+        let requests = [
+            "", "when is my flight",
+            "reply to Priya that Friday works for lunch, and ask whether the budget report can wait until Monday morning",
+            "回复他说周五可以，然后把预算报告发给我看一下，另外问问他下周二的会议能不能改到下午三点，顺便提醒我下班前买牛奶和鸡蛋",
+            "say yes — about this Mail notification from Priya: lunch?\nand add it to my calendar",
+            "line one\n", prose(5_000),
+        ] + stride(from: 60, through: 300, by: 7).map(prose)
+        for text in requests {
+            model.input = text
+            let scroll = try settle(host)
+            let what = "\(text.prefix(40))… (\(text.count) characters)"
+            XCTAssertEqual(scroll.frame.height, NotchLayout.inputTextHeight(text, notch: geo.rect.size, refining: false), what)
+            XCTAssertEqual(scroll.textView.frame.height, max(NotchLayout.inputLineHeight, NotchLayout.inputContentHeight(text, notch: geo.rect.size, refining: false)),
+                           "every line of the text: \(what)")
+            let surface = NotchView.surfaceSize(model: model, geometry: geo)
+            let frame = scroll.convert(scroll.bounds, to: host)
+            XCTAssertLessThanOrEqual(host.isFlipped ? frame.maxY : host.bounds.height - frame.minY, surface.height - 14 + 0.5, "the field ends above the bottom padding")
+        }
+    }
+
+    /// Regression: at its six lines the field scrolled inside itself and cut the top and bottom lines part way. It now
+    /// scrolls by whole lines, fades what is out of view, and keeps the caret's line out of the fades.
+    @MainActor func testALongRequestScrollsByLinesAndFadesWhatIsOutOfView() throws {
+        let (model, host, _) = hostedInput()
+        let line = NotchLayout.inputLineHeight, lines = (1...10).map { "line \($0)" }
+        model.input = lines.joined(separator: "\n")
+        var scroll = try settle(host)
+        XCTAssertEqual(scroll.frame.height, CGFloat(NotchLayout.maxInputLines) * line)
+        XCTAssertEqual(scroll.offset, 4 * line, "scrolled to the end, where the caret is")
+        XCTAssertTrue(scroll.fadesTop); XCTAssertFalse(scroll.fadesBottom)
+
+        scroll.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        scroll = try settle(host)
+        XCTAssertEqual(scroll.offset, 0, "back at the top with the caret")
+        XCTAssertFalse(scroll.fadesTop); XCTAssertTrue(scroll.fadesBottom)
+
+        // The caret on the sixth line, the last one in view: a line of the text below shows (faded) under it.
+        let sixth = lines.prefix(5).map { $0.count + 1 }.reduce(0, +)
+        scroll.textView.setSelectedRange(NSRange(location: sixth, length: 0))
+        scroll = try settle(host)
+        XCTAssertEqual(scroll.offset, line)
+        XCTAssertTrue(scroll.fadesTop); XCTAssertTrue(scroll.fadesBottom)
+
+        model.input = lines.prefix(3).joined(separator: "\n")
+        scroll = try settle(host)
+        XCTAssertEqual(scroll.offset, 0, "nothing left to scroll")
+        XCTAssertFalse(scroll.fadesTop); XCTAssertFalse(scroll.fadesBottom)
+    }
+
+    /// Regression: text within the field's six lines scrolled a line the moment the request wrapped onto another line,
+    /// the text view bringing the caret into view before the field grew to fit it. Text that fits never scrolls now.
+    @MainActor func testTextThatFitsDoesNotScroll() throws {
+        let (model, host, _) = hostedInput()
+        let line = NotchLayout.inputLineHeight
+        model.input = (1...3).map { "line \($0)" }.joined(separator: "\n")
+        var scroll = try settle(host)
+        XCTAssertFalse(scroll.scrolls)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: line))
+        XCTAssertEqual(scroll.offset, 0, "nothing scrolls it")
+
+        let tv = scroll.textView
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+        tv.insertText("line 4", replacementRange: tv.selectedRange())
+        XCTAssertEqual(tv.frame.height, 4 * line, "the text view has the new line")
+        XCTAssertEqual(scroll.offset, 0, "the first line stays in view while the field has yet to grow")
+        scroll = try settle(host)
+        XCTAssertEqual(scroll.frame.height, 4 * line)
+        XCTAssertEqual(scroll.offset, 0)
+        XCTAssertFalse(scroll.fadesTop); XCTAssertFalse(scroll.fadesBottom)
+
+        // Past six lines it scrolls.
+        model.input = (1...10).map { "line \($0)" }.joined(separator: "\n")
+        scroll = try settle(host)
+        XCTAssertTrue(scroll.scrolls)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: line))
+        XCTAssertEqual(scroll.offset, line)
+    }
+
+    /// Regression: after Chinese, AppKit set what came next in PingFang, which wraps differently from what is measured.
+    @MainActor func testEnglishTypedAfterChineseStaysInTheSystemFont() throws {
+        let (model, host, geo) = hostedInput()
+        model.input = "回复他说周五可以"
+        let tv = try settle(host).textView
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.insertText(" and " + prose(200), replacementRange: tv.selectedRange())
+        let scroll = try settle(host)
+        let font = try XCTUnwrap(tv.textStorage?.attribute(.font, at: (tv.string as NSString).length - 1, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.fontName, NSFont.systemFont(ofSize: NotchLayout.inputFontSize).fontName)
+        XCTAssertEqual(scroll.textView.frame.height, NotchLayout.inputContentHeight(model.input, notch: geo.rect.size, refining: false))
+    }
+
+    /// The field takes focus when the input opens, with text the app put there selected, as the text field did.
+    @MainActor func testTheFieldFocusesWithASuggestionSelected() throws {
+        let (model, host, _) = hostedInput()
+        model.input = "summarize this article"
+        let tv = try settle(host).textView
+        XCTAssertTrue(host.window?.firstResponder === tv)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 0, length: 22))
+    }
+
+    /// Return sends, as it did in the text field; Option-Return starts a new line.
+    @MainActor func testReturnSendsAndOptionReturnStartsANewLine() throws {
+        let (model, host, _) = hostedInput()
+        var sent: [String] = []
+        model.onSubmit = { sent.append($0) }
+        model.input = "reply that Friday works"
+        let tv = try settle(host).textView
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+        tv.insertText("and ask about the report", replacementRange: tv.selectedRange())
+        XCTAssertEqual(model.input, "reply that Friday works\nand ask about the report")
+        tv.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(sent, ["reply that Friday works\nand ask about the report"])
+        XCTAssertEqual(model.phase, .thinking)
+    }
+
+    @MainActor private func hostedInput() -> (NotchModel, NSHostingView<NotchView>, NotchGeometry) {
+        let geo = NotchGeometry.compute(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982), safeAreaTop: 32,
+            topLeft: CGRect(x: 0, y: 950, width: 663.5, height: 32), topRight: CGRect(x: 848.5, y: 950, width: 663.5, height: 32))
+        let model = NotchModel(); model.present()
+        let host = NSHostingView(rootView: NotchView(model: model, geometry: geo))
+        host.sizingOptions = []
+        host.frame = CGRect(origin: .zero, size: NotchView.canvas)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        return (model, host, geo)
+    }
+
+    /// Lays the view out, lets queued work (the caret's scrolling) run, and returns the input's field.
+    @MainActor private func settle(_ host: NSView) throws -> NotchInputScrollView {
+        func find(_ view: NSView) -> NotchInputScrollView? { (view as? NotchInputScrollView) ?? view.subviews.lazy.compactMap(find).first }
+        for _ in 0..<2 { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        host.layoutSubtreeIfNeeded()
+        return try XCTUnwrap(find(host), "the input's field")
     }
 }
 
@@ -404,6 +663,44 @@ final class NotchModelTests: XCTestCase {
         XCTAssertEqual(capped.last, "… and 5 more steps")
     }
 
+    /// Several questions at once are asked one at a time, numbered; Skip goes on to the next one, and closing the
+    /// notch ends the rest.
+    func testSeveralQuestionsAreAskedOneAtATime() async {
+        let m = NotchModel()
+        m.present(); m.input = "x"; m.submit(); m.addStep("working")
+        let questions = [NotchModel.Question("Graduation date?"), .init("Visa sponsorship?", options: ["Yes", "No"]), .init(" "), .init("How did you hear about it?")]
+        let batch = Task { await m.requestAnswers(questions) }
+        while m.phase != .question { await Task.yield() }
+        XCTAssertEqual(m.question, "Graduation date?")
+        XCTAssertEqual(m.questionNumber, 1)
+        XCTAssertEqual(m.questionCount, 3, "a blank question is dropped")
+        m.answerInput = "June 2027"; m.answerQuestion()
+        while m.questionNumber != 2 { await Task.yield() }
+        XCTAssertEqual(m.phase, .question, "the next question follows straight on")
+        XCTAssertEqual(m.question, "Visa sponsorship?")
+        XCTAssertEqual(m.options, ["Yes", "No"])
+        XCTAssertEqual(m.answerInput, "", "the last answer is cleared")
+        m.skipQuestion()
+        while m.questionNumber != 3 { await Task.yield() }
+        XCTAssertTrue(m.options.isEmpty, "each question has its own options")
+        m.answerQuestion("LinkedIn")
+        let answers = await batch.value
+        XCTAssertEqual(answers, ["June 2027", nil, "LinkedIn"])
+        XCTAssertEqual(m.phase, .working)
+        XCTAssertEqual(m.questionCount, 0)
+        XCTAssertTrue(m.question.isEmpty)
+
+        let closed = Task { await m.requestAnswers([.init("one"), .init("two"), .init("three")]) }
+        while m.question != "one" { await Task.yield() }
+        m.answerQuestion("first")
+        while m.question != "two" { await Task.yield() }
+        m.dismiss()
+        let partial = await closed.value
+        XCTAssertEqual(partial, ["first", nil, nil], "closing the notch partway asks nothing more")
+        XCTAssertEqual(m.phase, .hidden)
+        XCTAssertTrue(m.question.isEmpty)
+    }
+
     func testQuestionsCanBeAnsweredByButtonByTextOrSkippedAndNeverHangWhenDismissed() async {
         let m = NotchModel()
         m.present(); m.input = "x"; m.submit(); m.addStep("working")
@@ -607,7 +904,8 @@ final class NotchRenderTests: XCTestCase {
         for (name, model, phase) in [("checklist", list, NotchModel.Phase.working), ("plan", plan, .confirm), ("question", ask, .question)] {
             let img = try XCTUnwrap(render(model), name)
             XCTAssertEqual(img.pixelsWide, Int(NotchView.canvas.width), name)
-            let surface = NotchLayout.size(phase: phase, notch: geo.rect.size, steps: 1, checklist: 3, planLines: name == "plan" ? 2 : 0, options: name == "question" ? 2 : 0)
+            let surface = NotchLayout.size(phase: phase, notch: geo.rect.size, steps: 1, checklist: 3, planLines: name == "plan" ? 2 : 0,
+                                         question: name == "question" ? "Which address?" : "", options: name == "question" ? ["work", "home"] : [])
             XCTAssertLessThanOrEqual(surface.height + 40, NotchView.canvas.height, name)
             let text = lightPixels(img, rows: Int(geo.height) + 10...Int(surface.height) - 10, columns: centre)
             XCTAssertGreaterThan(text, 40, "\(name): text is drawn inside its surface")
@@ -779,6 +1077,18 @@ final class GlowCaretTests: XCTestCase {
         XCTAssertEqual(r.minX, 40 + (tv.textContainer?.lineFragmentPadding ?? 0), accuracy: 0.5)
         XCTAssertGreaterThan(r.height, 12); XCTAssertLessThanOrEqual(r.height, 20)
         XCTAssertTrue(tv.frame.insetBy(dx: -1, dy: -1).contains(r), "inside the field")
+    }
+
+    func testAnEmptyRightAlignedFieldPutsTheCaretOnTheRight() throws {
+        // The settings fields are right-aligned beside their labels: typing starts at the right edge, so the caret
+        // waits there, not next to the label.
+        let (tv, host) = editor("")
+        tv.alignment = .right
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let r = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        XCTAssertEqual(r.minX, 40 + 300 - (tv.textContainer?.lineFragmentPadding ?? 0), accuracy: 0.5)
+        let bar = GlowCaretView.barMinX(insertionX: r.minX, side: .before)
+        XCTAssertLessThanOrEqual(bar + GlowCaretView.width, tv.frame.maxX, "the bar stays inside the field")
     }
 
     func testASelectionShowsNoCaret() {

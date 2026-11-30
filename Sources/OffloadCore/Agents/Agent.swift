@@ -118,6 +118,13 @@ public enum RiskClassifier {
     }
 }
 
+/// A question `ask_user` puts to the user, with the answers it offers (possibly none).
+public struct UserQuestion: Sendable, Equatable {
+    public var question: String
+    public var options: [String]
+    public init(_ question: String, options: [String] = []) { self.question = question; self.options = options }
+}
+
 /// Permissions and extra tools for an `Agent`. Defaults: lookups run freely, the Mac can be operated, and irreversible
 /// actions ask first.
 public struct AgentOptions: Sendable {
@@ -132,8 +139,10 @@ public struct AgentOptions: Sendable {
     public var nativeTools: Bool?
     /// MCP tool count above which MCP tools are deferred behind `tool_search` (JSON-protocol models only).
     public var deferMCPAbove = 6
-    /// Presents answer options as choices; without it, options are written into the question text.
-    public var askChoice: (@Sendable (String, [String]) async -> String?)?
+    /// Asks the user `ask_user`'s questions one at a time, each with its answer options shown as choices, and returns
+    /// an answer per question in order: nil for one skipped or left unanswered. Without it, each question goes to the
+    /// agent's `ask` in turn, with its options written into the text.
+    public var askQuestions: (@Sendable ([UserQuestion]) async -> [String?])?
     /// Receives the full `ApprovalRequest` instead of the `confirm` text, so apps can render plans as plans.
     public var approval: (@Sendable (ApprovalRequest) async -> Bool)?
     public var observer: (@Sendable (ToolEvent) -> Void)?
@@ -203,6 +212,21 @@ public final class Agent: @unchecked Sendable {
 
     /// Tools that only make sense in a run the user follows; removed for single requests (`complete`).
     static let conversationToolNames: Set<String> = ["ask_user", "todo_write", "exit_plan_mode", "tool_search", "finish"]
+
+    /// Most questions one `ask_user` call asks; the rest are dropped.
+    static let maxQuestions = 6
+
+    /// Returns `ask_user`'s questions: its `questions` list, else the one `question` with its `options`. Empty questions
+    /// and options are dropped.
+    static func questions(in args: JSONObject) -> [UserQuestion] {
+        func clean(_ options: [String]?) -> [String] { (options ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+        var list = (args["questions"]?.asArray ?? []).compactMap { v -> UserQuestion? in
+            guard let q = v["question"]?.asString else { return nil }
+            return UserQuestion(q, options: clean(v.asObject?.stringArray("options")))
+        }
+        if list.isEmpty, let q = args.string("question") { list = [UserQuestion(q, options: clean(args.stringArray("options")))] }
+        return Array(list.filter { !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(maxQuestions))
+    }
 
     private static let computerToolNames: Set<String> = ["open_source", "ui_tree", "press", "set_value", "screenshot", "screen_text", "click", "type", "key", "scroll", "open_app", "open_url"]
 
@@ -513,22 +537,39 @@ public final class Agent: @unchecked Sendable {
         if let computer { ComputerTools.make(computer: computer, memory: memory, vision: vision).forEach { registry.register($0) } }
         options.extraTools.forEach { registry.register($0) }
 
-        let ask = self.ask, askChoice = options.askChoice
+        let ask = self.ask, askQuestions = options.askQuestions
+        let optionsSchema = JSONSchema.array(of: JSONSchema.string(), "answers to offer, if the question has a few likely ones")
         registry.register(FunctionTool(ToolSpec(
-            name: "ask_user", description: "ask the user a question and wait for the answer",
-            inputSchema: JSONSchema.object(["question": JSONSchema.string(), "options": JSONSchema.array(of: JSONSchema.string(), "answers to offer, if the question has a few likely ones")], required: ["question"]),
+            name: "ask_user",
+            description: "ask the user and wait for the answer. One thing per question: to ask several things, list them in questions "
+                + "(at most \(Agent.maxQuestions)) and the user is asked them one at a time, each with its own options",
+            inputSchema: JSONSchema.object([
+                "question": JSONSchema.string("the question, if there is only one"), "options": optionsSchema,
+                "questions": JSONSchema.array(of: JSONSchema.object(["question": JSONSchema.string(), "options": optionsSchema], required: ["question"]),
+                                              "several questions, asked one at a time"),
+            ]),
             promptExample: #"{"question": "..."}"#
         )) { args in
-            guard let q = args.string("question") else { return .error("question is required") }
-            let choices = args.stringArray("options") ?? []
-            var answer: String?
-            if !choices.isEmpty, let askChoice { answer = await askChoice(q, choices) }
-            else if !choices.isEmpty {
-                answer = await ask(q + "\n" + choices.enumerated().map { "  \($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
-                if let a = answer, let n = Int(a.trimmingCharacters(in: .whitespaces)), (1...choices.count).contains(n) { answer = choices[n - 1] }
-            } else { answer = await ask(q) }
-            if let answer { return .ok("The user answered: \(answer)") }
-            return .error("The user is not available to answer. Finish with COULD_NOT if you cannot continue without this.")
+            let asked = Agent.questions(in: args)
+            guard !asked.isEmpty else { return .error("question is required") }
+            var answers: [String?]
+            if let askQuestions { answers = await askQuestions(asked) } else {
+                answers = []
+                for (i, q) in asked.enumerated() {
+                    let number = asked.count > 1 ? "Question \(i + 1) of \(asked.count): " : ""
+                    let list = q.options.enumerated().map { "\n  \($0.offset + 1). \($0.element)" }.joined()
+                    var answer = await ask(number + q.question + list)
+                    if let a = answer, let n = Int(a.trimmingCharacters(in: .whitespaces)), q.options.indices.contains(n - 1) { answer = q.options[n - 1] }
+                    answers.append(answer)
+                }
+            }
+            answers += Array(repeating: nil, count: max(0, asked.count - answers.count))
+            guard answers.contains(where: { $0 != nil }) else {
+                return .error("The user is not available to answer. Finish with COULD_NOT if you cannot continue without this.")
+            }
+            if asked.count == 1, let answer = answers[0] { return .ok("The user answered: \(answer)") }
+            let lines = zip(asked, answers).enumerated().map { i, pair in "\(i + 1). \(pair.0.question) — \(pair.1 ?? "(skipped)")" }
+            return .ok("The user answered:\n" + lines.joined(separator: "\n"))
         })
 
         // Only for capable models (native or delegated); not worth the prompt space for small local ones.

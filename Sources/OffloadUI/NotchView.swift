@@ -28,8 +28,8 @@ public struct NotchView: View {
     static func surfaceSize(model: NotchModel, geometry: NotchGeometry) -> CGSize {
         NotchLayout.size(
             phase: model.phase, notch: geometry.rect.size, steps: model.trail.count, answer: model.answer,
-            checklist: model.visibleChecklist.count, planLines: planLines(model).count, options: model.options.count,
-            suggestions: model.visibleSuggestions.count)
+            checklist: model.visibleChecklist.count, planLines: planLines(model).count, question: model.question,
+            options: model.options, input: model.input, refining: model.refining, suggestions: model.visibleSuggestions.count)
     }
 
     /// The clickable area in the panel (top-left origin): the surface, centered against the top edge, plus slack.
@@ -80,9 +80,16 @@ public struct NotchView: View {
         .animation(fixedPhase != nil ? nil : morph, value: phase)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.activity)
         .animation(reduceMotion ? nil : IntelligenceStyle.entrance, value: model.checklist)
+        // The surface extends as a request wraps onto another line, and draws back as it shortens.
+        .animation(reduceMotion || fixedPhase != nil ? nil : IntelligenceStyle.entrance, value: inputHeight)
+        // The next question, or a newer one, takes the old one's place through a blur, and the surface fits it.
+        .animation(reduceMotion || fixedPhase != nil ? nil : IntelligenceStyle.entrance, value: model.question)
         .onKeyPress(.escape) { model.dismiss(); return .handled }
-        .onChange(of: phase) { _, p in if p == .input || (p == .question && model.options.isEmpty) { focused = true } }
-        .onAppear { if phase == .input || (phase == .question && model.options.isEmpty) { focused = true } }
+        // The input's field focuses itself when it appears (`NotchTextView`); the question's is a SwiftUI field.
+        .onChange(of: phase) { _, p in if p == .question && model.options.isEmpty { focused = true } }
+        .onAppear { if phase == .question && model.options.isEmpty { focused = true } }
+        // So does the next question of several, which keeps the phase.
+        .onChange(of: model.questionNumber) { if phase == .question && model.options.isEmpty { focused = true } }
     }
 
     /// Content transition in and out of the notch: blur, fade and a slight top-anchored scale, timed by `morph`.
@@ -121,14 +128,9 @@ public struct NotchView: View {
             if !chips.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(Array(chips.enumerated()), id: \.offset) { _, suggestion in
-                        Button { model.useSuggestion(suggestion) } label: {
-                            Text(suggestion.label).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                                .padding(.horizontal, 11).frame(height: 26)
-                                .background(Theme.surface, in: Capsule())
-                                .foregroundStyle(.white.opacity(0.88))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Suggested request: \(suggestion.label)")
+                        Button(suggestion.label) { model.useSuggestion(suggestion) }
+                            .buttonStyle(NotchChip())
+                            .accessibilityLabel("Suggested request: \(suggestion.label)")
                     }
                 }
                 .padding(.leading, 6)
@@ -137,28 +139,53 @@ public struct NotchView: View {
         }
     }
 
+    /// Height of the field's text, which grows a line at a time as the request wraps (`NotchLayout.inputTextHeight`).
+    private var inputHeight: CGFloat {
+        phase == .input ? NotchLayout.inputTextHeight(model.input, notch: geometry.rect.size, refining: model.refining) : 0
+    }
+
+    /// The field wraps a long request onto further lines, up to `NotchLayout.maxInputLines`, and the surface extends
+    /// downward to fit; past that it scrolls, fading the lines out of view (`NotchInputField`). Return sends and
+    /// Option-Return starts a new line. The field has the exact width and height the layout measures. The dot and
+    /// send button each sit in a frame one line tall (the button overhangs it), so the row lines them up with the
+    /// field's last line and is exactly as tall as the field, which stays centered in it.
     private var field: some View {
         let placeholder = Self.placeholder
         let canSend = !model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return HStack(spacing: 12) {
-            if fixedPhase != nil {
-                // `ImageRenderer` cannot draw AppKit-backed controls, so stills use static text.
-                Text(model.input.isEmpty ? placeholder : model.input).font(.system(size: 18))
-                    .foregroundStyle(model.input.isEmpty ? Theme.tertiary : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TextField("", text: $model.input, prompt: Text(placeholder).foregroundStyle(Theme.tertiary))
-                    .textFieldStyle(.plain).font(.system(size: 18)).foregroundStyle(Theme.text).focused($focused)
-                    .onSubmit { model.submit() }
+        let width = NotchLayout.inputFieldWidth(notch: geometry.rect.size, refining: model.refining)
+        return HStack(alignment: .bottom, spacing: NotchLayout.inputSpacing) {
+            Group {
+                if fixedPhase != nil {
+                    // `ImageRenderer` cannot draw AppKit views, so stills use static text, inset like the field's so
+                    // it wraps at the same place, and scrolled to the end as the field is while typing.
+                    let scrolls = NotchLayout.inputScrolls(model.input, notch: geometry.rect.size, refining: model.refining)
+                    let fade = NotchInputScrollView.fadeHeight / inputHeight
+                    Text(model.input.isEmpty ? placeholder : model.input).font(.system(size: NotchLayout.inputFontSize))
+                        .padding(.horizontal, 2).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(model.input.isEmpty ? Theme.tertiary : Theme.text)
+                        .frame(width: width, height: inputHeight, alignment: .bottomLeading).clipped()
+                        .mask(LinearGradient(stops: [.init(color: scrolls ? .clear : .black, location: 0), .init(color: .black, location: fade)],
+                                             startPoint: .top, endPoint: .bottom))
+                } else {
+                    NotchInputField(text: $model.input, placeholder: placeholder, onSubmit: { model.submit() })
+                }
             }
+            .frame(width: width, height: inputHeight, alignment: .leading)
+            // The field takes its new height at once while the surface extends around it: an AppKit field shorter
+            // than its text mid-animation would scroll the text to keep the caret in view.
+            .transaction { $0.animation = nil }
             if model.refining {
-                ThinkingDot(size: 7, phase: fixedPhase).accessibilityLabel("A better suggestion may still come")
+                ThinkingDot(size: NotchLayout.refiningDot, phase: fixedPhase).accessibilityLabel("A better suggestion may still come")
+                    .frame(height: NotchLayout.inputLineHeight)
             }
             Button { model.submit() } label: { Image(systemName: "arrow.up") }
                 .buttonStyle(NotchGlyphButton())
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
+                .frame(height: NotchLayout.inputLineHeight)
         }
-        .padding(.leading, 6).padding(.trailing, 4).frame(height: 46)
+        .padding(.leading, NotchLayout.inputLeading).padding(.trailing, NotchLayout.inputTrailing)
+        .frame(height: NotchLayout.inputRowHeight + inputHeight - NotchLayout.inputLineHeight)
     }
 
     /// Returns the last path component, truncated in the middle to `limit` characters so source capsules and the
@@ -295,31 +322,74 @@ public struct NotchView: View {
         }
     }
 
-    /// A question from the assistant: optional answer buttons, plus a text field for a free-form answer.
+    /// Height of the question's text, which the surface grows to fit (`NotchLayout.questionTextHeight`).
+    private var questionHeight: CGFloat {
+        phase == .question ? NotchLayout.questionTextHeight(model.question, notch: geometry.rect.size) : 0
+    }
+
+    /// A question from the assistant, laid out like the input: the question in the answer's type, the answers it
+    /// offers as chips like the suggested requests, and a field straight on the surface with the send arrow as a bare
+    /// glyph, beside a quiet "Skip". Several questions come one at a time, numbered. The surface grows to show the
+    /// whole question, up to `NotchLayout.maxQuestionLines`; only a longer one scrolls, fading out above the chips.
+    /// Stills cut it off there instead, because `ImageRenderer` cannot draw a scroll view.
     private var questionView: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label("A question", systemImage: "questionmark.bubble.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-            Text(model.question).font(.system(size: 13)).foregroundStyle(.white.opacity(0.9)).lineLimit(3)
-            ForEach(Array(model.options.enumerated()), id: \.offset) { _, option in
-                Button { model.answerQuestion(option) } label: {
-                    Text(option).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(.white.opacity(0.92))
-                }.buttonStyle(.plain)
-            }
-            HStack(spacing: 8) {
-                if fixedPhase != nil {
-                    Text(model.answerInput.isEmpty ? (model.options.isEmpty ? "Type your answer" : "Or type your own answer") : model.answerInput)
-                        .font(.system(size: 13)).foregroundStyle(.white.opacity(model.answerInput.isEmpty ? 0.4 : 1)).frame(maxWidth: .infinity, alignment: .leading)
+        let notch = geometry.rect.size
+        let canSend = !model.answerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let placeholder = model.options.isEmpty ? "Type your answer" : "Or type your own"
+        return VStack(alignment: .leading, spacing: NotchLayout.questionSpacing) {
+            Label(model.questionCount > 1 ? "Question \(model.questionNumber) of \(model.questionCount)" : "A question", systemImage: "questionmark.bubble")
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary).labelStyle(NotchCaptionLabel())
+            Group {
+                let text = Text(model.question).font(.system(size: NotchLayout.questionFontSize)).lineSpacing(NotchLayout.questionLineSpacing)
+                    .foregroundStyle(Theme.text)
+                if !NotchLayout.questionScrolls(model.question, notch: notch) {
+                    // Its full height, never fewer lines: the surface is measured to fit it.
+                    text.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                } else if fixedPhase == nil {
+                    ScrollView { text.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16) }
+                        .mask(LinearGradient(stops: GlassFade.textStops(), startPoint: .top, endPoint: .bottom))
+                        .frame(height: questionHeight)
                 } else {
-                    TextField(model.options.isEmpty ? "Type your answer" : "Or type your own answer", text: $model.answerInput)
-                        .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(.white).focused($focused)
+                    text.frame(maxWidth: .infinity, maxHeight: questionHeight, alignment: .topLeading).clipped()
+                }
+            }
+            .id(model.question)
+            .transition(contentTransition)
+            // The rows the layout measured, so the surface fits them exactly.
+            let rows = NotchLayout.optionRows(model.options, notch: notch)
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: NotchLayout.chipSpacing) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: NotchLayout.chipSpacing) {
+                            ForEach(row, id: \.self) { i in
+                                let option = model.options[i]
+                                // The measured width: one too wide for a row is truncated to it.
+                                Button(option) { model.answerQuestion(option) }.buttonStyle(NotchChip())
+                                    .frame(width: NotchLayout.chipWidth(option, limit: NotchLayout.questionContentWidth(notch: notch)))
+                                    .accessibilityLabel("Answer: \(option)")
+                            }
+                        }
+                    }
+                }
+                .id(model.options)
+                .transition(contentTransition)
+            }
+            HStack(spacing: NotchLayout.inputSpacing) {
+                if fixedPhase != nil {
+                    Text(model.answerInput.isEmpty ? placeholder : model.answerInput).font(.system(size: NotchLayout.questionFontSize))
+                        .foregroundStyle(model.answerInput.isEmpty ? Theme.tertiary : Theme.text).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField("", text: $model.answerInput, prompt: Text(placeholder).foregroundStyle(Theme.tertiary))
+                        .textFieldStyle(.plain).font(.system(size: NotchLayout.questionFontSize)).foregroundStyle(Theme.text).focused($focused)
                         .onSubmit { model.answerQuestion() }
                 }
-                Button("Skip") { model.skipQuestion() }.buttonStyle(NotchButton(prominent: false))
-                Button("Send") { model.answerQuestion() }.buttonStyle(NotchButton(prominent: true)).disabled(model.answerInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Skip") { model.skipQuestion() }.buttonStyle(NotchTextButton())
+                    .accessibilityHint(model.questionNumber < model.questionCount ? "Goes on to the next question" : "Lets the assistant carry on without an answer")
+                Button { model.answerQuestion() } label: { Image(systemName: "arrow.up") }
+                    .buttonStyle(NotchGlyphButton()).disabled(!canSend).accessibilityLabel("Send")
             }
+            .frame(height: NotchLayout.questionRow)
         }
     }
 
@@ -412,6 +482,35 @@ struct NotchButton: ButtonStyle {
     }
 }
 
+/// A chip: a gray capsule of short text, for the requests suggested under the input and the answers a question offers.
+struct NotchChip: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: NotchLayout.chipFontSize, weight: .medium)).lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, NotchLayout.chipPadding).frame(height: NotchLayout.chipHeight)
+            .background(configuration.isPressed ? Theme.surfaceRaised : Theme.surface, in: Capsule())
+            .foregroundStyle(.white.opacity(0.88))
+            .contentShape(Capsule())
+    }
+}
+
+/// A quiet text button with no outline, beside a field like the send arrow: secondary gray, dimmed when pressed.
+struct NotchTextButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Theme.secondary)
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .padding(.horizontal, 4).frame(height: NotchLayout.sendButton)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A caption's icon and title, closer together than a `Label`'s default.
+struct NotchCaptionLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) { configuration.icon; configuration.title }
+    }
+}
+
 /// A bare glyph button like Spotlight's microphone: a light-gray symbol with no outline, dimmed when disabled.
 struct NotchGlyphButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
@@ -420,7 +519,7 @@ struct NotchGlyphButton: ButtonStyle {
             .font(.system(size: 19, weight: .regular))
             .foregroundStyle(isEnabled ? Theme.text : Theme.tertiary.opacity(0.7))
             .opacity(configuration.isPressed ? 0.55 : 1)
-            .frame(width: 32, height: 32)
+            .frame(width: NotchLayout.sendButton, height: NotchLayout.sendButton)
             .contentShape(Rectangle())
             .animation(.easeOut(duration: 0.12), value: isEnabled)
     }

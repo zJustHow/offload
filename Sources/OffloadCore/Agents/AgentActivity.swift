@@ -54,7 +54,8 @@ public struct AgentActivity: Equatable, Sendable {
         case "open_url":
             return .init(title: host("url").map { "Opening \($0)" } ?? "Opening a web page", symbol: "safari")
         case "ask_user":
-            return .init(title: "Asking you a question", symbol: "questionmark.bubble")
+            let count = Agent.questions(in: a.args).count
+            return .init(title: count > 1 ? "Asking you \(count) questions" : "Asking you a question", symbol: "questionmark.bubble")
         case "web_fetch":
             return .init(title: host("url").map { "Reading \($0)" } ?? "Reading a web page", symbol: "globe")
         case "web_search":

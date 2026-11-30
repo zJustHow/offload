@@ -239,10 +239,48 @@ final class AgentToolingTests: XCTestCase {
 
     func testAskUserCanUseTheAppsOwnChoiceDialog() async {
         var options = AgentOptions()
-        options.askChoice = { question, choices in "picked:\(choices.last ?? "")" }
+        options.askQuestions = { questions in questions.map { "picked:\($0.options.last ?? "")" } }
         let replies = Replies([#"{"thought":"x","tool":"ask_user","args":{"question":"Which?","options":["a","b"]}}"#, finish()])
         _ = await textAgent(replies, computer: nil, options: options, ask: { _ in XCTFail("the text fallback must not be used"); return nil }).run(task: "t")
         XCTAssertTrue(replies.requests[1].messages.last!.text.contains("The user answered: picked:b"))
+    }
+
+    /// Several things to ask go to the app as separate questions, each with its own options, so the user answers them
+    /// one at a time; the model gets every answer back next to its question, and which were skipped.
+    func testAskUserAsksSeveralQuestionsSeparately() async {
+        let seen = Box<[[UserQuestion]]>([])
+        var options = AgentOptions()
+        options.askQuestions = { questions in seen.mutate { $0.append(questions) }; return ["June 2027", nil, "LinkedIn"] }
+        let call = #"{"thought":"x","tool":"ask_user","args":{"questions":[{"question":"Graduation date?"},"#
+            + #"{"question":"Visa sponsorship?","options":["Yes","No",""]},{"question":"How did you hear about it?"},{"question":"  "}]}}"#
+        let replies = Replies([call, finish()])
+        _ = await textAgent(replies, computer: nil, options: options).run(task: "t")
+        XCTAssertEqual(seen.value, [[UserQuestion("Graduation date?"), UserQuestion("Visa sponsorship?", options: ["Yes", "No"]), UserQuestion("How did you hear about it?")]],
+                       "one call, three questions; blank ones are dropped")
+        let result = replies.requests[1].messages.last!.text
+        XCTAssertTrue(result.contains("1. Graduation date? — June 2027"), result)
+        XCTAssertTrue(result.contains("2. Visa sponsorship? — (skipped)"), result)
+        XCTAssertTrue(result.contains("3. How did you hear about it? — LinkedIn"), result)
+    }
+
+    /// Without the app's dialog, the questions go to the plain `ask` in turn, numbered, each with its own options.
+    /// Nothing answered at all reads as the user being away.
+    func testAskUserAsksSeveralQuestionsInTurnWithoutTheAppsDialog() async {
+        let seen = Box<[String]>([])
+        let call = #"{"thought":"x","tool":"ask_user","args":{"questions":[{"question":"Visa sponsorship?","options":["Yes","No"]},{"question":"Graduation date?"}]}}"#
+        let replies = Replies([call, finish()])
+        _ = await textAgent(replies, computer: nil, ask: { seen.append($0); return seen.value.count == 1 ? "2" : nil }).run(task: "t")
+        XCTAssertEqual(seen.value, ["Question 1 of 2: Visa sponsorship?\n  1. Yes\n  2. No", "Question 2 of 2: Graduation date?"])
+        let result = replies.requests[1].messages.last!.text
+        XCTAssertTrue(result.contains("1. Visa sponsorship? — No"), "a number picks that question's option: \(result)")
+        XCTAssertTrue(result.contains("2. Graduation date? — (skipped)"), result)
+
+        let away = Replies([#"{"thought":"x","tool":"ask_user","args":{"questions":[{"question":"a?"},{"question":"b?"}]}}"#, finish()])
+        _ = await textAgent(away, computer: nil, ask: { _ in nil }).run(task: "t")
+        XCTAssertTrue(away.requests[1].messages.last!.text.contains("not available"))
+        let missing = Replies([#"{"thought":"x","tool":"ask_user","args":{"questions":[]}}"#, finish()])
+        _ = await textAgent(missing, computer: nil, ask: { _ in XCTFail("nothing to ask"); return nil }).run(task: "t")
+        XCTAssertTrue(missing.requests[1].messages.last!.text.contains("question is required"))
     }
 
     // MARK: Native runs against models that think

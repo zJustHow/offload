@@ -97,6 +97,9 @@ public final class NotchModel: ObservableObject {
     @Published public private(set) var checklist: [ChecklistItem] = []
     @Published public private(set) var question = ""
     @Published public private(set) var options: [String] = []
+    /// Which of the assistant's questions is on screen (from 1), and how many it asked at once; 1 of 1 for one.
+    @Published public private(set) var questionNumber = 0
+    @Published public private(set) var questionCount = 0
     /// The typed answer to `question`.
     @Published public var answerInput = ""
     @Published public private(set) var errorText = ""
@@ -118,7 +121,12 @@ public final class NotchModel: ObservableObject {
     private var promptTimer: Task<Void, Never>?
 
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
-    private var answerContinuation: CheckedContinuation<String?, Never>?
+    /// How the question on screen ended: answered, skipped, or ended for good (closed, stopped, failed or superseded),
+    /// which ends the rest of its batch too.
+    private enum Reply { case answered(String), skipped, ended }
+    private var answerContinuation: CheckedContinuation<Reply, Never>?
+    /// Counts batches of questions, so one that was superseded leaves the newer one's state alone.
+    private var questionBatch = 0
     public static let maxSteps = 6
     /// Number of earlier steps drawn under the current one.
     public nonisolated static let maxTrailRows = 3
@@ -286,36 +294,65 @@ public final class NotchModel: ObservableObject {
         cont.resume(returning: allow)
     }
 
-    /// Asks a question with up to `maxOptions` answer buttons and a text field. Returns the answer, or nil if skipped
+    /// One of the assistant's questions, with the answers it offers (possibly none).
+    public struct Question: Equatable, Sendable {
+        public var text: String
+        public var options: [String]
+        public init(_ text: String, options: [String] = []) { self.text = text; self.options = options }
+    }
+
+    /// Asks one question with up to `maxOptions` answer buttons and a text field. Returns the answer, or nil if skipped
     /// or dismissed. A pending question is resolved as nil first.
     public func requestAnswer(question text: String, options choices: [String] = []) async -> String? {
-        if let pending = answerContinuation { answerContinuation = nil; pending.resume(returning: nil) }
-        return await withCheckedContinuation { cont in
-            question = text
-            options = Array(choices.filter { !$0.isEmpty }.prefix(Self.maxOptions))
-            answerInput = ""
-            answerContinuation = cont
-            set(.question)
+        await requestAnswers([Question(text, options: choices)]).first ?? nil
+    }
+
+    /// Asks the questions one at a time, each with up to `maxOptions` answer buttons and a text field, numbered while
+    /// there are several. Returns an answer per question, nil for one skipped. Closing the surface, stopping or an
+    /// error ends the batch, leaving the rest unanswered. Pending questions are resolved as nil first.
+    public func requestAnswers(_ questions: [Question]) async -> [String?] {
+        if let pending = answerContinuation { answerContinuation = nil; pending.resume(returning: .ended) }
+        let list = questions.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        questionBatch += 1
+        let batch = questionBatch
+        var answers: [String?] = []
+        for (i, q) in list.enumerated() {
+            let reply = await withCheckedContinuation { cont in
+                question = q.text
+                options = Array(q.options.filter { !$0.isEmpty }.prefix(Self.maxOptions))
+                questionNumber = i + 1; questionCount = list.count
+                answerInput = ""
+                answerContinuation = cont
+                set(.question)
+            }
+            switch reply {
+            case .answered(let a): answers.append(a)
+            case .skipped: answers.append(nil)
+            case .ended:
+                // Whoever ended it has already moved the surface on.
+                return answers + Array(repeating: nil, count: list.count - answers.count)
+            }
         }
+        if batch == questionBatch, !list.isEmpty {
+            question = ""; options = []; answerInput = ""; questionNumber = 0; questionCount = 0
+            set(.working)
+        }
+        return answers
     }
 
     /// Answers the open question with `text` (a chosen option) or, if nil, the typed `answerInput`.
     public func answerQuestion(_ text: String? = nil) {
         let answer = (text ?? answerInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let cont = answerContinuation, !answer.isEmpty else { return }
-        finishQuestion(cont, with: answer)
+        answerContinuation = nil
+        cont.resume(returning: .answered(answer))
     }
 
+    /// Skips the open question; the next one of its batch, if any, takes its place.
     public func skipQuestion() {
         guard let cont = answerContinuation else { return }
-        finishQuestion(cont, with: nil)
-    }
-
-    private func finishQuestion(_ cont: CheckedContinuation<String?, Never>, with answer: String?) {
         answerContinuation = nil
-        question = ""; options = []; answerInput = ""
-        set(.working)
-        cont.resume(returning: answer)
+        cont.resume(returning: .skipped)
     }
 
     /// Replaces the checklist; the assistant sends the whole list each time. Ignored unless a task is running.
@@ -353,7 +390,8 @@ public final class NotchModel: ObservableObject {
         self.answer = answer
         self.sources = sources
         confirmation = nil; approval = nil; checklist = []
-        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: nil) }
+        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: .ended) }
+        question = ""; options = []; answerInput = ""; questionNumber = 0; questionCount = 0
         set(.answer)
     }
 
@@ -361,7 +399,7 @@ public final class NotchModel: ObservableObject {
         errorText = message
         confirmation = nil; approval = nil
         if let cont = confirmContinuation { confirmContinuation = nil; cont.resume(returning: false) }
-        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: nil) }
+        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: .ended) }
         set(.error)
     }
 
@@ -377,7 +415,7 @@ public final class NotchModel: ObservableObject {
     public func dismiss() {
         if phase == .prompt { endPrompt(.dismissed); return }
         if let cont = confirmContinuation { confirmContinuation = nil; cont.resume(returning: false) }
-        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: nil) }
+        if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: .ended) }
         resetOutput()
         input = ""
         phase = .hidden
@@ -444,7 +482,7 @@ public final class NotchModel: ObservableObject {
 
     private func resetOutput() {
         status = ""; activity = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""
-        checklist = []; question = ""; options = []; answerInput = ""
+        checklist = []; question = ""; options = []; answerInput = ""; questionNumber = 0; questionCount = 0
         suggestions = []; refining = false; earlyInput = nil
     }
 }

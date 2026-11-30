@@ -118,12 +118,19 @@ public final class GlowCaret {
             let screen = tv.firstRect(forCharacterRange: sel, actualRange: nil)
             if screen.height > 0 { local = tv.convert(window.convertFromScreen(screen), from: nil) }
         }
-        // An empty field has no line to measure: place the caret at the text origin, vertically centered in a field
-        // editor or on the first line of a multi-line editor.
+        // An empty field has no line to measure: place the caret where its text would start (the left edge, the right
+        // edge for a right-aligned field, the middle for a centered one), vertically centered in a field editor or on
+        // the first line of a multi-line editor.
         if local == nil {
             let font = tv.font ?? .systemFont(ofSize: 13)
             let h = min(font.ascender - font.descender, tv.bounds.height)
-            let x = tv.textContainerInset.width + (tv.textContainer?.lineFragmentPadding ?? 0)
+            let inset = tv.textContainerInset.width + (tv.textContainer?.lineFragmentPadding ?? 0)
+            let x: CGFloat
+            switch tv.alignment {
+            case .right: x = tv.bounds.width - inset
+            case .center: x = tv.bounds.width / 2
+            default: x = inset
+            }
             let top = tv.isFlipped ? tv.textContainerInset.height : tv.bounds.height - tv.textContainerInset.height - h
             local = NSRect(x: x, y: tv.isFieldEditor ? (tv.bounds.height - h) / 2 : top, width: 0, height: h)
         }

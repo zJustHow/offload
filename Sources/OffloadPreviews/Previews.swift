@@ -81,6 +81,17 @@ struct Previews {
         crowded.finishWork(input: "回复他说周五可以", suggestions: [.init("回复他说周五可以"), .init("reply that I'll look at the budget report tomorrow morning"),
                                                        .init("forward it to the finance team with a short note"), .init("翻译成中文")])
         save(scene(crowded), "notch-input-suggestions-long")
+        // A long request wraps and the surface extends downward, here with a suggestion under it.
+        let long = NotchModel(); long.beginWork(status: "Looking at your screen")
+        long.finishWork(input: "reply to Priya that Friday works for lunch, and ask whether the budget report can wait until Monday morning since I'm out on Thursday",
+                        suggestions: [.init("translate it into Chinese")])
+        save(scene(long), "notch-input-long")
+        // Past six lines the field scrolls to the end, and the line above fades out.
+        let scrolled = NotchModel(); scrolled.present()
+        scrolled.input = "reply to Priya that Friday works for lunch, and ask whether the budget report can wait until Monday morning since I'm out on "
+            + "Thursday. Also: book the 9:40 train, move my dentist to Wednesday, tell Sam the draft is late, order more coffee filters before "
+            + "Friday, and remind me on Sunday evening to pack the charger and the passport."
+        save(scene(scrolled), "notch-input-scrolled")
 
         let thinking = NotchModel(); thinking.present(); thinking.input = "when is my flight"; thinking.submit()
         save(scene(thinking), "notch-thinking")
@@ -123,6 +134,17 @@ struct Previews {
         Task { @MainActor in _ = await typed.requestAnswer(question: "What time on Friday works for the call?") }
         await Task.yield()
         save(scene(typed), "notch-question-text")
+        // Several questions come one at a time, numbered; a long one gets every line, and its answers wrap onto rows.
+        let several = NotchModel(); several.present(); several.input = "x"; several.submit(); several.addStep("Filling in the application")
+        Task { @MainActor in _ = await several.requestAnswers([
+            .init("Name, email, phone, Resume.pdf and LinkedIn are filled in, and the University of Chicago Bachelor's entry is there "
+                  + "(the site had it saved). What should I put as the graduation date?",
+                  options: ["June 2027", "The date on my resume", "Leave it blank for now"]),
+            .init("Do you need visa sponsorship?", options: ["Yes", "No"]),
+            .init("How did you hear about the role?"),
+        ]) }
+        await Task.yield()
+        save(scene(several), "notch-question-several")
 
         let answer = NotchModel(); answer.present(); answer.input = "x"; answer.submit()
         answer.finish(answer: "Your flight is UA 837 from San Francisco to Shanghai Pudong on March 3 at 11:40, seat 24A. The confirmation code is K7P2QX. The return leg is on March 21 with a layover in Tokyo.", sources: ["Flight Booking", "Home/Travel.md"])

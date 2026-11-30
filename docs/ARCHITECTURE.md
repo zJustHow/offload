@@ -371,7 +371,13 @@ tested against a stand-in executable, nothing more.
   glows left are the whole-display glow while the agent operates the Mac, because that is a safety signal, not
   decoration, and the text caret's faint one (below). In the notch the surface stays black so it joins the hardware notch; inside it the input is laid out
   as Spotlight's field: no box of its own (an opaque field would cut across the fade), the text straight on the surface,
-  and the send arrow a bare light-gray glyph like Spotlight's microphone (`NotchGlyphButton`). Every open surface is solid black at the top and dissolves into translucent
+  and the send arrow a bare light-gray glyph like Spotlight's microphone (`NotchGlyphButton`). Unlike Spotlight's, the field wraps: a long request goes onto
+  further lines and the surface extends downward to fit, sized like an answer from a measurement of the text at the field's
+  exact width (`NotchLayout.inputTextHeight`, checked against the real field by a test), with the send arrow beside the last line. Only past six lines does it
+  scroll (text that fits stays put, even the moment it wraps onto a new line), by whole lines, and what is scrolled out of view fades out at the top (or the bottom) rather than being cut off; the caret's line is kept
+  clear of the fades. Return sends; Option-Return starts a new line. The field is a plain AppKit text view in a scroll view with a gradient mask
+  (`NotchInputField`): SwiftUI's vertical `TextField` scrolls inside its own field editor, which no SwiftUI mask reaches, and at its line limit it
+  cut the top and bottom lines part way. It stays in the system font, since AppKit otherwise carries on in PingFang after Chinese. Every open surface is solid black at the top and dissolves into translucent
   frosted glass along the bottom edge (`GlassFade`), as macOS's Spotlight field does: what is behind the panel shows
   through, blurred. The glass is Liquid Glass (`glassEffect`, the material Spotlight uses) under a black layer that eases
   down to 22% opacity, so the footer stays readable. An earlier version used `.ultraThinMaterial`, which in this
@@ -539,12 +545,19 @@ call keeps its result), the digest is capped and drops its oldest lines first. N
   spelling (`127.1`, `2130706433`, `0x7f000001`, IPv4-mapped IPv6), and names that resolve to them; no credentials in URLs; redirects are re-checked;
   2 MB cap; no cookies or cache; allow/block domain lists. The address is checked, and then connected to, with two separate name lookups, so a hostile DNS server could answer differently the second time; that is not defended. Search scrapes DuckDuckGo's HTML endpoint and reports an error when it does not recognize the page (a layout change), instead of an empty result.
 * `todo_write` (checklist events; native-tool models only), `exit_plan_mode` (with plan-first: read-only until the user approves the plan),
-  `ask_user` with options, `tool_search`.
+  `ask_user` with options and several questions asked one at a time, `tool_search`.
 
 **In the notch** (`NotchModel`, `NotchView`, wired in `OffloadApp/NotchAssistantBridge.swift`). The assistant's checklist shows under its steps (done struck through,
 the step in progress lit; a long list shows a window of five around the current step). An approval has three kinds: the original irreversible question, a
 "needs your OK" question that says *why* it is asked (a connected app, the web), and a plan shown as a numbered list with "Go ahead" / "Not this plan". `ask_user` is a
-question surface with up to four answer buttons and a text field, and "Skip"; before this, `ask_user` always answered "the user is not available" in the notch, because
+question surface laid out like the input: the question in the answer's type, up to four answers as chips like the suggested requests (as many to
+a row as fit, `NotchLayout.optionRows`), and a field straight on the surface with a quiet "Skip" and the bare send arrow; it had a white "Send"
+pill and an outlined "Skip" that stood out from the rest of the notch. The surface grows to show the whole question, measured like an answer
+(`NotchLayout.questionTextHeight`), up to eight lines, past which it scrolls; it used to have room for about two lines and cut the rest off.
+Several things to ask go in one call as `questions` (at most six, each with its own options), and the notch asks them one at a time
+("Question 2 of 3", `NotchModel.requestAnswers`): "Skip" goes on to the next, closing the notch ends the rest, and the model gets each answer back
+next to its question, skipped ones marked. The tool's description asks for one thing per question; a model had packed three into one long
+question. Without the app's dialog (`AgentOptions.askQuestions`), the questions go to the plain `ask` in turn, numbered. Before this, `ask_user` always answered "the user is not available" in the notch, because
 no `ask` callback was connected. A newer question replaces an unanswered one as a "no", and closing the notch, stopping, or an error answers every open question with
 "no" or nothing, so the assistant is never left waiting. The agent hands the app the full `ApprovalRequest` (`AgentOptions.approval`) instead of a sentence, which is how a plan is shown as a plan.
 

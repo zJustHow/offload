@@ -62,6 +62,24 @@ final class NotchLiveTests: XCTestCase {
         editor.insertText("When is my flight", replacementRange: NSRange(location: NSNotFound, length: 0))
         // The caret blinks, so several frames are taken to catch it lit.
         for i in 0..<3 { try shoot("input-typed-\(i)", after: i == 0 ? 0.1 : 0.25) }
+        // A long request wraps and the surface extends downward, with the caret on the last line.
+        editor.insertText(", and whether the budget report can wait until Monday morning since I'm out on Thursday",
+                          replacementRange: NSRange(location: NSNotFound, length: 0))
+        for i in 0..<3 { try shoot("input-long-\(i)", after: i == 0 ? 0.6 : 0.25) }
+        let field = try XCTUnwrap(sequence(first: editor as NSView, next: \.superview).first { $0 is NotchInputScrollView } as? NotchInputScrollView)
+        XCTAssertGreaterThan(field.frame.height, NotchLayout.inputLineHeight, "it wraps")
+        XCTAssertEqual(field.frame.height, NotchLayout.inputTextHeight(model.input, notch: g.rect.size, refining: false), "the surface fits it")
+        // Past six lines it scrolls: the lines above fade out instead of being cut off.
+        editor.insertText(". Also: book the 9:40 train, move my dentist to Wednesday, tell Sam the draft is late, order more coffee filters before Friday, "
+                          + "and remind me on Sunday evening to pack the charger, the passport and the printed boarding pass for the trip.",
+                          replacementRange: NSRange(location: NSNotFound, length: 0))
+        try shoot("input-scrolled", after: 0.7)
+        XCTAssertTrue(field.fadesTop, "scrolled to the caret at the end")
+        XCTAssertFalse(field.fadesBottom)
+        // Back at the top, the lines below fade instead.
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        try shoot("input-scrolled-top", after: 0.5)
+        XCTAssertFalse(field.fadesTop); XCTAssertTrue(field.fadesBottom)
         // Cleared by the user, then by the app (as after sending): the placeholder returns in light gray.
         editor.selectAll(nil); editor.deleteBackward(nil)
         try shoot("input-cleared-by-hand", after: 0.5)

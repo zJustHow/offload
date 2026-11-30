@@ -424,7 +424,7 @@ final class AppModel: ObservableObject {
                 confirm: { [notch] description in await notch.requestConfirmation(description) },
                 ask: { [notch] question in await notch.requestAnswer(question: question) },
                 approval: { [notch] request in await notch.requestApproval(.init(request)) },
-                askChoice: { [notch] question, options in await notch.requestAnswer(question: question, options: options) })
+                askQuestions: { [notch] questions in await notch.requestAnswers(questions.map { .init($0.question, options: $0.options) }) })
             if let toolNotice { AppLog.shared.warning(toolNotice) }
             // Events arrive on separate tasks, possibly after the run; they must not re-enable the glow.
             let run = RunFlag()
