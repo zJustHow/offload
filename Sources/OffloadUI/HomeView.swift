@@ -118,6 +118,9 @@ public struct HomeView: View {
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        // Fills the whole window, title bar included; otherwise the title bar's safe area pushes this fixed-height
+        // view down and its bottom edge (the sidebar's bottom padding) is clipped.
+        .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
     }
 
@@ -143,7 +146,7 @@ public struct HomeView: View {
             SidebarRow(symbol: "gearshape", title: "Settings") { model.onOpenSettings?() }
             SidebarRow(symbol: "questionmark.circle", title: "Welcome guide") { model.onShowGuide?() }
         }
-        .padding(.horizontal, 10).padding(.bottom, 12).padding(.top, 38)   // clears the window's traffic-light buttons
+        .padding(.horizontal, 10).padding(.bottom, 16).padding(.top, 38)   // clears the window's traffic-light buttons
         .frame(width: Self.sidebarWidth).frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebar)
     }

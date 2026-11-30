@@ -57,6 +57,8 @@ public final class Runtime: @unchecked Sendable {
     public let history: CycleHistory
     /// Reasons a configured model or embedder was replaced by the built-in one.
     public let fallbackNotes: [String]
+    /// Whether a model or embedder set is on Ollama and `startOllama` is on: the app then starts Ollama when it opens.
+    public let startsOllama: Bool
     /// Serializes ingestion so a cycle and live sync never read and index the same changed file concurrently.
     private let ingestGate = AsyncMutex()
     /// The user's MCP servers, connected on first use and kept until `shutdownAssistantTools`.
@@ -97,20 +99,30 @@ public final class Runtime: @unchecked Sendable {
             self.embedder = AppleContextualEmbedder()
         }
         // Unlike the assistant's, an intent model or episode embedder that cannot be built falls back to the
-        // assistant's model and the index's embedder, which are what they replace.
+        // assistant's model and the index's embedder, which are what they replace. On Ollama, either starts it when a
+        // request finds it down (the request itself falls back: `IntentRecognizer.fallback`, `IntentRetriever.predict`).
+        let launcher = cfg.startOllama ? OllamaLauncher.shared : nil
         if let p = cfg.intent {
-            do { self.intentModel = try Self.makeModel(p) } catch {
+            do {
+                let model = try Self.makeModel(p)
+                self.intentModel = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingModel(inner: model, launcher: $0) : model } ?? model
+            } catch {
                 notes.append("Intent model unavailable (\(error)); the assistant's model reads notifications")
                 self.intentModel = nil
             }
         } else { self.intentModel = nil }
         if let p = cfg.episodeEmbedding {
-            if let e = try? Self.makeEmbedder(p) { self.episodeEmbedder = e } else {
+            if let e = try? Self.makeEmbedder(p) {
+                self.episodeEmbedder = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingEmbedder(inner: e, launcher: $0) : e } ?? e
+            } else {
                 notes.append("Embedding model for earlier cases unavailable; using the index's")
                 self.episodeEmbedder = self.embedder
             }
         } else { self.episodeEmbedder = self.embedder }
         self.fallbackNotes = notes
+        self.startsOllama = cfg.startOllama
+            && ([cfg.intent?.baseURL, cfg.episodeEmbedding?.baseURL, cfg.embedding.baseURL].contains { OllamaClient.serves($0) }
+                || (cfg.assistant.provider == .openaiCompatible && OllamaClient.serves(cfg.assistant.baseURL)))
         self.indexer = Indexer(store: store, embedder: embedder)
         self.history = CycleHistory(url: paths.support.appendingPathComponent("history.jsonl"))
         self.searcher = HybridSearcher(store: store, embedder: embedder)

@@ -197,7 +197,14 @@ How to read this honestly:
   with progress (Ollama reports some failures inside a 200 stream, so every line is checked), sets the intent model
   (without reasoning first) and this embedder, and compares a downloaded embedder with the one in use on the user's
   log and a bundled English and Chinese one (`IntentPredictionEval.syntheticStore`) before it is chosen; a downloaded
-  intent model is put to use if none is set. Each kept
+  intent model is put to use if none is set. A model or embedder on Ollama is wrapped (`OllamaStartingModel`,
+  `OllamaStartingEmbedder`) so a request that cannot reach it (`LLMError.isUnreachable`: refused, or a model not
+  downloaded) starts Ollama in the background (`OllamaLauncher`: Ollama.app with `open -g -j`, else `ollama serve`;
+  one attempt at a time, none for a minute after one fails, never quit) and still fails, without waiting; the app
+  also starts it when it opens (`Runtime.startsOllama`, `config.startOllama`). The failed request falls back: the
+  recognizer to the assistant's (`IntentRecognizer.fallback`, with its own history settings, since what a model may
+  be shown depends on where it runs; not on a bad or late answer), and retrieval to the words, sender, app and age, as
+  for a case with no vector. Each kept
   context has a vector (`episode_vec`, one row per episode and embedder, made when the next prediction runs, deleted
   with the context; other embedders' rows go in the nightly cycle). What is embedded leaves out what every case shares: a notification's labels and sender (matched exactly
   instead), a screen's short menu lines (only its newest 600 characters are kept). Mean-pooled vectors all point
@@ -236,6 +243,21 @@ How to read this honestly:
   how often the first suggestion or the top three was right, how often it was confident and right, the language
   model's `task_kept` rate on the same cases (its own predictions only), and, from live use, how often each
   predictor's shown tasks were sent unchanged.
+* **Common requests** (`IntentPreset`): before the log can suggest anything, seven bundled requests (reply to this
+  email or message, fill in this form, add this to the calendar, remind me, save this to Notes, summarize this), each
+  in English and Chinese with sample contexts, words its contexts show and the apps it is usual in. A context is
+  compared with each preset's closest sample less its closest unrelated sample (`IntentPreset.unrelated`: players,
+  file browsers, settings, codes...), centered on all samples and the everyday messages, because embedders differ in
+  how alike unrelated texts look (centered cosines around 0.1 on EmbeddingGemma, 0.6 on `AppleContextualEmbedder`);
+  that, the words and the app make its score. Without vectors the words and the app decide alone. Matches go to
+  `Prediction.presets`, worded in the user's language (their requests' if three or more, else the context's), minus
+  any the user's own candidates already say. They are never `confident` and never shown to a model as history; the
+  best one is the `fallback` when the user's cases give none and did not mostly decline (so the double tap opens on
+  it while the model refines it, and it stands in when the model fails), and they follow the user's requests in the
+  chips (`offerable`). The episode records `predictor = preset`; once sent, it is the user's own case. They are kept
+  out of `episodes`, the learned weights and the replay. `offload episodes presets [--kind K] [--show] [--weights ...]`
+  scores 45 bundled screens and notifications written apart from the samples (`IntentPresetEval`): EmbeddingGemma 32
+  of 35 right first and none of 10 offered wrongly, `AppleContextualEmbedder` 30 and none, words alone 19 and none.
 * **Proactive planner**: a cheap judge picks candidates from the user's profile and the opening of each recent
   item (its first chunk, already redacted, at most 300 characters); each candidate is grounded with a hybrid
   search and dropped if stale. "Unverified" is allowed and can never be shown as confident.

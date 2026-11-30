@@ -28,6 +28,7 @@ public struct OnboardingView: View {
         }
         .animation(intelligentAnimation(.easeOut(duration: 0.28), reduceMotion: reduceMotion), value: model.step)
         .frame(width: Self.size.width, height: Self.size.height)
+        .ignoresSafeArea()   // fills the whole window, title bar included, like HomeView
         .environment(\.colorScheme, .dark)
     }
 

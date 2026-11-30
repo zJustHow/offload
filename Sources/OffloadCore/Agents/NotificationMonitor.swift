@@ -88,9 +88,17 @@ public final class NotificationMonitor: @unchecked Sendable {
     /// Returns a recognizer on the model that reads notifications and the screen (`Runtime.recognizerModel`: the intent
     /// model if one is set, else the assistant's) that includes history, for notifications and for the screen, when the
     /// setting allows. The setting is read per request, so changes apply immediately.
+    /// An intent model that cannot be reached (Ollama not running, the model not downloaded) hands over to the
+    /// assistant's, shown what that one may be shown.
     public static func recognizer(_ runtime: Runtime) -> IntentRecognizer {
-        let r = IntentRecognizer(model: runtime.recognizerModel)
-        let store = runtime.store, local = runtime.recognizerModel.capabilities.isLocal
+        let r = recognizer(runtime, model: runtime.recognizerModel)
+        if runtime.intentModel != nil { r.fallback = recognizer(runtime, model: runtime.assistantModel) }
+        return r
+    }
+
+    static func recognizer(_ runtime: Runtime, model: LanguageModel) -> IntentRecognizer {
+        let r = IntentRecognizer(model: model)
+        let store = runtime.store, local = model.capabilities.isLocal
         r.history = { event in
             guard store.notificationHistoryEnabled(modelIsLocal: local) else { return [] }
             return (try? store.intentHistory(for: event)) ?? []
@@ -190,8 +198,9 @@ public final class NotificationMonitor: @unchecked Sendable {
                     guard !isStopped else { return }
                     watcher.note("offer: learned", for: handled)
                     // The personal model says whether; an earlier request like this one, if any, says what.
-                    var task = prediction.flatMap { $0.confident ? $0.best : $0.fallback }?.intent
-                    if let t = task { watcher.recordTask(t, predictor: .retrieval, for: handled) }
+                    let chosen = prediction.flatMap { $0.confident ? $0.best : $0.fallback }
+                    var task = chosen?.intent
+                    if let t = task, let chosen { watcher.recordTask(t, predictor: chosen.predictor, for: handled) }
                     let others = Self.alternatives(prediction, besides: task?.task ?? "")
                     task?.alternatives = others
                     onIntervene?(handled, task)
@@ -221,9 +230,10 @@ public final class NotificationMonitor: @unchecked Sendable {
         onIntervene?(handled, intent)
     }
 
-    /// Requests made in earlier cases like this one that can be offered as they are, other than `task`, at most three.
+    /// Requests made in earlier cases like this one that can be offered as they are, then common ones it looks like
+    /// (`IntentPreset`), other than `task`, at most three.
     static func alternatives(_ prediction: IntentRetriever.Prediction?, besides task: String) -> [String] {
-        Array((prediction?.candidates ?? []).filter { $0.isGeneric && $0.task != task }.map(\.task).prefix(3))
+        Array((prediction?.offerable ?? []).filter { $0.task != task }.map(\.task).prefix(3))
     }
 
     /// Applies `change` and notifies `onChange` only if the status changed.

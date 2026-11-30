@@ -36,6 +36,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        .ignoresSafeArea()   // fills the whole window, title bar included, like HomeView
         // Forms are rows separated by hairlines on the glass (no panels), and native controls are re-skinned: white
         // accent, pill switches, outlined buttons, plain fields.
         .environment(\.colorScheme, .dark)
@@ -373,6 +374,14 @@ private struct LocalModelsSection: View {
             switch local.server {
             case .checking:
                 Text("Looking for Ollama…").font(.callout).foregroundStyle(.secondary)
+            case .starting:
+                Text("Starting Ollama…").font(.callout).foregroundStyle(.secondary)
+            case .notRunning where OllamaLauncher.isInstalled:
+                Text("Ollama is installed but not running.").font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Button("Start Ollama") { Task { await local.start() } }
+                    Button("Check again") { Task { await local.refresh() } }
+                }
             case .notRunning:
                 note("Small models can run on this Mac through Ollama, a free app. One of its own for reading notifications and the screen answers faster than a hosted assistant and keeps them here; an embedding model finds earlier cases across Chinese and English.")
                 HStack {
@@ -392,6 +401,10 @@ private struct LocalModelsSection: View {
                     ForEach(Self.options(local.embeddingModels, current: app.localEpisodeEmbedder), id: \.self) { Text($0).tag(String?.some($0)) }
                 }
                 comparison
+            }
+            if app.localIntentModel != nil || app.localEpisodeEmbedder != nil {
+                Toggle("Start Ollama when Offload needs it", isOn: Binding(get: { app.config.startOllama }, set: { app.setStartOllama($0) }))
+                note("When Offload opens, and when a request finds it stopped. While it isn't running, the assistant's model reads notifications and the screen, and earlier cases are found by their words.")
             }
         }
         .task { await local.refresh() }

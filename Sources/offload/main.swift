@@ -71,6 +71,7 @@ USE
   episodes learn                           learn from your answers how to weigh earlier cases (also nightly)
   episodes compare --kind K [--model M] [--base-url U] [--synthetic]
                                            replay with the embedder in use and another; --synthetic uses a bundled bilingual log
+  episodes presets [--kind K] [--show]     how well bundled screens match the common requests offered before your log can
   mcp                                     MCP server on stdio for Claude Desktop / Claude Code
   eval                                     compare retrieval strategies on the bundled corpus
   schedule <install|uninstall|status>      run the cycle nightly through launchd
@@ -80,7 +81,7 @@ USE
 let argv = Array(CommandLine.arguments.dropFirst())
 guard let command = argv.first else { out(usage); exit(0) }
 let rest = Array(argv.dropFirst())
-let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "for", "origin", "ranker", "show"]
+let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "for", "origin", "ranker", "show", "weights"]
 let args = Args(rest, valueFlags: valueFlags)
 
 do {

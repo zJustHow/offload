@@ -95,7 +95,7 @@ public final class GlowCaret {
         watchScrolling(of: tv)
         guard let rect = Self.caretRect(of: tv, in: host) else { caret.hide(); return }
         if caret.superview !== host || host.subviews.last !== caret { host.addSubview(caret, positioned: .above, relativeTo: nil) }
-        caret.place(at: rect, side: GlowCaretView.Side(text: tv.string, location: tv.selectedRange().location), restartBlink: restart)
+        caret.place(at: rect, side: GlowCaretView.Side(text: tv.string, location: tv.selectedRange().location, alignment: tv.alignment), restartBlink: restart)
     }
 
     /// Observes the text view's clip view: scrolling a long line moves the caret without changing the selection.
@@ -175,10 +175,13 @@ final class GlowCaretView: NSView {
 
     /// Where the bar sits relative to the insertion point, so it never covers a glyph: `before` at the start of a
     /// line (including an empty field, where the placeholder starts), `after` at the end, `between` otherwise.
+    /// An empty right-aligned field is the exception: its placeholder ends at the insertion point, so the bar goes
+    /// `after`, where it will be once typing starts.
     enum Side: Equatable {
         case before, after, between
         /// `location` is in UTF-16 units, as returned by `NSTextView.selectedRange()`.
-        init(text: String, location: Int) {
+        init(text: String, location: Int, alignment: NSTextAlignment = .natural) {
+            if text.isEmpty, alignment == .right { self = .after; return }
             let ns = text as NSString
             func isBreak(_ i: Int) -> Bool { i >= 0 && i < ns.length && CharacterSet.newlines.contains(UnicodeScalar(ns.character(at: i)) ?? " ") }
             if location <= 0 || isBreak(location - 1) { self = .before }

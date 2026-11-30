@@ -55,6 +55,10 @@ public final class IntentRecognizer: @unchecked Sendable {
     /// Supplies earlier cases whose context resembles this notification or screen (see `IntentRetriever.precedents`).
     /// They follow the same sender's cases and precede the rest; one already in the history is not repeated.
     public var similarCases: (@Sendable (Subject) async -> [IntentPrecedent])?
+    /// Asked instead when this one's model cannot be reached or is not there (`LLMError.isUnreachable`: Ollama not
+    /// running, the model not downloaded), not when it answers badly or late. Behind an intent model, the assistant's;
+    /// it has its own history settings, since what a model may be shown depends on where it runs.
+    public var fallback: IntentRecognizer?
 
     /// What `similarCases` is asked about: a notification, or the screen text and the front app's key.
     public enum Subject: Sendable {
@@ -71,6 +75,14 @@ public final class IntentRecognizer: @unchecked Sendable {
 
     /// Classifies one notification. Throws `IntentError` on an unreadable reply or timeout.
     public func recognize(_ event: NotificationEvent) async throws -> NotificationIntent {
+        do { return try await recognizeHere(event) } catch {
+            guard let fallback, LLMError.isUnreachable(error) else { throw error }
+            AppLog.shared.warning("intent: \(model.name) unreachable; asking \(fallback.model.name)")
+            return try await fallback.recognize(event)
+        }
+    }
+
+    private func recognizeHere(_ event: NotificationEvent) async throws -> NotificationIntent {
         let similar = await similarCases?(.notification(event)) ?? []
         let past = Self.merge(history?(event) ?? [], similar, limit: maxHistory)
         let request = CompletionRequest(
@@ -86,6 +98,14 @@ public final class IntentRecognizer: @unchecked Sendable {
     /// screenshot only if the model has vision (images cannot be redacted). `app` is the front app's name, if known;
     /// `appKey` (its bundle identifier) selects the history, and falls back to `app`.
     public func recognize(screen visibleText: String, screenshot: Data? = nil, app: String = "", appKey: String = "") async throws -> NotificationIntent {
+        do { return try await recognizeHere(screen: visibleText, screenshot: screenshot, app: app, appKey: appKey) } catch {
+            guard let fallback, LLMError.isUnreachable(error) else { throw error }
+            AppLog.shared.warning("intent: \(model.name) unreachable; asking \(fallback.model.name)")
+            return try await fallback.recognize(screen: visibleText, screenshot: screenshot, app: app, appKey: appKey)
+        }
+    }
+
+    private func recognizeHere(screen visibleText: String, screenshot: Data?, app: String, appKey: String) async throws -> NotificationIntent {
         let images = (model.capabilities.vision ? screenshot.map { [$0] } : nil) ?? []
         let key = appKey.isEmpty ? app : appKey
         let hasText = !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

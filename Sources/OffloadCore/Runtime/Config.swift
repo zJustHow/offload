@@ -170,6 +170,9 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     /// Embedding for finding earlier cases like a new notification or screen (`IntentRetriever`); nil uses `embedding`.
     /// Changing it embeds only the kept contexts again, not the index.
     public var episodeEmbedding: EmbeddingProfile?
+    /// Starts Ollama when a model or embedder set here is on it and it is not running: when the app opens, and when a
+    /// request finds it down (`OllamaLauncher`).
+    public var startOllama = true
     public var scheduleHour = 3
     /// Re-indexes files in chosen folders as they change while the app runs (see `LiveSync`); applies only to folders
     /// already read once.
@@ -202,6 +205,7 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
         intent = try c.decodeIfPresent(ModelProfile.self, forKey: .intent)
         embedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .embedding) ?? d.embedding
         episodeEmbedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .episodeEmbedding)
+        startOllama = try c.decodeIfPresent(Bool.self, forKey: .startOllama) ?? d.startOllama
         scheduleHour = try c.decodeIfPresent(Int.self, forKey: .scheduleHour) ?? d.scheduleHour
         liveSync = try c.decodeIfPresent(Bool.self, forKey: .liveSync) ?? d.liveSync
         onboardingStep = try c.decodeIfPresent(Int.self, forKey: .onboardingStep) ?? d.onboardingStep

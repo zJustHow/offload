@@ -115,6 +115,7 @@ final class AppModel: ObservableObject {
             refreshCounts()
             restartLiveSync()
             restartNotificationWatch()
+            startOllamaIfUsed()
         } catch { startupError = "\(error)"; AppLog.shared.error("could not start: \(error)") }
     }
 
@@ -268,6 +269,7 @@ final class AppModel: ObservableObject {
         refreshCounts()
         restartLiveSync()
         restartNotificationWatch()
+        startOllamaIfUsed()
     }
 
     func refreshCounts() {
@@ -549,15 +551,16 @@ final class AppModel: ObservableObject {
         // Earlier cases first (milliseconds): a confident prediction is the answer and the model is not asked; a close
         // one stands in when the model fails or gives no task.
         let prediction = await NotificationMonitor.screenPrediction(rt, text: visible, appKey: appKey)
-        // Other requests made in cases like this one, offered under the input.
-        let alternatives = (prediction?.candidates ?? []).filter(\.isGeneric).map { NotchModel.Suggestion($0.task) }
+        // Other requests made in cases like this one, then common ones it looks like, offered under the input.
+        let alternatives = (prediction?.offerable ?? []).map { NotchModel.Suggestion($0.task) }
         if stopped() { return }
         // Not sure enough to answer alone, but close enough to start with: the input opens on it at once, and the model
         // may still replace it while the user leaves it untouched.
         if let prediction, !prediction.confident, let early = prediction.fallback {
-            recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: early.intent, suggested: early.task, predictor: .retrieval)
+            recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: early.intent, suggested: early.task, predictor: early.predictor)
             notch.finishWork(input: early.task, suggestions: alternatives, refining: true)
-            log.info("double-tap: opened the notch with an early task from earlier cases (\(elapsed())); the model may still refine it")
+            let source = early.preset.map { "the common request \($0)" } ?? "earlier cases"
+            log.info("double-tap: opened the notch with an early task from \(source) (\(elapsed())); the model may still refine it")
             refine(rt, early: early.task, alternatives: alternatives, visible: visible, shot: shot, app: app, appKey: appKey)
             return
         }
@@ -570,7 +573,7 @@ final class AppModel: ObservableObject {
         if let error = choice.modelError, !Task.isCancelled { log.warning("double-tap: intent recognition failed after \(elapsed()): \(error)") }
         let intent = choice.intent
         if let intent {
-            let source = choice.predictor == .retrieval ? ", task from earlier cases" : ""
+            let source = choice.predictor == .retrieval ? ", task from earlier cases" : choice.predictor == .preset ? ", a common request" : ""
             log.info("double-tap: intent \(intent.worthHelping ? intent.kind.rawValue : "none")\(source) (\(visible.count) characters on screen, \(elapsed()))")
         }
         if stopped() { return }

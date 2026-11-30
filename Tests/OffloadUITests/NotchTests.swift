@@ -1087,8 +1087,16 @@ final class GlowCaretTests: XCTestCase {
         tv.setSelectedRange(NSRange(location: 0, length: 0))
         let r = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
         XCTAssertEqual(r.minX, 40 + 300 - (tv.textContainer?.lineFragmentPadding ?? 0), accuracy: 0.5)
-        let bar = GlowCaretView.barMinX(insertionX: r.minX, side: .before)
+        let side = GlowCaretView.Side(text: "", location: 0, alignment: .right)
+        XCTAssertEqual(side, .after, "after the placeholder's last letter, not over it")
+        let bar = GlowCaretView.barMinX(insertionX: r.minX, side: side)
         XCTAssertLessThanOrEqual(bar + GlowCaretView.width, tv.frame.maxX, "the bar stays inside the field")
+
+        // Typing must not move it: the bar after the last typed letter is where it waited.
+        tv.string = "hello"; tv.setSelectedRange(NSRange(location: 5, length: 0))
+        let typed = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        let typedBar = GlowCaretView.barMinX(insertionX: typed.minX, side: GlowCaretView.Side(text: "hello", location: 5, alignment: .right))
+        XCTAssertEqual(typedBar, bar, accuracy: 0.5)
     }
 
     func testASelectionShowsNoCaret() {

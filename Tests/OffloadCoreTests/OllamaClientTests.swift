@@ -18,12 +18,19 @@ final class OllamaClientTests: XCTestCase {
     func testItListsTheModelsAndTellsEmbeddingModelsApart() async throws {
         let tags = #"{"models":[{"name":"qwen3.5:4b","size":3400000000},{"name":"embeddinggemma:latest","size":622000000},{"name":"bge-m3:latest","size":1200000000}]}"#
         let models = try await client { _, _ in (200, Data(tags.utf8)) }.models()
-        XCTAssertEqual(models.map(\.name), ["qwen3.5:4b", "embeddinggemma:latest", "bge-m3:latest"])
+        XCTAssertEqual(models.map(\.name), ["qwen3.5:4b", "embeddinggemma", "bge-m3"], "without :latest, one spelling per model")
         XCTAssertEqual(models.map(\.isEmbedding), [false, true, true])
         XCTAssertEqual(models[0].size, 3_400_000_000)
         XCTAssertTrue(OllamaClient.includes(models, "embeddinggemma"), "with or without :latest")
+        XCTAssertTrue(OllamaClient.includes(models, "embeddinggemma:latest"))
         XCTAssertTrue(OllamaClient.includes(models, "qwen3.5:4b"))
         XCTAssertFalse(OllamaClient.includes(models, "qwen3.5:9b"))
+    }
+
+    func testAModelIsSpelledOneWay() {
+        XCTAssertEqual(OllamaClient.canonicalName("embeddinggemma:latest"), "embeddinggemma")
+        XCTAssertEqual(OllamaClient.canonicalName("embeddinggemma"), "embeddinggemma")
+        XCTAssertEqual(OllamaClient.canonicalName("qwen3.5:4b"), "qwen3.5:4b", "other tags are other models")
     }
 
     func testADownloadReportsItsProgressUntilItSucceeds() async throws {

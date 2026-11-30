@@ -40,7 +40,7 @@ public struct OllamaClient: Sendable {
         return obj["version"] as? String ?? "?"
     }
 
-    /// The models downloaded, by name (`qwen3.5:4b`, `embeddinggemma:latest`).
+    /// The models downloaded, by name as the app keeps it (`qwen3.5:4b`, `embeddinggemma`; see `canonicalName`).
     public func models(timeout: TimeInterval = 2) async throws -> [Model] {
         var req = URLRequest(url: base.appendingPathComponent("api/tags"))
         req.timeoutInterval = timeout
@@ -51,7 +51,7 @@ public struct OllamaClient: Sendable {
         return models.compactMap { m in
             guard let name = m["name"] as? String else { return nil }
             let size = (m["size"] as? NSNumber)?.int64Value ?? 0
-            return Model(name: name, size: size, isEmbedding: Self.isEmbeddingModel(name))
+            return Model(name: Self.canonicalName(name), size: size, isEmbedding: Self.isEmbeddingModel(name))
         }
     }
 
@@ -87,9 +87,21 @@ public struct OllamaClient: Sendable {
         return base.contains("embed") || ["bge-m3", "bge-large", "all-minilm", "paraphrase-multilingual", "granite-embedding"].contains(base)
     }
 
+    /// Whether `baseURL` (a profile's) is Ollama's on this Mac.
+    public static func serves(_ baseURL: String?) -> Bool {
+        guard let url = baseURL.flatMap(URL.init(string:)), let host = url.host?.lowercased() else { return false }
+        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) && url.port == defaultBase.port
+    }
+
+    /// `name` without Ollama's default `:latest` tag. `embeddinggemma` and `embeddinggemma:latest` are one model, but
+    /// an embedder's name keys its vectors, so a setting must spell it one way or the same cases are embedded twice.
+    public static func canonicalName(_ name: String) -> String {
+        name.hasSuffix(":latest") ? String(name.dropLast(":latest".count)) : name
+    }
+
     /// Whether `installed` (as `models` lists them) includes `name`, with or without the `:latest` tag.
     public static func includes(_ installed: [Model], _ name: String) -> Bool {
-        installed.contains { $0.name == name || $0.name == name + ":latest" || name == $0.name + ":latest" }
+        installed.contains { canonicalName($0.name) == canonicalName(name) }
     }
 }
 

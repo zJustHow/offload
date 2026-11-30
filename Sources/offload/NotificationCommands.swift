@@ -304,7 +304,32 @@ extension Commands {
                     out(String(format: "(embedding and replay took %.1f s)", Date().timeIntervalSince(started)))
                 } catch { out("failed: \(error)") }
             }
-        default: fail("usage: episodes [stats | list [--limit N] | runs [--limit N] | run <id> | eval [--origin notification|screen] [--ranker hand|learned] [--show N] | learn | compare --kind K [--model M] [--base-url U] [--synthetic]]")
+        case "presets":
+            // Scores the bundled screens and notifications against the common requests (`IntentPreset`), with the
+            // embedder in use or another (`--kind`).
+            let embedder: Embedder
+            if a.flags["kind"] != nil {
+                do { embedder = try Runtime.makeEmbedder(embeddingProfile(a)) } catch { fail("cannot use that embedder: \(error)") }
+            } else { embedder = rt.episodeEmbedder }
+            out("embedder       : \(embedder.name)")
+            // --weights floor,full,dense,words,app,min tries other weights (`IntentPreset.Weights`).
+            var weights = IntentPreset.Weights()
+            if let w = a.flags["weights"]?.split(separator: ",").compactMap({ Double($0) }), w.count == 6 {
+                (weights.denseFloor, weights.denseFull, weights.denseWeight, weights.keywordWeight, weights.appWeight, weights.minScore) = (w[0], w[1], w[2], w[3], w[4], w[5])
+            }
+            let report = try await IntentPresetEval.run(embedder: embedder, weights: weights)
+            out(IntentPresetEval.format(report))
+            if a.has("show") {
+                for r in report.results {
+                    let mark = r.offered == r.testCase.expected ? "ok " : "-- "
+                    let top = r.matches.prefix(2).map { m in
+                        String(format: "%@ %.2f (cos %@, words %d%@)", m.preset, m.score, m.cosine.map { String(format: "%.2f", $0) } ?? "-", m.keywords, m.app ? ", app" : "")
+                    }.joined(separator: "  |  ")
+                    let first = r.testCase.text.split(separator: "\n").dropFirst(r.testCase.origin == "screen" ? 0 : 1).first.map { String($0.prefix(28)) } ?? ""
+                    out("\(mark)\(r.testCase.origin.prefix(6)) want \(r.testCase.expected ?? "none") got \(r.offered ?? "none")  [\(first)]  \(top)")
+                }
+            }
+        default: fail("usage: episodes [stats | list [--limit N] | runs [--limit N] | run <id> | eval [--origin notification|screen] [--ranker hand|learned] [--show N] | learn | compare --kind K [--model M] [--base-url U] [--synthetic] | presets [--kind K] [--show]]")
         }
     }
 }

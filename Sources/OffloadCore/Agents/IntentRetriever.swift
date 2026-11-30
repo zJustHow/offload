@@ -8,6 +8,8 @@ public enum TaskPredictor: String, Sendable, CaseIterable {
     case model
     /// Earlier cases (`IntentRetriever`), without the model or in its place.
     case retrieval
+    /// A common request bundled with Offload (`IntentPreset`), in the model's place, before the log had anything close.
+    case preset
 }
 
 /// What the user asked for when something like this came up before. Finds the answered episodes whose context resembles
@@ -108,9 +110,12 @@ public final class IntentRetriever: @unchecked Sendable {
         /// No dates, numbers, names or quotes: it can be suggested again as it is.
         public var isGeneric: Bool
         public var episodeIDs: [String]
+        /// The `IntentPreset` it comes from, if it is one rather than the user's own request.
+        public var preset: String? = nil
 
         /// The candidate as the recognizer's answer: help of its kind, with its wording as the task and no summary.
         public var intent: NotificationIntent { NotificationIntent(worthHelping: true, kind: kind ?? .other, task: task) }
+        public var predictor: TaskPredictor { preset == nil ? .retrieval : .preset }
     }
 
     public struct Prediction: Sendable {
@@ -122,11 +127,17 @@ public final class IntentRetriever: @unchecked Sendable {
         /// Whether the best candidate could be suggested without asking a model (see `Config`).
         public var confident: Bool
         /// The best candidate when it could stand in for a model that failed or gave no task: generic, close, and not
-        /// mostly declined, though it need not have most of the weight or more than one case.
+        /// mostly declined, though it need not have most of the weight or more than one case. Without one, the best
+        /// preset, unless the user mostly declined cases like this.
         public var fallback: Candidate?
         /// Whether learned weights ranked it (similarities are then probabilities).
         public var learned = false
+        /// Bundled common requests this context looks like (`IntentPreset`), best first, other than the user's own
+        /// candidates; their similarity is the match's score. Never `confident`, never shown to a model as history.
+        public var presets: [Candidate] = []
         public var best: Candidate? { candidates.first }
+        /// What may be offered as it is, under the input: the user's generic requests, then the presets.
+        public var offerable: [Candidate] { candidates.filter(\.isGeneric) + presets }
     }
 
     /// Which weights turn a case's features into its similarity.
@@ -159,31 +170,102 @@ public final class IntentRetriever: @unchecked Sendable {
     public let embedder: Embedder
     public var config: Config
     public var ranking: Ranking = .stored
-    /// Reference means by embedder name, shared because the double tap makes a retriever per request.
+    /// Common requests offered when the context looks like theirs; empty for none.
+    public var presets: [IntentPreset] = IntentPreset.all
+    public var presetWeights = IntentPreset.Weights()
+    /// Reference means by embedder name, and the presets' sample vectors by embedder, origin and presets, shared
+    /// because the double tap makes a retriever per request.
     private static let lock = NSLock()
     private static var referenceMeans: [String: [String: [Float]]] = [:]
+    private static var presetVectors: [String: [String: [EmbeddedVector]]] = [:]
 
     public init(store: KnowledgeStore, embedder: Embedder, config: Config = Config()) {
         self.store = store; self.embedder = embedder; self.config = config
     }
 
     /// Ranks what the user asked in earlier cases like `q`. With `sync`, first embeds the few contexts logged since the
-    /// last call.
+    /// last call. An embedder that fails (Ollama not running, say) leaves the words, sender, app and age to rank by, as
+    /// for a case with no vector: a weaker prediction rather than none. Cases it missed are embedded on a later call.
     public func predict(_ q: Query, sync: Bool = true) async throws -> Prediction {
-        if sync { try await store.syncEpisodeVectors(embedder: embedder) }
-        let query = try await embedder.embed([EpisodeContext.embeddable(q.context, origin: q.origin)]).first ?? nil
-        return try await predict(q, query: query, ranker: ranker())
+        var query: EmbeddedVector?
+        do {
+            if sync { try await store.syncEpisodeVectors(embedder: embedder) }
+            query = try await embedder.embed([EpisodeContext.embeddable(q.context, origin: q.origin)]).first ?? nil
+        } catch {
+            query = nil
+        }
+        let inputs = try await inputs(q, embedded: query != nil)
+        let prediction = rank(q, query: query, hashes: inputs.hashes, rows: inputs.rows, references: inputs.references, ranker: ranker())
+        guard !presets.isEmpty else { return prediction }
+        return await withPresets(prediction, q, query: query, references: inputs.references, requests: inputs.rows.compactMap(\.request))
     }
 
-    /// `predict` with the query's vector already made (`LearnedRanker` training uses the stored ones).
-    func predict(_ q: Query, query: EmbeddedVector?, ranker: LearnedRanker?) async throws -> Prediction {
-        let (rows, hashes, references) = try await inputs(q)
-        return rank(q, query: query, hashes: hashes, rows: rows, references: references, ranker: ranker)
+    // MARK: - Presets
+
+    /// `prediction` with the presets `q` looks like, worded in the user's language, other than its own candidates.
+    func withPresets(_ prediction: Prediction, _ q: Query, query: EmbeddedVector?, references: [String: [Float]],
+                     requests: [String]) async -> Prediction {
+        let matches = await presetMatches(q, query: query, references: references).filter { $0.score >= presetWeights.minScore }
+        let language = IntentPreset.language(context: q.context, requests: requests)
+        var out = prediction
+        out.presets = matches.compactMap { m in
+            guard let preset = presets.first(where: { $0.id == m.preset }) else { return nil }
+            let task = preset.task(in: language)
+            guard !prediction.candidates.contains(where: { Self.similarity($0.task, task) >= config.sameRequest }) else { return nil }
+            return Candidate(task: task, kind: preset.kind, share: 0, support: 0, similarity: m.score, isGeneric: true, episodeIDs: [],
+                             preset: preset.id)
+        }
+        if out.fallback == nil, prediction.declineShare < config.maxDeclineShare { out.fallback = out.presets.first }
+        return out
     }
 
-    /// The cases `q` is compared with, its word hashes, and the reference means.
-    func inputs(_ q: Query) async throws -> (rows: [Row], hashes: [String], references: [String: [Float]]) {
-        let references = try await references()
+    /// Every preset for `q`'s origin, scored, best first. The query is compared with each preset's closest sample
+    /// context in its space, centered on the samples and the everyday messages: what every screen or notification
+    /// shares says nothing about which preset it is.
+    func presetMatches(_ q: Query, query: EmbeddedVector?, references: [String: [Float]]) async -> [IntentPreset.Match] {
+        let eligible = presets.filter { $0.origins.contains(q.origin) }
+        var cosines: [String: Double] = [:]
+        if let query, !query.values.isEmpty, let samples = await presetSamples(origin: q.origin) {
+            func inSpace(_ vs: [EmbeddedVector]) -> [[Float]] { vs.filter { $0.space == query.space && $0.values.count == query.values.count }.map(\.values) }
+            let all = inSpace(samples.values.flatMap { $0 })
+            let center = Self.center(all, reference: references[query.space], dim: query.values.count, referenceWeight: Float(max(1, all.count)))
+            let v = Self.centered(query.values, center)
+            func closest(_ vs: [EmbeddedVector]?) -> Double? { inSpace(vs ?? []).map { Double(Self.dot(v, Self.centered($0, center))) }.max() }
+            // Without unrelated samples in this space, nothing to measure against: resemblance does not count.
+            if let unrelated = closest(samples[Self.unrelatedKey]) {
+                for preset in eligible { cosines[preset.id] = closest(samples[preset.id]).map { $0 - unrelated } }
+            }
+        }
+        return eligible.map { $0.match(context: q.context, app: q.app, cosine: cosines[$0.id], weights: presetWeights) }
+            .sorted { $0.score > $1.score }
+    }
+
+    static let unrelatedKey = "(unrelated)"
+
+    /// The presets' sample contexts for `origin`, and the unrelated ones under `unrelatedKey`, embedded once per
+    /// embedder; nil when the embedder fails.
+    private func presetSamples(origin: String) async -> [String: [EmbeddedVector]]? {
+        let eligible = presets.filter { $0.origins.contains(origin) }
+        let key = ([embedder.name, origin] + eligible.map(\.id)).joined(separator: "|")
+        if let cached = Self.lock.withLock({ Self.presetVectors[key] }) { return cached }
+        let groups = eligible.map { ($0.id, $0.examples) } + [(Self.unrelatedKey, IntentPreset.unrelated[origin] ?? [])]
+        let texts = groups.flatMap { $0.1.map { EpisodeContext.embeddable($0, origin: origin) } }
+        guard let vectors = try? await embedder.embed(texts), vectors.count == texts.count else { return nil }
+        var out: [String: [EmbeddedVector]] = [:], i = 0
+        for (id, examples) in groups {
+            for _ in examples {
+                if let v = vectors[i], !v.values.isEmpty { out[id, default: []].append(v) }
+                i += 1
+            }
+        }
+        Self.lock.withLock { Self.presetVectors[key] = out }
+        return out
+    }
+
+    /// The cases `q` is compared with, its word hashes, and the reference means (only needed, and only embedded, when
+    /// `q` has a vector; without them, the stored vectors alone center it).
+    func inputs(_ q: Query, embedded: Bool = true) async throws -> (rows: [Row], hashes: [String], references: [String: [Float]]) {
+        let references = embedded ? ((try? await references()) ?? [:]) : [:]
         let rows = try store.retrievalRows(origin: q.origin, embedder: embedder.name, since: q.now.addingTimeInterval(-config.windowDays * 86_400),
                                            before: q.now, limit: config.scanLimit)
         let hashes = q.words.isEmpty ? [] : EpisodeTerms.hashes(q.words, salt: try store.episodeSalt())
@@ -317,17 +399,17 @@ public final class IntentRetriever: @unchecked Sendable {
             return Choice(intent: best.intent, predictor: .retrieval)
         }
         let fallback = prediction?.fallback
-        guard let recognize else { return Choice(intent: fallback?.intent, predictor: fallback.map { _ in .retrieval }) }
+        guard let recognize else { return Choice(intent: fallback?.intent, predictor: fallback?.predictor) }
         do {
             var intent = try await recognize()
             guard intent.worthHelping else { return Choice(intent: intent) }
             if !intent.task.isEmpty { return Choice(intent: intent, predictor: .model) }
             guard let fallback else { return Choice(intent: intent) }
             intent.task = fallback.task
-            return Choice(intent: intent, predictor: .retrieval)
+            return Choice(intent: intent, predictor: fallback.predictor)
         } catch {
             if error is CancellationError || Task.isCancelled { return Choice(modelError: error) }
-            return Choice(intent: fallback?.intent, predictor: fallback.map { _ in .retrieval }, modelError: error)
+            return Choice(intent: fallback?.intent, predictor: fallback?.predictor, modelError: error)
         }
     }
 
@@ -411,12 +493,18 @@ public final class IntentRetriever: @unchecked Sendable {
     private static let timeWords = ["今天", "明天", "后天", "昨天", "今晚", "明晚", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周末",
                                     "星期", "礼拜", "下周", "上周", "月底", "月初"]
     private static let quotes = Set("\"“”「」『』")
+    /// A Chinese number with a unit of time, date, amount or count; 一 only with a unit it must count ("一号", not "一个").
+    private static let chineseCount = "[二三四五六七八九十两百千万][一二三四五六七八九十]*(点|号|日|月|年|天|周|小时|分钟|分|秒|岁|块|元|个|次|位|人|楼|层|页|张|份)"
+        + "|一(号|日|月|年|天|周|小时|分钟|秒|岁|块|元)"
 
     /// Whether `task` can be suggested again as it is: short, and without numbers, dates or times, links, phone numbers,
     /// addresses, names, quotes or redacted parts, which would belong to the case it was said about.
     static func isGeneric(_ task: String) -> Bool {
         let t = task.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, t.count <= 60, !t.contains(where: \.isNumber), !t.contains("[REDACTED"),
+        // Digits, and Chinese numerals with a unit ("三点", "两个", "五号"): `Character.isNumber` would also refuse
+        // "看一下" and "一起", where 一 counts nothing.
+        guard !t.isEmpty, t.count <= 60, !t.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains),
+              t.range(of: Self.chineseCount, options: .regularExpression) == nil, !t.contains("[REDACTED"),
               !t.contains(where: { quotes.contains($0) }), !timeWords.contains(where: { t.contains($0) })
         else { return false }
         let types: NSTextCheckingResult.CheckingType = [.date, .link, .phoneNumber, .address]

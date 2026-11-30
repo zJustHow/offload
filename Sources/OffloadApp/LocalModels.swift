@@ -5,7 +5,7 @@ import OffloadCore
 /// progress, and how a downloaded embedder compares with the one in use. Settings change through `AppModel`.
 @MainActor
 final class LocalModelsModel: ObservableObject {
-    enum Server: Equatable { case checking, notRunning, running(version: String) }
+    enum Server: Equatable { case checking, starting, notRunning, running(version: String) }
     struct Download: Equatable {
         var status: String
         var fraction: Double?
@@ -34,9 +34,12 @@ final class LocalModelsModel: ObservableObject {
     var embeddingModels: [String] { installed.filter(\.isEmbedding).map(\.name) }
     func isInstalled(_ name: String) -> Bool { OllamaClient.includes(installed, name) }
 
-    /// Asks Ollama whether it runs and what it has.
+    /// Asks Ollama whether it runs and what it has. While it is being started, a check that finds it down changes nothing.
     func refresh() async {
-        guard let version = await client.version() else { server = .notRunning; installed = []; return }
+        guard let version = await client.version() else {
+            if server != .starting { server = .notRunning; installed = [] }
+            return
+        }
         server = .running(version: version)
         installed = (try? await client.models()) ?? installed
     }
@@ -69,6 +72,16 @@ final class LocalModelsModel: ObservableObject {
                 self.downloads[name] = Task.isCancelled || error is CancellationError ? nil : Download(status: "", error: ErrorText.friendly(error))
             }
         }
+    }
+
+    /// Starts Ollama (`OllamaLauncher`), showing that it is starting, then whether it runs.
+    func start() async {
+        guard server != .starting else { return }
+        if await client.version() != nil { await refresh(); return }
+        server = .starting
+        let ok = await OllamaLauncher.shared.ensureRunning()
+        server = ok ? .checking : .notRunning
+        await refresh()
     }
 
     func cancelDownload(_ name: String) {
@@ -145,25 +158,43 @@ private final class ProgressThrottle: @unchecked Sendable {
 
 extension AppModel {
     /// The OpenAI-compatible model reading notifications and the screen, if one is set; nil when the assistant's does.
-    var localIntentModel: String? { config.intent.flatMap { $0.provider == .openaiCompatible ? $0.model : nil } }
+    /// Names are spelled as `OllamaClient.models` lists them, without `:latest`, so the pickers find them.
+    var localIntentModel: String? {
+        config.intent.flatMap { $0.provider == .openaiCompatible ? $0.model.map(OllamaClient.canonicalName) : nil }
+    }
     /// The OpenAI-compatible embedder for earlier cases, if one is set; nil when the index's is used.
-    var localEpisodeEmbedder: String? { config.episodeEmbedding.flatMap { $0.kind == .openaiCompatible ? $0.model : nil } }
+    var localEpisodeEmbedder: String? {
+        config.episodeEmbedding.flatMap { $0.kind == .openaiCompatible ? $0.model.map(OllamaClient.canonicalName) : nil }
+    }
 
     /// Has Ollama's `name` read notifications and the screen, without reasoning first; nil gives it back to the
     /// assistant's model.
     func setIntentModel(_ name: String?) {
-        update { $0.intent = name.map { ModelProfile(provider: .openaiCompatible, baseURL: OllamaClient.openAIBase, model: $0, thinking: false) } }
+        update { $0.intent = name.map { ModelProfile(provider: .openaiCompatible, baseURL: OllamaClient.openAIBase,
+                                                     model: OllamaClient.canonicalName($0), thinking: false) } }
     }
 
     /// Has Ollama's `name` embed earlier cases; nil gives them back to the index's embedder.
     func setEpisodeEmbedder(_ name: String?) {
-        update { $0.episodeEmbedding = name.map { EmbeddingProfile(kind: .openaiCompatible, baseURL: OllamaClient.openAIBase, model: $0) } }
+        update { $0.episodeEmbedding = name.map { EmbeddingProfile(kind: .openaiCompatible, baseURL: OllamaClient.openAIBase,
+                                                                   model: OllamaClient.canonicalName($0)) } }
+    }
+
+    /// Starts Ollama in the background when a setting uses it and it is not running (`Runtime.startsOllama`), so the
+    /// first notification or double tap finds it.
+    func startOllamaIfUsed() {
+        guard runtime?.startsOllama == true else { return }
+        Task { [weak self] in await self?.localModels.start() }
+    }
+
+    func setStartOllama(_ on: Bool) {
+        update { $0.startOllama = on }
     }
 
     /// After a suggested model is downloaded: the reading model is put to use if none is set; an embedder is compared
     /// with the one in use first, for the user to choose.
     func localModelDownloaded(_ name: String) {
-        guard let suggested = RecommendedLocalModel.all.first(where: { name == $0.id || name == $0.id + ":latest" }) else { return }
+        guard let suggested = RecommendedLocalModel.all.first(where: { OllamaClient.canonicalName(name) == $0.id }) else { return }
         switch suggested.role {
         case .intent: if config.intent == nil { setIntentModel(name) }
         case .episodeEmbedding: localModels.compare(name, runtime: runtime)

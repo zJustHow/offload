@@ -68,6 +68,7 @@ public enum IntentPredictionEval {
                            ranking: IntentRetriever.Ranking = .stored, samples: Int = 0) async throws -> Report {
         try await store.syncAllEpisodeVectors(embedder: embedder)
         let retriever = IntentRetriever(store: store, embedder: embedder, config: config)
+        retriever.presets = []          // the user's own requests only: presets are not what is measured here
         retriever.ranking = ranking
         let cases = try store.replayCases(origin: origin, embedder: embedder.name)
         var report = Report()

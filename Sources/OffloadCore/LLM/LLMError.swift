@@ -18,3 +18,15 @@ public enum LLMError: Error, CustomStringConvertible, Sendable {
         }
     }
 }
+
+extension LLMError {
+    /// Whether `error` means the model could not be reached or is not there (a local server not running, a model not
+    /// downloaded), rather than that it answered badly: what falling back to another model, or starting Ollama, is for.
+    public static func isUnreachable(_ error: Error) -> Bool {
+        if let e = error as? LLMError, case .http(let status, _) = e { return [404, 502, 503].contains(status) }
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        return [NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorNetworkConnectionLost,
+                NSURLErrorNotConnectedToInternet, NSURLErrorTimedOut].contains(ns.code)
+    }
+}

@@ -66,6 +66,9 @@ open build/Offload.app
 - **Help with the screen**: double-tap the right ⌘ key (Settings → General). The notch shows the steps while the
   assistant reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
   send or dismiss. Nothing happens until you send it; then it goes to the assistant like anything you type there.
+  Before it knows what you usually ask, common requests (reply to this email, fill in this form, add this to the
+  calendar, save this to Notes...) open the input at once when the screen looks like them, while the model refines
+  them, and are offered under it; what you send becomes yours, and suggested again next time.
 - **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules and a
   learned preference model whether a notification needs you, and offers help in the notch. Your answers are
   logged and train the preference model.
@@ -147,6 +150,9 @@ offload config model intent --provider ollama --model qwen3.5:4b --no-thinking
 Settings → Models → "Models on this Mac" does the same without the command line: it finds Ollama (or links to its
 download), downloads the suggested models (Qwen3.5 4B, EmbeddingGemma) with progress, sets which model reads
 notifications and which finds earlier cases, and compares a downloaded embedder with the one in use first.
+When a model set there is on Ollama, Offload starts Ollama (hidden, in the menu bar) when it opens and when a request
+finds it stopped; it never quits it. While Ollama is not running, the assistant's model reads notifications and the
+screen, and earlier cases are found by their words. "Start Ollama when Offload needs it" turns the starting off.
 
 Finding earlier cases like a new notification can have its own embedding model too, without re-indexing everything.
 Compare it with the one in use first, on your log or on a bundled English and Chinese one:
