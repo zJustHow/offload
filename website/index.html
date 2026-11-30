@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Offload — the assistant that remembers your Mac</title>
+  <meta name="description" content="Offload is a personal assistant for macOS. It indexes your files, mail, chats and calendar on your Mac, answers from them, drafts replies and operates the Mac when you ask.">
+  <meta name="theme-color" content="#212121">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js')</script>
+</head>
+<body>
+
+<!-- Icon sprite: 24×24, drawn with the current text color. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 1.5c.5 5.6 4.9 10 10.5 10.5-5.6.5-10 4.9-10.5 10.5C11.5 16.9 7.1 12.5 1.5 12 7.1 11.5 11.5 7.1 12 1.5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 8h6M9 12h6M9 16h3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5.5 3.5 19 10l-5.8 1.9-2 5.8z"/></symbol>
+    <symbol id="i-cmd" viewBox="0 0 24 24"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.7 2.7L16 9.6"/></symbol>
+    <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></symbol>
+    <symbol id="i-circle-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="2.6 2.6"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9.5 2.5v3M14.5 2.5v3M9.5 18.5v3M14.5 18.5v3M2.5 9.5h3M2.5 14.5h3M18.5 9.5h3M18.5 14.5h3"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 17.9 11 3.75 3.75 0 0 1 17.5 18.5z"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M12.5 15H17"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3.5 9 5-9 5-9-5z"/><path d="m3 13.5 9 5 9-5"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v4.5M15 3v4.5M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5M4.5 3.5v3.5H8M4 13a8 8 0 0 0 14.6 4.5M19.5 20.5V17H16"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A9.7 9.7 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-2.9 4.1M6.3 6.4A13.4 13.4 0 0 0 2.5 12c1 2.5 4.5 7 9.5 7a9.6 9.6 0 0 0 4.6-1.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  </defs>
+</svg>
+
+<header class="nav" id="top">
+  <div class="nav-inner">
+    <a class="brand" href="#top" aria-label="Offload, back to top">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>
+      offload
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#models">Models</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-ghost hide-sm" href="https://github.com/zJustHow/offload">GitHub</a>
+      <a class="btn btn-primary" href="#download">Download for Mac</a>
+    </div>
+  </div>
+</header>
+
+<main>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <div class="badges" data-reveal>
+          <span class="badge"><i class="dot" aria-hidden="true"></i>Lives in your <b>notch</b></span>
+          <span class="badge"><i class="dot" aria-hidden="true"></i>Index stays <b>on your Mac</b></span>
+        </div>
+        <h1 data-reveal style="--rd:.06s">The assistant that remembers your Mac, and runs it for you</h1>
+        <p class="lede" data-reveal style="--rd:.12s">Right in your notch. Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Space</kbd> and ask.</p>
+        <div class="hero-actions" data-reveal style="--rd:.18s">
+          <a class="btn btn-primary btn-lg" href="#download">Download for Mac</a>
+          <a class="btn btn-ghost btn-lg" href="#features">See what it does</a>
+        </div>
+        <ul class="perks" data-reveal style="--rd:.24s">
+          <li><svg class="ic"><use href="#i-chip"/></svg>Apple's on-device model built in</li>
+          <li><svg class="ic"><use href="#i-eye-off"/></svg>Redacted before it leaves</li>
+          <li><svg class="ic"><use href="#i-hand"/></svg>Asks before it acts</li>
+        </ul>
+      </div>
+
+      <div class="hero-visual" data-reveal style="--rd:.1s">
+        <div class="demo" data-demo data-animate>
+          <div class="mac">
+            <div class="screen" aria-hidden="true">
+              <div class="wall"></div>
+
+              <div class="menubar">
+                <span class="mb-app">Mail</span><span>File</span><span>Edit</span><span>View</span><span>Message</span>
+                <span class="mb-right"><svg class="ic mb-mark"><use href="#i-sparkle"/></svg><span>Fri 9:41</span></span>
+              </div>
+
+              <div class="win">
+                <div class="win-bar"><i></i><i></i><i></i></div>
+                <div class="win-body">
+                  <div class="win-side"><b></b><b></b><b></b><b></b><b></b></div>
+                  <div class="win-list">
+                    <div class="li on"><strong>Bright Smile Dental</strong><span>Your appointment is confirmed</span></div>
+                    <div class="li"><strong>Sam Ortiz</strong><span>Thursday?</span></div>
+                    <div class="li"><strong>Landlord</strong><span>Re: lease renewal</span></div>
+                    <div class="li"><strong>TAP Air</strong><span>Your booking K7P2QX</span></div>
+                  </div>
+                  <div class="win-msg">
+                    <strong>Your appointment is confirmed</strong>
+                    <span class="meta">Bright Smile Dental · today</span>
+                    <p>Hi! See you on <em>Thursday at 3:00 pm</em> for your check-up.</p>
+                    <b></b><b></b><b class="s"></b>
+                  </div>
+                </div>
+              </div>
+
+              <div class="banner">
+                <span class="banner-ic"><svg class="ic"><use href="#i-chat"/></svg></span>
+                <span><strong>Maya</strong><br>Are we still on for 7?</span>
+              </div>
+
+              <div class="hud"><kbd>⌘</kbd><kbd>⌘</kbd><span>Right ⌘, twice</span></div>
+
+              <div class="dock"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+              <div class="edge-glow" aria-hidden="true">
+                <i style="--w:1.5px;--b:0px;--o:.95;--d:0s"></i>
+                <i style="--w:3px;--b:2px;--o:.8;--d:-.5s"></i>
+                <i style="--w:5px;--b:7px;--o:.5;--d:-1s"></i>
+                <i style="--w:8px;--b:14px;--o:.32;--d:-1.5s"></i>
+              </div>
+
+              <div class="notch" data-state="closed">
+                <div class="notch-inner">
+                  <div class="field">
+                    <span class="mark sm"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>
+                    <span class="field-text" data-placeholder="Ask, reply or get something done…"></span><span class="caret"></span>
+                  </div>
+
+                  <div class="work" hidden>
+                    <div class="work-head"><i class="thinking-dot"></i><span class="work-label shimmer"></span></div>
+                    <ul class="trail"></ul>
+                  </div>
+
+                  <div class="scene" data-scene="ask">
+                    <p class="answer">Rent goes to €1,240 from 1 March, and you keep the bike storage in the basement. You agreed by email on 12 January.</p>
+                    <div class="sources">
+                      <span class="src"><svg class="ic"><use href="#i-mail"/></svg>Re: lease renewal</span>
+                      <span class="src"><svg class="ic"><use href="#i-note"/></svg>Flat</span>
+                    </div>
+                  </div>
+
+                  <div class="scene" data-scene="draft">
+                    <div class="title-row"><svg class="ic"><use href="#i-pen"/></svg>Reply to Sam</div>
+                    <div class="box">Hi Sam, Thursday works for me. Shall we say 2 pm at the studio?</div>
+                    <p class="note">Drafted in Messages. Nothing is sent until you approve.</p>
+                    <div class="row-btns"><span class="nbtn">Edit</span><span class="nbtn pro">Send</span></div>
+                  </div>
+
+                  <div class="scene" data-scene="act">
+                    <div class="title-row"><svg class="ic"><use href="#i-hand"/></svg>Allow this?</div>
+                    <div class="box">Book the 7:40 to Lyon on Friday and pay €64.00 with your saved card.</div>
+                    <p class="note">This cannot be undone.</p>
+                    <div class="row-btns"><span class="nbtn">Don't allow</span><span class="nbtn pro">Allow</span></div>
+                  </div>
+
+                  <div class="scene" data-scene="screen">
+                    <p class="caption">Common requests</p>
+                    <div class="chips">
+                      <span class="chip"><svg class="ic"><use href="#i-mail"/></svg>Reply to this email</span>
+                      <span class="chip"><svg class="ic"><use href="#i-cal"/></svg>Add this to the calendar</span>
+                      <span class="chip"><svg class="ic"><use href="#i-note"/></svg>Save this to Notes</span>
+                    </div>
+                  </div>
+
+                  <div class="scene" data-scene="notify">
+                    <div class="title-row"><svg class="ic"><use href="#i-sparkle"/></svg>Maya <span class="dim">Messages</span></div>
+                    <p class="answer">Are we still on for 7? I can bring the projector.</p>
+                    <div class="row-btns split"><span class="note">Want a hand with this?</span><span class="nbtn">Not now</span><span class="nbtn pro">Reply</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tabs" role="group" aria-label="Show what Offload can do">
+            <button class="tab" aria-pressed="true" data-tab="ask"><svg class="ic"><use href="#i-search"/></svg><span>Ask</span><i class="bar"></i></button>
+            <button class="tab" aria-pressed="false" data-tab="draft"><svg class="ic"><use href="#i-pen"/></svg><span>Draft</span><i class="bar"></i></button>
+            <button class="tab" aria-pressed="false" data-tab="act"><svg class="ic"><use href="#i-cursor"/></svg><span>Act</span><i class="bar"></i></button>
+            <button class="tab" aria-pressed="false" data-tab="screen"><svg class="ic"><use href="#i-cmd"/></svg><span>Screen</span><i class="bar"></i></button>
+            <button class="tab" aria-pressed="false" data-tab="notify"><svg class="ic"><use href="#i-bell"/></svg><span>Notify</span><i class="bar"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scattered -->
+  <section class="loose" data-animate>
+    <div class="floaties" aria-hidden="true">
+      <span class="fl pill" style="--x:5%;--y:12%;--d:-1s">Booking code for Lisbon?</span>
+      <span class="fl tile" style="--x:19%;--y:30%;--d:-3s"><svg class="ic"><use href="#i-mail"/></svg><b class="count">23</b></span>
+      <span class="fl tile far" style="--x:9%;--y:52%;--d:-5s"><svg class="ic"><use href="#i-chat"/></svg></span>
+      <span class="fl pill hide-md" style="--x:3%;--y:76%;--d:-2s"><svg class="ic"><use href="#i-mail"/></svg>Re: lease renewal</span>
+      <span class="fl tile hide-md" style="--x:22%;--y:86%;--d:-6s"><svg class="ic"><use href="#i-folder"/></svg></span>
+      <span class="fl tile" style="--x:76%;--y:10%;--d:-4s"><svg class="ic"><use href="#i-cal"/></svg><b class="count">2</b></span>
+      <span class="fl pill" style="--x:79%;--y:28%;--d:-2.5s"><svg class="ic"><use href="#i-doc"/></svg>Invoice_March.pdf</span>
+      <span class="fl tile far" style="--x:88%;--y:50%;--d:-1.5s"><svg class="ic"><use href="#i-note"/></svg></span>
+      <span class="fl pill hide-md" style="--x:73%;--y:72%;--d:-4.5s">Where did we land on the budget?</span>
+      <span class="fl tile hide-md" style="--x:80%;--y:88%;--d:-3.5s"><svg class="ic"><use href="#i-doc"/></svg><b class="count">9</b></span>
+      <span class="fl pill far hide-md" style="--x:32%;--y:5%;--d:-5.5s"><svg class="ic"><use href="#i-cal"/></svg>Dentist · Thu 3 pm</span>
+      <span class="fl pill far hide-md" style="--x:56%;--y:93%;--d:-.5s"><svg class="ic"><use href="#i-chat"/></svg>What did Maya say about the venue?</span>
+    </div>
+    <div class="container">
+      <p class="loose-lead" data-reveal>Your answers are already on your Mac. They're just spread across</p>
+      <h2 class="stats">
+        <span data-reveal style="--rd:.05s">12,000 files</span>
+        <span data-reveal style="--rd:.12s">4 inboxes</span>
+        <span data-reveal style="--rd:.19s">30 group chats</span>
+      </h2>
+    </div>
+  </section>
+
+  <!-- Meet Offload -->
+  <section class="band" id="features" data-animate>
+    <div class="container feat-grid" data-features>
+      <div class="feat-copy">
+        <p class="eyebrow" data-reveal><span class="mark xs"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>Meet Offload</p>
+        <h2 data-reveal style="--rd:.06s">The assistant that knows where you put things</h2>
+        <div class="feat-list" data-reveal style="--rd:.12s">
+          <div class="feat-item active">
+            <button aria-expanded="true" aria-controls="fp-1"><span class="num">01</span>Answers from memory</button>
+            <div class="feat-body"><div><p>Hybrid search (keywords, trigrams and meaning) finds an exact booking code as reliably as a loosely worded question, and every answer says where it came from.</p></div></div>
+            <i class="feat-prog"></i>
+          </div>
+          <div class="feat-item">
+            <button aria-expanded="false" aria-controls="fp-2"><span class="num">02</span>Operates the Mac</button>
+            <div class="feat-body"><div><p>One agent decides whether to answer from memory or act: it clicks, types and moves between apps. Replies are drafted for you to approve, never sent on their own.</p></div></div>
+            <i class="feat-prog"></i>
+          </div>
+          <div class="feat-item">
+            <button aria-expanded="false" aria-controls="fp-3"><span class="num">03</span>Help with what's on screen</button>
+            <div class="feat-body"><div><p>Double-tap the right ⌘. A model on this Mac reads the screen and puts a suggestion in the input. Nothing happens until you send it.</p></div></div>
+            <i class="feat-prog"></i>
+          </div>
+          <div class="feat-item">
+            <button aria-expanded="false" aria-controls="fp-4"><span class="num">04</span>Notifications that need you</button>
+            <div class="feat-body"><div><p>Rules, a preference model that learns from your answers and a model on this Mac decide which notifications need you, and offer help in the notch.</p></div></div>
+            <i class="feat-prog"></i>
+          </div>
+        </div>
+      </div>
+
+      <div class="feat-stage" data-reveal style="--rd:.1s">
+        <!-- 01 Search -->
+        <div class="feat-panel active" id="fp-1">
+          <div class="ui search-ui">
+            <div class="ui-field"><svg class="ic"><use href="#i-search"/></svg><span>booking code lisbon</span><span class="mode">hybrid</span></div>
+            <div class="res">
+              <span class="res-ic"><svg class="ic"><use href="#i-mail"/></svg></span>
+              <div><strong>Your booking is confirmed</strong><span class="meta">Mail · TAP Air · 3 Mar</span><p>…Lisbon, 14 April. Your booking code is <mark>K7P2QX</mark>. Check in from…</p></div>
+              <span class="tag">exact</span>
+            </div>
+            <div class="res">
+              <span class="res-ic"><svg class="ic"><use href="#i-note"/></svg></span>
+              <div><strong>Lisbon trip</strong><span class="meta">Notes · 28 Feb</span><p>Flight on the 14th, <mark>code</mark> in the TAP email. Hotel near Alfama…</p></div>
+              <span class="tag">meaning</span>
+            </div>
+            <div class="res dim">
+              <span class="res-ic"><svg class="ic"><use href="#i-chat"/></svg></span>
+              <div><strong>Inês</strong><span class="meta">WhatsApp · 2 Mar</span><p>Send me your flight details when you <mark>book</mark>!</p></div>
+              <span class="tag">keywords</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 02 Agent -->
+        <div class="feat-panel" id="fp-2">
+          <div class="ui notch-ui">
+            <div class="ui-field ask"><span class="mark sm"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span><span>Fill in the visa form with my details</span></div>
+            <ul class="checklist">
+              <li class="done"><svg class="ic"><use href="#i-check-circle"/></svg>Open the form in Safari</li>
+              <li class="done"><svg class="ic"><use href="#i-check-circle"/></svg>Fill in name, address and dates</li>
+              <li class="active"><svg class="ic"><use href="#i-circle-dot"/></svg>Enter the passport number</li>
+              <li><svg class="ic"><use href="#i-circle"/></svg>Submit</li>
+            </ul>
+            <div class="approve">
+              <div class="title-row"><svg class="ic"><use href="#i-hand"/></svg>Type your passport number?</div>
+              <p class="note">Sensitive input always asks first.</p>
+              <div class="row-btns"><span class="nbtn">Don't allow</span><span class="nbtn pro">Allow</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 03 Screen -->
+        <div class="feat-panel" id="fp-3">
+          <div class="ui screen-ui">
+            <div class="keys">
+              <span class="key">option</span>
+              <span class="key cmd tap"><span>⌘</span><small>command</small><i class="ripple"></i><i class="ripple r2"></i></span>
+            </div>
+            <div class="ui-field ask glow"><span class="mark sm"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span><span>Add “Dentist, Thu 3 pm” to Calendar</span><span class="caret"></span></div>
+            <div class="chips center">
+              <span class="chip"><svg class="ic"><use href="#i-mail"/></svg>Reply to this email</span>
+              <span class="chip"><svg class="ic"><use href="#i-doc"/></svg>Fill in this form</span>
+              <span class="chip"><svg class="ic"><use href="#i-note"/></svg>Save this to Notes</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 04 Notifications -->
+        <div class="feat-panel" id="fp-4">
+          <div class="ui notif-ui">
+            <div class="notif muted"><span class="res-ic"><svg class="ic"><use href="#i-doc"/></svg></span><div><strong>Morning briefing</strong><p>Five stories for your Tuesday</p></div><span class="tag">logged</span></div>
+            <div class="notif muted"><span class="res-ic"><svg class="ic"><use href="#i-mail"/></svg></span><div><strong>Weekend offer</strong><p>20% off everything until Sunday</p></div><span class="tag">logged</span></div>
+            <div class="notif hot">
+              <span class="res-ic"><svg class="ic"><use href="#i-chat"/></svg></span>
+              <div><strong>Maya</strong><p>Are we still on for 7? I can bring the projector.</p></div>
+              <span class="tag on">needs you</span>
+              <div class="notif-foot"><span class="note">Want a hand with this?</span><span class="nbtn">Not now</span><span class="nbtn pro">Reply</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="container">
+      <div class="more" data-reveal>
+        <span class="chip lg"><svg class="ic"><use href="#i-pen"/></svg>Reply drafts</span>
+        <span class="chip lg"><svg class="ic"><use href="#i-moon"/></svg>Overnight suggestions</span>
+        <span class="chip lg"><svg class="ic"><use href="#i-plug"/></svg>MCP server for Claude</span>
+        <span class="chip lg"><svg class="ic"><use href="#i-loop"/></svg>Folders kept in sync live</span>
+        <span class="chip lg"><svg class="ic"><use href="#i-terminal"/></svg>A full command line</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Privacy -->
+  <section class="section" id="privacy">
+    <div class="container">
+      <div class="center-head">
+        <h2 data-reveal>Private by design,<br>not by promise</h2>
+        <div class="seals" data-reveal style="--rd:.08s">
+          <span class="seal"><svg class="ic"><use href="#i-laptop"/></svg>On-device<br>index</span>
+          <span class="seal"><svg class="ic"><use href="#i-eye-off"/></svg>Redacted<br>twice</span>
+          <span class="seal"><svg class="ic"><use href="#i-shield"/></svg>No third-<br>party code</span>
+        </div>
+      </div>
+
+      <div class="cards3">
+        <article class="pcard" data-reveal>
+          <div class="visual">
+            <div class="ui mini approve-mini">
+              <div class="title-row"><svg class="ic"><use href="#i-hand"/></svg>Allow this?</div>
+              <div class="box">Send €240 to Alex for the deposit.</div>
+              <p class="note">This cannot be undone.</p>
+              <div class="row-btns"><span class="nbtn">Don't allow</span><span class="nbtn pro">Allow</span></div>
+            </div>
+          </div>
+          <h3>Asks before it acts</h3>
+          <p>Irreversible actions and sensitive input, like passwords, card numbers and verification codes, always ask first.</p>
+        </article>
+
+        <article class="pcard" data-reveal style="--rd:.08s">
+          <div class="visual">
+            <div class="ui mini redact">
+              <div class="rline"><span class="k">Card</span><span class="swap"><span class="raw">4539 1488 0343 6467</span><span class="tok">[CARD]</span></span></div>
+              <div class="rline"><span class="k">Passport</span><span class="swap"><span class="raw">X4R72K91</span><span class="tok">[PASSPORT]</span></span></div>
+              <div class="rline"><span class="k">API key</span><span class="swap"><span class="raw">sk-live-9f2c…e71a</span><span class="tok">[API KEY]</span></span></div>
+              <div class="rline plain"><span class="k">Flight</span><span>Lisbon, 14 April</span></div>
+            </div>
+          </div>
+          <h3>Redacted on the way in and out</h3>
+          <p>Card, ID and passport numbers, API keys and passwords are removed before indexing, and again before anything reaches a hosted model.</p>
+        </article>
+
+        <article class="pcard" data-reveal style="--rd:.16s">
+          <div class="visual">
+            <div class="ui mini toggles">
+              <div class="trow"><span><svg class="ic"><use href="#i-laptop"/></svg>Index on this Mac</span><i class="sw on"></i></div>
+              <div class="trow"><span><svg class="ic"><use href="#i-eye-off"/></svg>Hidden from Spotlight and backups</span><i class="sw on"></i></div>
+              <div class="trow"><span><svg class="ic"><use href="#i-chip"/></svg>Local assistant model</span><i class="sw on"></i></div>
+            </div>
+          </div>
+          <h3>Your index stays here</h3>
+          <p>A hosted model sees redacted excerpts of the requests it handles, never the whole index. Use a local model and nothing leaves at all.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Requests -->
+  <section class="section requests">
+    <div class="container center-head">
+      <h2 data-reveal>Hand it what you'd<br>otherwise dig for</h2>
+    </div>
+    <div class="marquee" data-marquee>
+      <div class="track">
+        <article class="qcard"><span class="q">“</span><p>What did I agree with my landlord?</p><footer><svg class="ic"><use href="#i-mail"/></svg>Answers from Mail and Notes</footer></article>
+        <article class="qcard"><span class="q">“</span><p>Find the booking code for my Lisbon flight.</p><footer><svg class="ic"><use href="#i-search"/></svg>Exact matches, not guesses</footer></article>
+        <article class="qcard"><span class="q">“</span><p>Reply to this email and say Thursday works.</p><footer><svg class="ic"><use href="#i-pen"/></svg>Drafted, sent when you approve</footer></article>
+        <article class="qcard"><span class="q">“</span><p>How much did I pay the plumber in March?</p><footer><svg class="ic"><use href="#i-doc"/></svg>Amounts straight from the PDF</footer></article>
+        <article class="qcard"><span class="q">“</span><p>Fill in this form with my details.</p><footer><svg class="ic"><use href="#i-cursor"/></svg>Operates the Mac, asks before submitting</footer></article>
+      </div>
+      <div class="track rev">
+        <article class="qcard"><span class="q">“</span><p>Add this to my calendar.</p><footer><svg class="ic"><use href="#i-cmd"/></svg>From what's on screen</footer></article>
+        <article class="qcard"><span class="q">“</span><p>What did Maya say about the venue?</p><footer><svg class="ic"><use href="#i-chat"/></svg>Answers from iMessage and WhatsApp</footer></article>
+        <article class="qcard"><span class="q">“</span><p>Save this to Notes.</p><footer><svg class="ic"><use href="#i-note"/></svg>From what's on screen</footer></article>
+        <article class="qcard"><span class="q">“</span><p>When is my passport appointment?</p><footer><svg class="ic"><use href="#i-cal"/></svg>Answers from Calendar and Mail</footer></article>
+        <article class="qcard"><span class="q">“</span><p>Book the 7:40 to Lyon on Friday.</p><footer><svg class="ic"><use href="#i-hand"/></svg>Pays only after you allow it</footer></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Models -->
+  <section class="section" id="models">
+    <div class="container models-grid">
+      <div class="models-copy">
+        <h2 data-reveal>Models</h2>
+        <p class="sub" data-reveal style="--rd:.06s">Starts with Apple's on-device model. Bring a stronger one when you want better answers.</p>
+        <div class="mchips" data-reveal style="--rd:.12s">
+          <span class="mchip"><span class="ic-wrap"><svg class="ic"><use href="#i-layers"/></svg></span>Hybrid search</span>
+          <span class="mchip"><span class="ic-wrap"><svg class="ic"><use href="#i-cursor"/></svg></span>25-turn agent tasks</span>
+          <span class="mchip"><span class="ic-wrap"><svg class="ic"><use href="#i-plug"/></svg></span>MCP server</span>
+          <span class="mchip"><span class="ic-wrap"><svg class="ic"><use href="#i-moon"/></svg></span>Nightly run</span>
+        </div>
+      </div>
+
+      <div class="mcards">
+        <article class="mcard feature" data-reveal>
+          <h3>On this Mac</h3>
+          <p class="sub">Apple's on-device model</p>
+          <div class="big">Built in</div>
+          <p class="note">Nothing to set up</p>
+          <ul>
+            <li><svg class="ic"><use href="#i-check"/></svg>Answers, drafts and suggestions</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Reads the screen and notifications</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Nothing leaves the Mac</li>
+          </ul>
+          <a class="btn btn-primary" href="#download">Download for Mac</a>
+        </article>
+        <article class="mcard" data-reveal style="--rd:.08s">
+          <h3>Local</h3>
+          <p class="sub">Ollama or LM Studio</p>
+          <div class="big">Qwen3.5 4B</div>
+          <p class="note">Suggested, downloaded from Settings</p>
+          <ul>
+            <li><svg class="ic"><use href="#i-check"/></svg>Started for you when it's needed</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Reads notifications in a second or two</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Nothing leaves the Mac</li>
+          </ul>
+          <a class="btn btn-ghost" href="#faq">How it works</a>
+        </article>
+        <article class="mcard" data-reveal style="--rd:.16s">
+          <h3>Hosted</h3>
+          <p class="sub">Claude, ChatGPT, any OpenAI-compatible API</p>
+          <div class="big">Bring your own</div>
+          <p class="note">Or an API key, kept in the Keychain</p>
+          <ul>
+            <li><svg class="ic"><use href="#i-check"/></svg>Best answers and agent runs</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Requests redacted before they leave</li>
+            <li><svg class="ic"><use href="#i-check"/></svg>Tools read-only, every call logged</li>
+          </ul>
+          <a class="btn btn-ghost" href="#faq">How it works</a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- CLI -->
+  <section class="section cli">
+    <div class="container cli-grid">
+      <div>
+        <p class="eyebrow" data-reveal><svg class="ic"><use href="#i-terminal"/></svg>For the command line</p>
+        <h2 data-reveal style="--rd:.06s">Everything the app does, from Terminal</h2>
+        <p class="sub" data-reveal style="--rd:.12s">The <code>offload</code> CLI indexes, searches, answers and runs the agent. Its MCP server lets Claude and other clients search your memory, read-only and redacted.</p>
+      </div>
+      <div class="term" data-reveal style="--rd:.1s">
+        <div class="term-bar"><i></i><i></i><i></i><span>offload — zsh</span></div>
+<pre><code><span class="p">$</span> offload sources add-folder ~/Notes   <span class="c"># choose what to index</span>
+<span class="p">$</span> offload cycle                        <span class="c"># read and index</span>
+<span class="p">$</span> offload search "booking code K7P2QX" <span class="c"># hybrid search</span>
+<span class="p">$</span> offload ask "what did I agree with my landlord?"
+<span class="p">$</span> offload agent --computer "file my receipts"</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="cta-wrap" id="download">
+    <div class="cta" data-animate>
+      <div class="grid-bg" aria-hidden="true"></div>
+      <div class="edge-glow on" aria-hidden="true">
+        <i style="--w:1.5px;--b:0px;--o:.9;--d:0s"></i>
+        <i style="--w:3px;--b:4px;--o:.8;--d:-.5s"></i>
+        <i style="--w:6px;--b:14px;--o:.55;--d:-1s"></i>
+        <i style="--w:10px;--b:30px;--o:.4;--d:-1.5s"></i>
+      </div>
+      <div class="cta-inner">
+        <span class="mark lg" data-reveal aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>
+        <p class="cta-eyebrow" data-reveal style="--rd:.05s">Stop digging</p>
+        <h2 data-reveal style="--rd:.1s">Let <em>Offload</em> remember it for you</h2>
+        <div class="hero-actions center" data-reveal style="--rd:.16s">
+          <a class="btn btn-primary btn-lg" href="https://github.com/zJustHow/offload/releases">Download for Mac</a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/zJustHow/offload">View on GitHub</a>
+        </div>
+        <p class="fine" data-reveal style="--rd:.2s">macOS 26 or later · Apple Silicon</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section" id="faq">
+    <div class="container faq-grid">
+      <div>
+        <h2 class="faq-title" data-reveal>Quick<br>answers</h2>
+        <p class="sub" data-reveal style="--rd:.06s">What you'd probably want to know before handing over your Mac.</p>
+      </div>
+      <div class="faq-list" data-reveal style="--rd:.08s">
+        <details open>
+          <summary>Does anything leave my Mac?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>Your sources are read and indexed on this Mac, and the index stays there, excluded from backups and Spotlight. If you choose a hosted model, it receives the redacted excerpts, profile and screen text of the requests it handles, never the whole index. With a local model, nothing leaves at all. Redaction is pattern-based and screenshots are not redacted, so choose what you share with a hosted model accordingly.</p>
+        </details>
+        <details>
+          <summary>Which models does it work with?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>Apple's on-device model, out of the box. Ollama, LM Studio or any OpenAI-compatible endpoint, the Anthropic API, and your Claude or ChatGPT subscription through their command-line tools. Reading the screen and notifications always uses a model on this Mac.</p>
+        </details>
+        <details>
+          <summary>What can it read?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>Folders (text, Markdown, HTML, PDF, Word, PowerPoint, and images through OCR), Apple Mail, iMessage and WhatsApp (chosen chat by chat), Apple Calendar, Apple Notes, SiYuan, Gmail and Google Calendar. You pick every source, and no language model reads them when they're indexed.</p>
+        </details>
+        <details>
+          <summary>Can it do something I didn't approve?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>Replies are drafted into the app's own field and sent only after you approve. Irreversible actions and sensitive input, such as passwords, card or ID numbers and verification codes, always ask first, and every tool call is logged.</p>
+        </details>
+        <details>
+          <summary>What permissions does it need?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>Only those for what you turn on. Operating the Mac needs Screen Recording and Accessibility; without them it answers from memory only. Mail, Messages, Notes and notifications need Full Disk Access. The first-run guide explains each one before asking.</p>
+        </details>
+        <details>
+          <summary>What do I need to run it?<svg class="ic"><use href="#i-plus"/></svg></summary>
+          <p>A Mac with Apple Silicon running macOS 26 or later. The interface is in English and supports VoiceOver and Reduce Motion.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="container">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="#top"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>offload</a>
+        <p class="tagline">A personal assistant for macOS that remembers your files, mail, chats and calendar, on your Mac.</p>
+      </div>
+      <div>
+        <h4>Product</h4>
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#models">Models</a>
+        <a href="#faq">FAQ</a>
+      </div>
+      <div>
+        <h4>Developers</h4>
+        <a href="https://github.com/zJustHow/offload">GitHub</a>
+        <a href="https://github.com/zJustHow/offload#readme">README</a>
+        <a href="https://github.com/zJustHow/offload/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      </div>
+      <div>
+        <h4>Get it</h4>
+        <a href="#download">Download for Mac</a>
+        <a href="https://github.com/zJustHow/offload/releases">Releases</a>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 Offload</span>
+      <span>This page loads nothing from anyone else.</span>
+    </div>
+  </div>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>
