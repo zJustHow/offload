@@ -94,6 +94,87 @@ final class NotchLiveTests: XCTestCase {
         model.dismiss()
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
     }
+
+    /// A long answer, and a long question, come in at the top and stay there, and fade like the request field where
+    /// they are scrolled out of view: at the top only the bottom fades, in the middle both edges, at the end only the
+    /// top. They once came in scrolled 4.5 to 6 pt, their first line cut off, because the transition's scale moved
+    /// the AppKit clip view (`NotchView.scrollingContentTransition`).
+    func testLongTextComesInAtTheTopAndFadesWhereItIsScrolled() throws {
+        guard let out = ProcessInfo.processInfo.environment["OFFLOAD_LIVE_NOTCH"] else { throw XCTSkip("set OFFLOAD_LIVE_NOTCH=<dir> to run") }
+        try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let model = NotchModel()
+        let controller = NotchWindowController(model: model)
+        let g = controller.geometry
+        let frame = NSRect(x: g.rect.midX - NotchView.canvas.width / 2, y: g.screenFrame.maxY - 520, width: NotchView.canvas.width, height: 520)
+        let back = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        back.contentView = NSHostingView(rootView: Color(white: 0.9))
+        back.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        back.orderFrontRegardless()
+        controller.install()
+        defer { controller.uninstall(); back.orderOut(nil) }
+        let panel = try XCTUnwrap(NSApp.windows.first { $0 is NotchPanel })
+
+        func shoot(_ name: String, after wait: TimeInterval) throws {
+            RunLoop.main.run(until: Date().addingTimeInterval(wait))
+            let top = NSScreen.screens[0].frame.maxY
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-R", "\(Int(frame.minX)),\(Int(top - frame.maxY)),\(Int(frame.width)),\(Int(frame.height))", "\(out)/notch-live-\(name).png"]
+            try p.run(); p.waitUntilExit()
+            XCTAssertEqual(p.terminationStatus, 0)
+        }
+        /// Waits out the transition, returning the new scroll view (not `old`, which may still be leaving) and the
+        /// furthest it was ever scrolled meanwhile.
+        func settle(replacing old: NSScrollView? = nil) throws -> (NSScrollView, CGFloat) {
+            var furthest: CGFloat = 0
+            func current() -> NSScrollView? { Self.scrollViews(in: panel.contentView!).first { $0 !== old } }
+            let start = Date()
+            while Date().timeIntervalSince(start) < 1.2 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                if let s = current() { furthest = max(furthest, abs(s.contentView.bounds.minY)) }
+            }
+            return (try XCTUnwrap(current(), "it scrolls"), furthest)
+        }
+        func scroll(_ s: NSScrollView, to y: CGFloat) { s.contentView.scroll(to: NSPoint(x: 0, y: y)); s.reflectScrolledClipView(s.contentView) }
+
+        let answer = (1...9).map { i in
+            "Part \(i). I've filled in every required field on the application, but I haven't submitted it. Please look it over and "
+                + "click \"Submit application\" yourself. Your name, email, phone, résumé and LinkedIn came from your profile."
+        }.joined(separator: "\n\n")
+        XCTAssertTrue(NotchLayout.answerScrolls(answer, notch: g.rect.size))
+        // As in use: the notch is open, thinking, when the answer arrives.
+        model.present(); model.input = "fill in the form"; model.submit()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        model.finish(answer: answer)
+        let (scroller, furthest) = try settle()
+        XCTAssertLessThan(furthest, 0.5, "it stays at the top while it comes in")
+        try shoot("answer-top", after: 0.1)
+        let end = (scroller.documentView?.frame.height ?? 0) - scroller.contentView.bounds.height
+        XCTAssertGreaterThan(end, 60)
+        scroll(scroller, to: 6)
+        try shoot("answer-scrolled-a-little", after: 0.4)
+        scroll(scroller, to: end / 2)
+        try shoot("answer-middle", after: 0.4)
+        scroll(scroller, to: end)
+        try shoot("answer-end", after: 0.4)
+
+        // A question past eight lines scrolls the same way.
+        let question = (1...6).map { i in "Point \(i): the form asks whether you need visa sponsorship now or in the future, and I am not sure which you meant." }
+            .joined(separator: " ")
+        XCTAssertTrue(NotchLayout.questionScrolls(question, notch: g.rect.size))
+        Task { _ = await model.requestAnswer(question: question, options: ["Yes", "No"]) }
+        let (asked, askedFurthest) = try settle(replacing: scroller)
+        XCTAssertLessThan(askedFurthest, 0.5, "the question stays at the top while it comes in")
+        try shoot("question-top", after: 0.1)
+        scroll(asked, to: (asked.documentView?.frame.height ?? 0) - asked.contentView.bounds.height)
+        try shoot("question-end", after: 0.4)
+        model.dismiss()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+    }
+
+    private static func scrollViews(in view: NSView) -> [NSScrollView] {
+        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
+    }
 }
 
 /// Screenshots the frosted glass of Home and the first-run guide over a backdrop, in windows set up like
@@ -139,10 +220,11 @@ final class HomeLiveTests: XCTestCase {
     }
 }
 
-/// Checks the glowing caret (`GlowCaretHostView` + `GlowCaret`) in a field and an editor. Opt-in via
-/// `OFFLOAD_LIVE_NOTCH`. A test runner cannot become the active app, so a non-activating panel stands in.
+/// Checks the glowing caret (`GlowCaret` in a `NotchContainerView`, as the notch has it) in a one-line field and a
+/// multi-line editor, the two kinds of text view the notch shows. Opt-in via `OFFLOAD_LIVE_NOTCH`. A test runner
+/// cannot become the active app, so a non-activating panel stands in.
 @MainActor
-final class AppWindowCaretLiveTests: XCTestCase {
+final class GlowCaretLiveTests: XCTestCase {
     private struct Fields: View {
         @State var search = ""
         @State var note = ""
@@ -164,7 +246,11 @@ final class AppWindowCaretLiveTests: XCTestCase {
         let w = NotchPanel(contentRect: NSRect(x: screen.midX - 260, y: screen.midY - 140, width: 520, height: 280), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         w.level = .floating
         w.appearance = NSAppearance(named: .darkAqua)
-        w.contentView = GlowCaretHostView(content: NSHostingView(rootView: Fields()))
+        let container = NotchContainerView(frame: NSRect(x: 0, y: 0, width: 520, height: 280))
+        let hosting = NSHostingView(rootView: Fields())
+        hosting.frame = container.bounds; hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        w.contentView = container
         let caret = GlowCaret(window: w)
         defer { caret.invalidate(); w.orderOut(nil) }
         w.makeKeyAndOrderFront(nil)
@@ -177,7 +263,7 @@ final class AppWindowCaretLiveTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.35))
             let f = w.frame
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(screen.maxY - f.maxY)),\(Int(f.width)),\(Int(f.height))", "\(out)/app-caret-\(name).png"]
+            p.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(screen.maxY - f.maxY)),\(Int(f.width)),\(Int(f.height))", "\(out)/caret-\(name).png"]
             try p.run(); p.waitUntilExit()
         }
         // Focuses the search field as a click would.

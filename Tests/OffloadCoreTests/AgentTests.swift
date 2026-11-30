@@ -23,6 +23,9 @@ final class FakeComputer: ComputerController, @unchecked Sendable {
     func press(element id: Int) async throws -> String { record("press \(id)"); return "pressed \(elementName(id) ?? "?")" }
     func setValue(element id: Int, to text: String) async throws -> String { record("set \(id) \(text)"); return "set \(elementName(id) ?? "?")" }
     func elementName(_ id: Int) -> String? { tree?.element(id)?.name }
+    /// What has keyboard focus, as `focusedControl()` reports it.
+    var focus: FocusedControl?
+    func focusedControl() -> FocusedControl? { focus }
 }
 
 /// Replays canned agent replies in order (then a COULD_NOT finish) and records every request.
@@ -304,6 +307,47 @@ extension AgentTests {
         XCTAssertTrue(asked.value[0].contains(#"button "Send""#))
         XCTAssertTrue(asked.value[0].contains("Message: \u{201C}Hi Mr. Alvarez, I confirm Friday at 3pm.\u{201D}"), asked.value[0])
         XCTAssertEqual(computer.log.filter { $0 != "ui_tree" }, ["set 1 Hi Mr. Alvarez, I confirm Friday at 3pm.", "press 3"])
+    }
+
+    func testReturnInAnOpenListOfChoicesPicksOneAndIsNotAsked() {
+        func key(_ combo: String, _ thought: String = "press return to confirm the selection", flagged: Bool = false) -> AgentAction {
+            AgentAction(thought: thought, tool: "key", args: ["combo": .string(combo)], declaredIrreversible: flagged)
+        }
+        let open = FocusedControl(role: "AXComboBox", name: #"combo box "Expected graduation""#, expanded: true)
+        XCTAssertFalse(RiskClassifier.isIrreversible(key("return"), focus: open), "Return picks the highlighted option")
+        XCTAssertFalse(RiskClassifier.isIrreversible(key("Enter"), focus: FocusedControl(role: "AXPopUpButton", name: "pop-up button", expanded: true)))
+        XCTAssertTrue(RiskClassifier.isIrreversible(key("return"), focus: FocusedControl(role: "AXComboBox", name: "combo box", expanded: false)),
+                      "a closed combo box passes Return to the form")
+        XCTAssertTrue(RiskClassifier.isIrreversible(key("return"), focus: FocusedControl(role: "AXTextField", name: #"text field "Message""#)))
+        XCTAssertTrue(RiskClassifier.isIrreversible(key("return")), "focus unknown: asks")
+        XCTAssertTrue(RiskClassifier.isIrreversible(key("cmd+return"), focus: open), "Cmd-Return sends even from a list")
+        XCTAssertTrue(RiskClassifier.isIrreversible(key("return", flagged: true), focus: open), "the model's own flag still counts")
+    }
+
+    func testPickingAnOptionWithReturnRunsWithoutApproval() async {
+        let computer = FakeComputer()
+        computer.focus = FocusedControl(role: "AXComboBox", name: #"combo box "Expected graduation""#, expanded: true)
+        let replies = Replies([
+            #"{"thought":"filter the list","tool":"type","args":{"text":"2029"}}"#,
+            #"{"thought":"choose it","tool":"key","args":{"combo":"return"}}"#,
+            #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"Chose 2029."}}"#,
+        ])
+        let asked = Box<[String]>([])
+        let result = await makeAgent(replies, computer: computer, confirm: { asked.append($0); return true }).run(task: "fill in the graduation year")
+        XCTAssertEqual(result.status, .done)
+        XCTAssertEqual(asked.value, [])
+        XCTAssertEqual(computer.log.filter { $0 != "screenshot" }, ["type 2029", "key return"])
+    }
+
+    func testAReturnApprovalSaysWhichControlItReaches() async {
+        let computer = FakeComputer()
+        computer.focus = FocusedControl(role: "AXTextField", name: #"text field "Message""#)
+        let replies = Replies([#"{"thought":"next","tool":"key","args":{"combo":"return"}}"#])
+        let asked = Box<[String]>([])
+        _ = await makeAgent(replies, computer: computer, confirm: { asked.append($0); return false }).run(task: "t")
+        XCTAssertEqual(asked.value.count, 1)
+        XCTAssertTrue(asked.value[0].hasPrefix(#"press return in text field "Message""#), asked.value[0])
+        XCTAssertFalse(computer.log.contains("key return"), "a declined key press never happens")
     }
 
     func testSensitiveInputIsRecognisedFromTheTextTheFieldOrTheReason() {

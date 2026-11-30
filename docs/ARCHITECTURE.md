@@ -140,7 +140,10 @@ How to read this honestly:
   risk flag is only ever *added to* by a keyword backstop (English and Chinese). A reply is **drafted first**: the
   agent looks up what it needs, writes the reply into the app's field (`set_value`/`type`, not asked about, since
   writing into a field sends nothing; only a typed line break counts as a send), and the press of Send or Return is
-  asked about with the draft shown (`Message: “…”`, from what the run last wrote into the field). A second backstop,
+  asked about with the draft shown (`Message: “…”`, from what the run last wrote into the field). Return is checked
+  against the control that has keyboard focus, read live just before the key is sent (`focusedControl()`): in an open
+  combo box or pop-up (`AXExpanded`) it only picks the highlighted choice, so it is not asked about; anywhere else it
+  is, and the approval names the control (`press return in text field "Message"`). Cmd-Return always asks. A second backstop,
   `RiskClassifier.isSensitiveInput`, asks before a field is filled with something sensitive: an identifier `PIIScan`
   recognises (card, ID, passport, account number, secret key, password), or anything typed into a field whose name
   or the model's reason is about one (password field, card number, verification code, 验证码, 身份证…). Both
@@ -194,6 +197,10 @@ How to read this honestly:
   a `selfTask`. The request is the episode's `action` and the agent run is tied to it; no separate `instruction`
   row is written. With history on, the recognizer sees up to three earlier answered double taps on the same app
   (`screenHistory`): the end of what that screen said, what was suggested and what the user asked for.
+  The log gives each double tap's total and its parts (`PhaseClock`), in the order they ran: screenshot, OCR, earlier
+  cases (the prediction), then inside the recognizer similar cases, history and model; durations only. Before this it gave only the total, which
+  was 18–20 s on every first tap whatever the screen held, against 6.5 s for one tap again half a minute later. OCR
+  alone, measured outside the app on a 3024×1964 screen, takes 0.3–0.6 s.
 * **Similar cases** (`IntentRetriever`, after Smart Reply, arXiv 1705.00652): ranks what the user asked in earlier
   cases like this one, with no model call (about 10 ms on `AppleContextualEmbedder`). It works on this Mac from the
   log alone, like the personal model, so it runs whatever the history setting says; the setting governs only what
@@ -417,22 +424,29 @@ tested against a stand-in executable, nothing more.
   scroll (text that fits stays put, even the moment it wraps onto a new line), by whole lines, and what is scrolled out of view fades out at the top (or the bottom) rather than being cut off; the caret's line is kept
   clear of the fades. Return sends; Option-Return starts a new line. The field is a plain AppKit text view in a scroll view with a gradient mask
   (`NotchInputField`): SwiftUI's vertical `TextField` scrolls inside its own field editor, which no SwiftUI mask reaches, and at its line limit it
-  cut the top and bottom lines part way. It stays in the system font, since AppKit otherwise carries on in PingFang after Chinese. Every open surface is solid black at the top and dissolves into translucent
+  cut the top and bottom lines part way. It stays in the system font, since AppKit otherwise carries on in PingFang after Chinese. A long answer, and a
+  question past eight lines, fade the same way where they are scrolled out of view, a line deep at the top, the bottom or both (`ScrollFade`); they scroll
+  smoothly rather than by lines, so each fade grows in over the first line scrolled instead of switching on. They used to fade only at the bottom,
+  and lines scrolled up were cut off sharply at the top. They also came in already scrolled 4.5 to 6 pt, the first line cut off before the user
+  touched anything: `.blurReplace` scales what it brings in, SwiftUI scales an AppKit scroll view by giving it a frame transform, and every step of
+  that scale moved the clip view's origin a little (seen in the call stack: `setFrameTransform:` → `NSClipView setBoundsSize:`). The answer and the
+  question now come in through a blur and fade without the scale (`NotchView.scrollingContentTransition`), and stay at 0; a live test checks it
+  (`NotchLiveTests.testLongTextComesInAtTheTopAndFadesWhereItIsScrolled`). Every open surface is solid black at the top and dissolves into translucent
   frosted glass along the bottom edge (`GlassFade`), as macOS's Spotlight field does: what is behind the panel shows
   through, blurred. The glass is Liquid Glass (`glassEffect`, the material Spotlight uses) under a black layer that eases
   down to 22% opacity, so the footer stays readable. An earlier version used `.ultraThinMaterial`, which in this
   borderless panel blurs so hard that the desktop reads as a flat, opaque gray. The drop shadow is drawn outside the
   shape only, so it does not show through the glass. The text caret is also Spotlight's: a bright white bar with a
-  soft glow running, like Spotlight's, from sky blue at the top through mint to amber at the bottom (`GlowCaret`). It is the same in the notch and
-  in every app window (`WindowManager` attaches one per window), in one-line fields and multi-line editors alike. Its light is a
+  soft glow running, like Spotlight's, from sky blue at the top through mint to amber at the bottom (`GlowCaret`), in the notch's request
+  field and in its one-line answer fields alike. Every app window (Home, Settings, Suggestions, the welcome guide) keeps the system caret. Its light is a
   shared style, `Lumen`, and the few things that mean "the assistant is alive and working" wear it too: the breathing
   dot (its glow swells with the breath), the letters the shimmer's band lights up as it sweeps through "Thinking…" or
   "Reading Apple Notes", and Offload's mark (a steady halo). Nothing else glows: on buttons, cards or body text it would
   stop meaning anything. The whole-display glow wears the same light, sky blue up to amber and back around the
   screen's edge (`IntelligenceStyle.hexes` is built from `Lumen.spectrum`). These are the only hues in the interface, asked for by
   the user and kept pale and faint. AppKit's caret cannot be restyled and SwiftUI's text fields insist on their own field editor, so the system
-  caret is made clear and an overlay is kept at the insertion point. The overlay sits in the window's container view
-  (the notch's own, or `GlowCaretHostView` for app windows), above the SwiftUI hosting view: an AppKit view added inside
+  caret is made clear and an overlay is kept at the insertion point. The overlay sits in the panel's container view
+  (`NotchContainerView`), above the SwiftUI hosting view: an AppKit view added inside
   the hosting view is never drawn. OpenAI publishes no tokens, so the grays
   are read by eye (third-party write-ups put the main area near #212121 and the sidebar near #171717); the fade's
   numbers are likewise read off screenshots. All of it is an approximation to tune in `Theme`.
@@ -608,6 +622,11 @@ next to its question, skipped ones marked. The tool's description asks for one t
 question. Without the app's dialog (`AgentOptions.askQuestions`), the questions go to the plain `ask` in turn, numbered. Before this, `ask_user` always answered "the user is not available" in the notch, because
 no `ask` callback was connected. A newer question replaces an unanswered one as a "no", and closing the notch, stopping, or an error answers every open question with
 "no" or nothing, so the assistant is never left waiting. The agent hands the app the full `ApprovalRequest` (`AgentOptions.approval`) instead of a sentence, which is how a plan is shown as a plan.
+Everything the model writes there is drawn as plain text in a small surface, so the system prompt has one rule for all of it (`Agent.notchTextRule`, in
+every run, delegated ones too): the answer, `ask_user`'s questions and options, plans and checklist items are kept as short as they can be, usually one to
+three sentences (a draft the user asked for is given whole), with no Markdown. `ask_user` and `finish` say it again in their descriptions. Before this, a
+summary of a filled-in form came back as a bulleted list with `**bold**` labels, drawn in the notch as literal asterisks and dashes. The rule costs about 340
+characters of system prompt on every turn; the IntentRecognizer prompts, which write the offers of help and suggested requests, already ask for one short line and are left as measured.
 
 **Live steps** (`AgentActivity`, `NotchModel.Step`; the design follows Sentient OS's Sidekick activity row, its code is not used). Every tool call becomes one
 step with plain words and an SF Symbol ("Opening Mail", "Searching your memory for “lease”", "Pressing ⇧⌘T"). The words come from the tool and its arguments, never
@@ -615,7 +634,9 @@ from what the tool returned; text being typed is never shown; anything the model
 when the PII scan or a secret pattern matches it. Bookkeeping (`todo_write`, `tool_search`, `finish`) is not a step. The agent sends `.actionEnded(failed:)` after
 each observation (all three loops), so a step is *running*, *done* or *didn't work*. In the notch the step in progress is the caption (a blur replaces it when it
 changes; "Thinking…" between steps), and the three before it trail underneath, newest first and fainter with age, a failed one marked. The same step done again
-right away is one row counted ("Looking at the screen ×3"). A new step ends the one before even if its end has not arrived (events reach the main actor on
+right away is one row counted ("Looking at the screen ×3"), and the row stays while the step runs again: it counts the runs already finished and the
+caption the one in progress. Steps only ever join the trail at the top, so it never moves up (taking the row back into the caption, as it once did, pulled
+the trail up on every repeat). A new step ends the one before even if its end has not arrived (events reach the main actor on
 separate tasks), and a step never takes the surface from an approval or a question.
 
 **The turn limit, and Continue** (`Agent.run`, `Agent.resume`, `AgentContinuation`). Every loop counts turns, requests to the model

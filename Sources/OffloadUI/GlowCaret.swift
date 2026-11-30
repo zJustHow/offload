@@ -1,11 +1,12 @@
 import AppKit
 
-/// A Spotlight-style text caret for one window (the notch panel or an app window): a white bar in Spotlight's `Lumen`
-/// glow, sky blue at the top through mint to amber at the bottom.
+/// The notch panel's Spotlight-style text caret: a white bar in Spotlight's `Lumen` glow, sky blue at the top through
+/// mint to amber at the bottom. App windows keep the system caret.
 ///
 /// The system caret cannot be restyled and SwiftUI text fields use their own field editor, so this makes the focused
 /// text view's caret clear and keeps a `GlowCaretView` at its insertion point. The view is added to the window's
-/// content view, not the field, because the field clips its subviews and would cut off the glow.
+/// content view, not the field, because the field clips its subviews and would cut off the glow. That content view
+/// must be a container around the SwiftUI hosting view: views added inside a hosting view are never drawn.
 @MainActor
 public final class GlowCaret {
     private weak var window: NSWindow?
@@ -114,13 +115,15 @@ public final class GlowCaret {
         let sel = tv.selectedRange()
         guard sel.location != NSNotFound, sel.length == 0 else { return nil }
         var local: NSRect?
-        if !tv.string.isEmpty, let window = tv.window {
+        // Measured even in an empty field, where the text system reports the line typing will start on, the
+        // placeholder's. A multi-line SwiftUI field edits in a field editor several lines tall, and that is its first.
+        if let window = tv.window {
             let screen = tv.firstRect(forCharacterRange: sel, actualRange: nil)
             if screen.height > 0 { local = tv.convert(window.convertFromScreen(screen), from: nil) }
         }
-        // An empty field has no line to measure: place the caret where its text would start (the left edge, the right
-        // edge for a right-aligned field, the middle for a centered one), vertically centered in a field editor or on
-        // the first line of a multi-line editor.
+        // When the text system has no line to report, place the caret where text would start: the left edge (the
+        // right edge for a right-aligned field, the middle for a centered one), vertically centered in a field editor
+        // one line tall, otherwise on the first line.
         if local == nil {
             let font = tv.font ?? .systemFont(ofSize: 13)
             let h = min(font.ascender - font.descender, tv.bounds.height)
@@ -132,7 +135,8 @@ public final class GlowCaret {
             default: x = inset
             }
             let top = tv.isFlipped ? tv.textContainerInset.height : tv.bounds.height - tv.textContainerInset.height - h
-            local = NSRect(x: x, y: tv.isFieldEditor ? (tv.bounds.height - h) / 2 : top, width: 0, height: h)
+            let oneLine = tv.isFieldEditor && tv.bounds.height < 2 * h
+            local = NSRect(x: x, y: oneLine ? (tv.bounds.height - h) / 2 : top, width: 0, height: h)
         }
         guard let r = local, tv.visibleRect.insetBy(dx: -2, dy: -2).contains(NSPoint(x: r.minX, y: r.midY)) else { return nil }
         return host.convert(r, from: tv)
@@ -284,25 +288,5 @@ final class GlowCaretView: NSView {
         a.duration = Self.blinkPeriod
         a.repeatCount = .infinity
         layer.add(a, forKey: "blink")
-    }
-}
-
-/// A window content view wrapping a hosting view, where `GlowCaret` can add the caret above it: fields clip their
-/// subviews, and views added inside a hosting view are never drawn.
-public final class GlowCaretHostView: NSView {
-    public let content: NSView
-
-    public init(content: NSView) {
-        self.content = content
-        super.init(frame: content.frame)
-        content.frame = bounds
-        content.autoresizingMask = [.width, .height]
-        addSubview(content)
-    }
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    public override func layout() {
-        super.layout()
-        if content.frame != bounds { content.frame = bounds }
     }
 }

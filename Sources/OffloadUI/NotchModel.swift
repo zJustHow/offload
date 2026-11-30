@@ -260,10 +260,18 @@ public final class NotchModel: ObservableObject {
     /// The last step if it is running; nil between steps.
     public var currentStep: Step? { activity.last.flatMap { $0.state == .running ? $0 : nil } }
 
-    /// Up to `maxTrailRows` steps before the current one (or the latest ones when none is running), newest first.
+    /// Up to `maxTrailRows` finished steps, newest first. A step running again keeps its row, which shows the runs
+    /// already finished while the caption shows this one, so a repeat only updates the row's count instead of taking
+    /// the row back into the caption: rows only ever arrive at the top, and the trail never moves up.
     public var trail: [Step] {
-        let earlier = currentStep == nil ? activity : Array(activity.dropLast())
-        return Array(earlier.suffix(Self.maxTrailRows).reversed())
+        let finished = activity.compactMap { step -> Step? in
+            guard step.state == .running else { return step }
+            guard step.count > 1 else { return nil }
+            var earlier = step
+            earlier.state = .done; earlier.count -= 1   // a step is only counted again after a run that was done
+            return earlier
+        }
+        return Array(finished.suffix(Self.maxTrailRows).reversed())
     }
 
     private var isWorking: Bool { phase == .thinking || phase == .working || phase == .confirm || phase == .question }

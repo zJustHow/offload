@@ -45,6 +45,22 @@ public struct UIElementInfo: Sendable, Equatable {
     public var name: String { label.isEmpty ? role : "\(role) \"\(label)\"" }
 }
 
+/// The control with keyboard focus in the front app, read when the risk backstop checks a key press.
+public struct FocusedControl: Sendable, Equatable {
+    /// Accessibility role, such as `AXComboBox`.
+    public var role: String
+    /// Display name such as `combo box "Graduation year"`.
+    public var name: String
+    /// Whether its list of choices is open (`AXExpanded`).
+    public var expanded: Bool
+
+    public init(role: String, name: String, expanded: Bool = false) { self.role = role; self.name = name; self.expanded = expanded }
+
+    /// Whether Return here picks the highlighted choice of an open list rather than submitting the form. A closed
+    /// combo box is left out: Return there reaches the form, as in a text field.
+    public var returnPicksChoice: Bool { expanded && ["AXComboBox", "AXPopUpButton", "AXMenuButton"].contains(role) }
+}
+
 /// Numbered controls and text of the front window. Ids are valid until the tree is read again.
 public struct UISnapshot: Sendable, Equatable {
     public var app: String
@@ -181,6 +197,14 @@ public enum UITreeBuilder {
 
         visit(window, clip: window.frame)
         return UISnapshot(app: app, window: clean(own(label: window), limit: maxLabel), elements: out, omitted: omitted)
+    }
+
+    /// Names one node as the tree would (`combo box "Graduation year"`), from its own attributes only.
+    static func name(of n: RawUINode) -> String {
+        let role = n.subrole.flatMap { subroles[$0] } ?? controls[n.role] ?? n.role
+        var label = own(label: n)
+        if label.isEmpty, textFields.contains(n.role), let p = n.placeholder { label = clean(p, limit: maxLabel) }
+        return label.isEmpty ? role : "\(role) \"\(label)\""
     }
 
     static func own(label n: RawUINode) -> String {

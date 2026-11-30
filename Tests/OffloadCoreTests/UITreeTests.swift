@@ -37,6 +37,13 @@ final class UITreeTests: XCTestCase {
             """)
     }
 
+    func testAFocusedControlIsNamedLikeTheTreeNamesIt() {
+        XCTAssertEqual(UITreeBuilder.name(of: n("AXComboBox", description: "Expected graduation")), #"combo box "Expected graduation""#)
+        XCTAssertEqual(UITreeBuilder.name(of: n("AXTextField", placeholder: "Write a message")), #"text field "Write a message""#)
+        XCTAssertEqual(UITreeBuilder.name(of: n("AXTextField", subrole: "AXSearchField")), "search field")
+        XCTAssertEqual(UITreeBuilder.name(of: n("AXWebArea")), "AXWebArea", "an unlisted role keeps its raw name")
+    }
+
     func testALinkOrRowIsNamedByItsWordsWhichAreNotListedAgain() {
         let tree = UITreeBuilder.build(app: "Safari", window: window([
             g("AXWebArea", [

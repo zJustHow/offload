@@ -100,6 +100,13 @@ public struct NotchView: View {
     /// insertion while a transition would still hold it at zero opacity.
     private func still(_ t: AnyTransition) -> AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : t }
     private var contentTransition: AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : AnyTransition(.blurReplace) }   // cross-fade through a blur
+    /// `contentTransition` without its scale, for content that may hold a scroll view (the answer, the question).
+    /// SwiftUI scales an AppKit scroll view by giving it a frame transform, and every step of the scale moved the clip
+    /// view's origin a little: measured, a long answer came in scrolled 4.5 to 6 pt, its first line cut off at the
+    /// top. Translation alone, as the surface morphs, leaves it at 0.
+    private var scrollingContentTransition: AnyTransition { fixedPhase != nil ? .identity : reduceMotion ? .opacity : Self.blurFade }
+    private static let blurFade = AnyTransition.modifier(
+        active: NotchDissolve(blur: 7, opacity: 0, scale: 1), identity: NotchDissolve(blur: 0, opacity: 1, scale: 1))
 
     // MARK: - Content per phase
 
@@ -110,8 +117,8 @@ public struct NotchView: View {
         case .thinking: thinking.transition(contentTransition)
         case .working: working.transition(contentTransition)
         case .confirm: confirm.transition(contentTransition)
-        case .question: questionView.transition(contentTransition)
-        case .answer: answer.transition(contentTransition)
+        case .question: questionView.transition(scrollingContentTransition)
+        case .answer: answer.transition(scrollingContentTransition)
         case .error: error.transition(contentTransition)
         case .prompt: promptView.transition(contentTransition)
         }
@@ -330,8 +337,8 @@ public struct NotchView: View {
     /// A question from the assistant, laid out like the input: the question in the answer's type, the answers it
     /// offers as chips like the suggested requests, and a field straight on the surface with the send arrow as a bare
     /// glyph, beside a quiet "Skip". Several questions come one at a time, numbered. The surface grows to show the
-    /// whole question, up to `NotchLayout.maxQuestionLines`; only a longer one scrolls, fading out above the chips.
-    /// Stills cut it off there instead, because `ImageRenderer` cannot draw a scroll view.
+    /// whole question, up to `NotchLayout.maxQuestionLines`; only a longer one scrolls, fading out where it is scrolled
+    /// out of view (`ScrollFade`). Stills cut it off there instead, because `ImageRenderer` cannot draw a scroll view.
     private var questionView: some View {
         let notch = geometry.rect.size
         let canSend = !model.answerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -346,15 +353,15 @@ public struct NotchView: View {
                     // Its full height, never fewer lines: the surface is measured to fit it.
                     text.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 } else if fixedPhase == nil {
-                    ScrollView { text.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16) }
-                        .mask(LinearGradient(stops: GlassFade.textStops(), startPoint: .top, endPoint: .bottom))
+                    ScrollView { text.frame(maxWidth: .infinity, alignment: .leading) }
+                        .scrollFade()
                         .frame(height: questionHeight)
                 } else {
                     text.frame(maxWidth: .infinity, maxHeight: questionHeight, alignment: .topLeading).clipped()
                 }
             }
             .id(model.question)
-            .transition(contentTransition)
+            .transition(scrollingContentTransition)
             // The rows the layout measured, so the surface fits them exactly.
             let rows = NotchLayout.optionRows(model.options, notch: notch)
             if !rows.isEmpty {
@@ -399,9 +406,9 @@ public struct NotchView: View {
             // The surface grows to fit the answer up to its maximum height; only taller answers scroll. Stills never
             // scroll because `ImageRenderer` cannot draw a scroll view.
             if NotchLayout.answerScrolls(model.answer, notch: geometry.rect.size) && fixedPhase == nil {
-                // Text fades out above the footer; the bottom padding lets the last line scroll clear of the fade.
-                ScrollView { text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16) }
-                    .mask(LinearGradient(stops: GlassFade.textStops(), startPoint: .top, endPoint: .bottom))
+                // Text fades out where it is scrolled out of view, above and below, as in the request field.
+                ScrollView { text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .scrollFade()
             } else {
                 text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }

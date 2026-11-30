@@ -54,6 +54,61 @@ final class NotchStepsTests: XCTestCase {
         XCTAssertEqual(m.activity.map(\.title), ["Looking at the screen", "Clicking", "Clicking"])
     }
 
+    func testTheSameStepAgainKeepsItsRow() {
+        // Taking the row back into the caption on a repeat pulled the trail up; it only ever grows at the top.
+        let m = working()
+        m.beginStep("Opening Mail"); m.endStep()
+        m.beginStep("Clicking"); m.endStep()
+        XCTAssertEqual(m.trail.map(\.title), ["Clicking", "Opening Mail"])
+        let row = m.trail[0].id
+
+        m.beginStep("Clicking")
+        XCTAssertEqual(NotchView.caption(try XCTUnwrap(m.currentStep)), "Clicking ×2", "the caption is the run in progress")
+        XCTAssertEqual(m.trail.map(\.title), ["Clicking", "Opening Mail"], "the row stays where it was")
+        XCTAssertEqual(m.trail[0].id, row)
+        XCTAssertEqual(m.trail[0].state, .done)
+        XCTAssertEqual(m.trail[0].count, 1, "the row counts the runs already finished")
+
+        m.endStep()
+        XCTAssertNil(m.currentStep)
+        XCTAssertEqual(m.trail.map(\.title), ["Clicking", "Opening Mail"])
+        XCTAssertEqual(m.trail[0].id, row, "the same row, its count updated in place")
+        XCTAssertEqual(m.trail[0].count, 2)
+        XCTAssertEqual(NotchView.spoken(m.trail[0]), "Clicking, 2 times, done")
+    }
+
+    func testARepeatWhoseEndHasNotArrivedJoinsTheTrailAtTheTop() {
+        // Without an end event, the repeat itself settles the first run, which then takes its row like any finished step.
+        let m = working()
+        m.beginStep("Opening Mail"); m.endStep()
+        m.beginStep("Scrolling")
+        XCTAssertEqual(m.trail.map(\.title), ["Opening Mail"])
+        m.beginStep("Scrolling")
+        XCTAssertEqual(m.currentStep?.count, 2)
+        XCTAssertEqual(m.trail.map(\.title), ["Scrolling", "Opening Mail"])
+        XCTAssertEqual(m.trail[0].count, 1)
+    }
+
+    func testTheTrailNeverLosesItsTopRowWhileStepsRun() {
+        // Over any run of steps, repeats included, each change keeps the rows in place or adds one at the top.
+        let m = working()
+        let titles = ["Looking at the screen", "Looking at the screen", "Clicking", "Looking at the screen", "Typing",
+                      "Typing", "Typing", "Pressing ⌘V", "Looking at the screen", "Looking at the screen"]
+        var before = m.trail.map(\.id)
+        func check(_ what: String) {
+            let after = m.trail.map(\.id)
+            let kept = after == before
+            let pushed = !after.isEmpty && after.count >= before.count && !before.contains(after[0])
+                && Array(after.dropFirst()) == Array(before.prefix(after.count - 1))
+            XCTAssertTrue(kept || pushed, "\(what): \(before) → \(after)")
+            before = after
+        }
+        for (i, t) in titles.enumerated() {
+            m.beginStep(t); check("begin \(t)")
+            if i % 3 != 2 { m.endStep(); check("end \(t)") }   // some ends arrive late or never
+        }
+    }
+
     func testANewStepEndsTheOneBefore() {
         // Events can arrive late: a new step ends the previous one even if its end event has not arrived.
         let m = working()

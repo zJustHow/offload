@@ -60,6 +60,21 @@ extension MacComputerController {
 
     public func elementName(_ id: Int) -> String? { withTree { $0?.snapshot.element(id)?.name } }
 
+    /// Reads the focused element of the frontmost app, which is where `key` presses land. Nil when this app is in
+    /// front (keys would reach it, not the target) or the element cannot be read in time.
+    public func focusedControl() -> FocusedControl? {
+        guard ComputerPermissions.accessibility, let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        guard let value = Self.attribute(appElement, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let el = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        let node = Self.node(el)
+        guard node.role != "AXUnknown" else { return nil }
+        return FocusedControl(role: node.role, name: UITreeBuilder.name(of: node), expanded: (Self.attribute(el, kAXExpandedAttribute) as? Bool) ?? false)
+    }
+
     public func press(element id: Int) async throws -> String {
         guard ComputerPermissions.accessibility else { throw ComputerError.permission("Accessibility") }
         let table = try current()

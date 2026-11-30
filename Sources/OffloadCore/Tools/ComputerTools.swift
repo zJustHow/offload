@@ -99,7 +99,11 @@ public enum ComputerTools {
                 name: "key", description: "press a key combination",
                 inputSchema: JSONSchema.object(["combo": JSONSchema.string("for example cmd+l, return, escape")], required: ["combo"]), tier: .act,
                 promptExample: #"{"combo": "cmd+l"}"#
-            )) { args in
+            ), describe: { args in
+                // Approvals say where the key lands (`press return in text field "Message"`).
+                let combo = args.string("combo") ?? ""
+                return computer.focusedControl().map { "press \(combo) in \($0.name)" } ?? "key(combo=\(combo))"
+            }) { args in
                 guard let c = args.string("combo") else { return .error("combo is required") }
                 try await computer.key(c)
                 return try await acted("pressed \(c)")

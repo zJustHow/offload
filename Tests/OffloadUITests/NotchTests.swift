@@ -444,10 +444,34 @@ final class GlassFadeTests: XCTestCase {
         XCTAssertEqual(opacities(GlassFade.surfaceStops(fade: -3)), opacities(GlassFade.surfaceStops(fade: 0)))
     }
 
-    func testTextFadesToNothingAtTheBottom() {
-        let a = opacities(GlassFade.textStops())
-        XCTAssertEqual(a.first ?? 0, 1, accuracy: 0.001)
-        XCTAssertEqual(a.last ?? 1, 0, accuracy: 0.001)
+    func testScrolledTextFadesOnlyAtAnEdgeWithMoreBeyondIt() {
+        let reach = GlassFade.textFadeReach
+        // At rest at the top: the first line is untouched, the text runs on below.
+        var stops = GlassFade.scrollStops(height: 300, above: 0, below: 200)
+        XCTAssertEqual(opacities(stops), [1, 1, 1, 0])
+        XCTAssertEqual(stops[1].location, 0, accuracy: 0.001)
+        XCTAssertEqual(1 - stops[2].location, reach / 300, accuracy: 0.001, "a line deep, as in the request field")
+        // Scrolled to the end: the last line is untouched, the top fades.
+        stops = GlassFade.scrollStops(height: 300, above: 200, below: 0)
+        XCTAssertEqual(opacities(stops), [0, 1, 1, 1])
+        XCTAssertEqual(stops[1].location, reach / 300, accuracy: 0.001)
+        XCTAssertEqual(stops[2].location, 1, accuracy: 0.001)
+        // In between: both.
+        XCTAssertEqual(opacities(GlassFade.scrollStops(height: 300, above: 100, below: 100)), [0, 1, 1, 0])
+        // Less than half a point is at rest, as in the field.
+        XCTAssertEqual(opacities(GlassFade.scrollStops(height: 300, above: 0.3, below: 0.3)), [1, 1, 1, 1])
+    }
+
+    func testTheFadeGrowsInAsScrollingStarts() {
+        // Five points scrolled: the fade covers just those five, so the line at the edge does not dim all at once.
+        let stops = GlassFade.scrollStops(height: 300, above: 5, below: 200)
+        XCTAssertEqual(stops[1].location, 5.0 / 300, accuracy: 0.001)
+        // A short view: each fade stays within its half.
+        let short = GlassFade.scrollStops(height: 20, above: 100, below: 100)
+        XCTAssertEqual(short[1].location, 0.5, accuracy: 0.001)
+        XCTAssertEqual(short[2].location, 0.5, accuracy: 0.001)
+        let locations = short.map(\.location)
+        XCTAssertEqual(locations, locations.sorted())
     }
 }
 
@@ -1105,8 +1129,7 @@ final class GlowCaretTests: XCTestCase {
     }
 
     func testAnEmptyRightAlignedFieldPutsTheCaretOnTheRight() throws {
-        // The settings fields are right-aligned beside their labels: typing starts at the right edge, so the caret
-        // waits there, not next to the label.
+        // In a right-aligned field typing starts at the right edge, so the caret waits there.
         let (tv, host) = editor("")
         tv.alignment = .right
         tv.setSelectedRange(NSRange(location: 0, length: 0))
@@ -1166,11 +1189,22 @@ final class GlowCaretTests: XCTestCase {
         XCTAssertEqual(local.minY, 6, accuracy: 0.5, "at the top, not in the middle of the editor")
     }
 
-    func testTheHostViewKeepsItsContentFillingIt() {
-        let content = NSView()
-        let host = GlowCaretHostView(content: content)
-        host.setFrameSize(NSSize(width: 300, height: 200)); host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(content.frame, host.bounds)
+    func testAMultiLineFieldPutsTheEmptyCaretOnThePlaceholdersLine() throws {
+        // SwiftUI's `TextField(axis: .vertical).lineLimit(3...6)` edits in a field editor three lines tall, with the
+        // placeholder on the first line. The caret was centered, on the second.
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSView(frame: w.contentLayoutRect); w.contentView = host
+        let tv = NSTextView(frame: NSRect(x: 40, y: 30, width: 300, height: 48))
+        tv.isFieldEditor = true; tv.font = .systemFont(ofSize: 13); tv.textContainerInset = .zero; tv.alignment = .right
+        host.addSubview(tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let empty = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        XCTAssertEqual(tv.convert(empty, from: host).minY, 0, accuracy: 0.5, "on the first line, beside the placeholder")
+        // And where the first letter typed goes: the caret does not jump when typing starts.
+        tv.string = "a"; tv.setSelectedRange(NSRange(location: 1, length: 0))
+        let typed = try XCTUnwrap(GlowCaret.caretRect(of: tv, in: host))
+        XCTAssertEqual(typed.midY, empty.midY, accuracy: 0.5)
+        XCTAssertEqual(typed.minX, empty.minX, accuracy: 0.5)
     }
 
     func testTheCaretIsClickThrough() {

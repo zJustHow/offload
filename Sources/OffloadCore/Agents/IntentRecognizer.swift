@@ -82,19 +82,27 @@ public final class IntentRecognizer: @unchecked Sendable {
     /// Infers what the user wants from the screen after a double tap of right ⌘. Sends redacted OCR text, plus the
     /// screenshot only if the model has vision (images cannot be redacted). `app` is the front app's name, if known;
     /// `appKey` (its bundle identifier) selects the history, and falls back to `app`. Throws as `recognize(_:)`.
-    public func recognize(screen visibleText: String, screenshot: Data? = nil, app: String = "", appKey: String = "") async throws -> NotificationIntent {
+    /// `phases`, if given, gets how long finding similar cases, reading the history and the model took.
+    public func recognize(screen visibleText: String, screenshot: Data? = nil, app: String = "", appKey: String = "",
+                          phases: PhaseClock? = nil) async throws -> NotificationIntent {
         let images = (model.capabilities.vision ? screenshot.map { [$0] } : nil) ?? []
         let key = appKey.isEmpty ? app : appKey
         let hasText = !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // No text and no usable image: skip the model call.
         guard hasText || !images.isEmpty else { return NotificationIntent(worthHelping: false) }
-        let similar = key.isEmpty || !hasText ? [] : await similarCases?(.screen(text: visibleText, appKey: key)) ?? []
-        let past = key.isEmpty ? [] : Self.merge(screenHistory?(key) ?? [], similar, limit: maxHistory)
+        // Not `phases?.measure`: an optional call would skip the work when nobody is timing it.
+        let clock = phases ?? PhaseClock()
+        var similar: [IntentPrecedent] = [], history: [IntentPrecedent] = []
+        if !key.isEmpty, hasText, let similarCases {
+            similar = await clock.measure("similar cases") { await similarCases(.screen(text: visibleText, appKey: key)) }
+        }
+        if !key.isEmpty, let screenHistory { history = await clock.measure("history") { screenHistory(key) } }
+        let past = Self.merge(history, similar, limit: maxHistory)
         let text = Self.prompt(screen: visibleText, app: app, maxChars: maxScreenChars, history: past)
         let request = CompletionRequest(
             messages: [.system(Self.screenSystem), .user(text, images: images)], temperature: 0.1, maxTokens: 220, jsonMode: true)
-        let model = self.model
-        let raw = try await Self.race(timeout) { try await model.complete(request) }
+        let model = self.model, timeout = self.timeout
+        let raw = try await clock.measure("model") { try await Self.race(timeout) { try await model.complete(request) } }
         guard let intent = Self.parse(raw) else { throw IntentError.unreadable }
         return intent
     }

@@ -393,6 +393,11 @@ final class AppModel: ObservableObject {
     }
 
     private static func elapsed(since start: Date) -> String { String(format: "%.1fs", Date().timeIntervalSince(start)) }
+    /// The total, then each part `phases` measured: "19.0s: screenshot 0.3s, OCR 0.5s". Just the total when none was.
+    private static func elapsed(since start: Date, _ phases: PhaseClock) -> String {
+        let parts = phases.summary
+        return elapsed(since: start) + (parts.isEmpty ? "" : ": " + parts)
+    }
 
     /// Runs the agent on a notch request. Computer control requires Screen Recording and Accessibility; sending and
     /// entering sensitive data need the user's approval.
@@ -566,24 +571,28 @@ final class AppModel: ObservableObject {
     }
 
     private func helpWithScreen(_ rt: Runtime, _ recognizer: IntentRecognizer, app: String, appKey: String) async {
-        // Logs counts and kinds only, never screen content or the task.
-        let log = AppLog.shared, started = Date()
+        // Logs counts, kinds and durations only, never screen content or the task.
+        let log = AppLog.shared, started = Date(), phases = PhaseClock()
         func elapsed() -> String { Self.elapsed(since: started) }
+        // The total, then each part so far: "19.0s: screenshot 0.3s, OCR 0.5s, earlier cases 0.9s, …".
+        func breakdown() -> String { Self.elapsed(since: started, phases) }
         // True once cancelled or the notch no longer shows the work (Stop does both).
         func stopped() -> Bool {
             guard Task.isCancelled || !notch.isShowingWork else { return false }
-            log.info("double-tap: stopped (\(elapsed()))")
+            log.info("double-tap: stopped (\(breakdown()))")
             return true
         }
 
         notch.beginStep(Self.lookingStep.title, symbol: Self.lookingStep.symbol)
         let shot: Data, visible: String
         do {
-            shot = try await MacComputerController(excludingOwnWindows: true).screenshot()
+            shot = try await phases.measure("screenshot") { try await MacComputerController(excludingOwnWindows: true).screenshot() }
             // Vision OCR is synchronous and slow on first use; off the main actor, the notch keeps animating.
-            visible = await Task.detached(priority: .userInitiated) { (try? OCR.recognize(imageData: shot)) ?? "" }.value
+            visible = await phases.measure("OCR") {
+                await Task.detached(priority: .userInitiated) { (try? OCR.recognize(imageData: shot)) ?? "" }.value
+            }
         } catch {
-            log.error("double-tap: could not read the screen: \(error)")
+            log.error("double-tap: could not read the screen after \(breakdown()): \(error)")
             notch.fail("Couldn't read your screen: \(ErrorText.friendly(error))")
             return
         }
@@ -592,7 +601,7 @@ final class AppModel: ObservableObject {
         notch.beginStep(Self.recognizingStep.title, symbol: Self.recognizingStep.symbol)
         // Earlier cases first (milliseconds): a confident prediction is the answer and the model is not asked; a close
         // one stands in when the model fails or gives no task.
-        let prediction = await NotificationMonitor.screenPrediction(rt, text: visible, appKey: appKey)
+        let prediction = await phases.measure("earlier cases") { await NotificationMonitor.screenPrediction(rt, text: visible, appKey: appKey) }
         // Other requests made in cases like this one, then common ones it looks like, offered under the input.
         let alternatives = (prediction?.offerable ?? []).map { NotchModel.Suggestion($0.task) }
         if stopped() { return }
@@ -602,15 +611,15 @@ final class AppModel: ObservableObject {
             recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: early.intent, suggested: early.task, predictor: early.predictor)
             notch.finishWork(input: early.task, suggestions: alternatives, refining: true)
             let source = early.preset.map { "the common request \($0)" } ?? "earlier cases"
-            log.info("double-tap: opened the notch with an early task from \(source) (\(elapsed())); the model may still refine it")
+            log.info("double-tap: opened the notch with an early task from \(source) (\(breakdown())); the model may still refine it")
             refine(rt, recognizer, early: early.task, alternatives: alternatives, visible: visible, shot: shot, app: app, appKey: appKey)
             return
         }
         let choice = await IntentRetriever.choose(prediction) {
-            try await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
+            try await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey, phases: phases)
         }
         if let error = choice.modelError, !Task.isCancelled {
-            log.warning("double-tap: intent recognition failed after \(elapsed()): \(error)")
+            log.warning("double-tap: intent recognition failed after \(breakdown()): \(error)")
             // The model on this Mac is not there (Ollama not running, the model not downloaded): no other reads the screen.
             if LLMError.isUnreachable(error) {
                 notch.fail("Couldn't reach the model on this Mac that reads your screen (\(ErrorText.friendly(error))). Check Settings → Models → Models on this Mac, then try again.")
@@ -620,7 +629,7 @@ final class AppModel: ObservableObject {
         let intent = choice.intent
         if let intent {
             let source = choice.predictor == .retrieval ? ", task from earlier cases" : choice.predictor == .preset ? ", a common request" : ""
-            log.info("double-tap: intent \(intent.worthHelping ? intent.kind.rawValue : "none")\(source) (\(visible.count) characters on screen, \(elapsed()))")
+            log.info("double-tap: intent \(intent.worthHelping ? intent.kind.rawValue : "none")\(source) (\(visible.count) characters on screen, \(breakdown()))")
         }
         if stopped() { return }
 
@@ -648,13 +657,13 @@ final class AppModel: ObservableObject {
     private func refine(_ rt: Runtime, _ recognizer: IntentRecognizer, early: String, alternatives: [NotchModel.Suggestion], visible: String, shot: Data,
                         app: String, appKey: String) {
         stopRefining()
-        let log = AppLog.shared, started = Date()
+        let log = AppLog.shared, started = Date(), phases = PhaseClock()
         guard let episodeID = screenEpisode?.id else { notch.endRefining(); return }
         refineTask = Task { [weak self] in
-            let intent = try? await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
+            let intent = try? await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey, phases: phases)
             guard let self, !Task.isCancelled else { return }
             self.refineTimer?.cancel()
-            let took = Self.elapsed(since: started)
+            let took = Self.elapsed(since: started, phases)
             guard let intent, intent.worthHelping, !intent.task.isEmpty, intent.task != early, self.screenEpisode?.id == episodeID,
                   self.notch.refine(input: intent.task, suggestions: [NotchModel.Suggestion(intent.task), NotchModel.Suggestion(early)] + alternatives)
             else {
@@ -672,7 +681,8 @@ final class AppModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.refineTask?.cancel()
             self.notch.endRefining()
-            log.info("double-tap: kept the early task; the model took longer than \(Int(Self.refineWindow))s")
+            let done = phases.summary
+            log.info("double-tap: kept the early task; the model took longer than \(Int(Self.refineWindow))s\(done.isEmpty ? "" : " (done by then: \(done))")")
         }
     }
 

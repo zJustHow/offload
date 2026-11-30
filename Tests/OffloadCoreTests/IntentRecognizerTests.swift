@@ -158,6 +158,39 @@ final class IntentRecognizerTests: XCTestCase {
         XCTAssertFalse(seen.value[0].messages.last!.text.contains("past cases"), "no app, no history")
     }
 
+    func testTheScreenSaysHowLongEachPartTook() async throws {
+        let r = recognizer(##"{"help":true,"kind":"reply","task":"reply"}"##)
+        let asked = Box(0)
+        r.screenHistory = { _ in [] }
+        r.similarCases = { _ in asked.mutate { $0 += 1 }; return [] }
+        let phases = PhaseClock()
+        _ = try await r.recognize(screen: "Lunch next week?", app: "Mail", appKey: "com.apple.mail", phases: phases)
+        XCTAssertEqual(asked.value, 1, "timing does not change what is asked")
+        XCTAssertNotNil(phases.summary.range(of: #"^similar cases \d+\.\ds, history \d+\.\ds, model \d+\.\ds$"#, options: .regularExpression),
+                        phases.summary)
+
+        let alone = PhaseClock()
+        _ = try await r.recognize(screen: "Lunch next week?", app: "", phases: alone)
+        XCTAssertNil(alone.seconds("similar cases"), "no app, nothing looked up, nothing timed")
+        XCTAssertNotNil(alone.seconds("model"))
+
+        // Untimed, the work still runs.
+        _ = try await r.recognize(screen: "Lunch next week?", app: "Mail", appKey: "com.apple.mail")
+        XCTAssertEqual(asked.value, 2)
+    }
+
+    func testAPhaseMeasuredTwiceAddsUpAndKeepsItsPlace() async throws {
+        let clock = PhaseClock()
+        clock.add("screenshot", 0.25)
+        clock.add("OCR", 0.5)
+        clock.add("screenshot", 0.25)
+        XCTAssertEqual(clock.summary, "screenshot 0.5s, OCR 0.5s")
+        struct Failed: Error {}
+        do { _ = try await clock.measure("model") { () async throws -> Int in throw Failed() }; XCTFail() } catch {}
+        XCTAssertNotNil(clock.seconds("model"), "a part that throws is still timed")
+        XCTAssertEqual(PhaseClock().summary, "")
+    }
+
     func testOnlyTheNewestPartOfALongScreenIsShown() {
         let text = IntentRecognizer.prompt(screen: String(repeating: "old ", count: 2_000) + "the newest message", app: "", maxChars: 100)
         XCTAssertTrue(text.contains("the newest message"))

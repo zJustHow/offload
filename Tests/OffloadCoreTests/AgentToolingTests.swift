@@ -215,6 +215,25 @@ final class AgentToolingTests: XCTestCase {
         XCTAssertFalse(nativeAgent(NativeMockModel([])).systemPrompt().contains("Reply with ONE JSON object"))
     }
 
+    func testWhatTheNotchShowsIsAskedToBeShortAndPlain() {
+        // Every kind of run gets the rule: text protocol, native tools, and a delegated run (which has no finish).
+        var planning = AgentOptions(); planning.planFirst = true
+        let prompts = [textAgent(Replies([])).systemPrompt(), nativeAgent(NativeMockModel([]), options: planning).systemPrompt(),
+                       Agent.delegatedSystemPrompt(planning: false)]
+        for prompt in prompts {
+            XCTAssertTrue(prompt.contains(Agent.notchTextRule))
+            XCTAssertTrue(prompt.contains("No Markdown"))
+            XCTAssertTrue(prompt.contains("ask_user questions"))
+        }
+        // The rule is one line of the rules, not broken across them.
+        XCTAssertFalse(Agent.notchTextRule.contains("\n"))
+        // And the tools whose text the notch shows say it again where the model writes it.
+        let text = textAgent(Replies([])).systemPrompt()
+        let line = { (tool: String) in text.components(separatedBy: "\n").first { $0.contains(tool) } ?? "" }
+        XCTAssertTrue(line("- ask_user").contains("one short plain sentence"))
+        XCTAssertTrue(line("- finish").contains("short and in plain text"))
+    }
+
     func testLongRunsCompactTheirHistoryInsteadOfLosingIt() async {
         let model = MockModel(contextChars: 3_000, isLocal: true) { _ in #"{"thought":"again","tool":"read_item","args":{"id":"lease"}}"# }
         let result = await Agent(model: model, memory: memory, computer: nil, confirm: { _ in true }).run(task: "keep going", maxSteps: 12)
@@ -222,7 +241,9 @@ final class AgentToolingTests: XCTestCase {
         // The last turn of work; the request after it, asking where the run got to, is compacted the same way.
         let last = model.requests[model.requests.count - 2].messages
         XCTAssertTrue(model.requests.last!.messages[1].text.contains(HistoryCompactor.marker))
-        XCTAssertLessThan(HistoryCompactor.size(of: last), 4_500)
+        // The history after the system prompt, which is never compacted and grows with the rules (3.3k characters
+        // here), stays bounded.
+        XCTAssertLessThan(HistoryCompactor.size(of: last) - HistoryCompactor.size(of: [last[0]]), 1_600)
         XCTAssertTrue(last[1].text.contains(HistoryCompactor.marker))
         XCTAssertTrue(last[1].text.contains("read_item(id=lease)"))
     }

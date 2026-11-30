@@ -19,6 +19,8 @@ public protocol ComputerController: Sendable {
     func setValue(element id: Int, to text: String) async throws -> String
     /// Returns the last snapshot's name for a control (`button "Send"`), used by approvals and the risk backstop.
     func elementName(_ id: Int) -> String?
+    /// Returns the control that would receive a key press now, read live; nil when it cannot be read.
+    func focusedControl() -> FocusedControl?
 }
 
 /// Defaults for controllers without accessibility-tree support; the tools fall back to screenshots.
@@ -27,6 +29,7 @@ public extension ComputerController {
     func press(element id: Int) async throws -> String { throw ComputerError.unsupported("this computer cannot press controls by id") }
     func setValue(element id: Int, to text: String) async throws -> String { throw ComputerError.unsupported("this computer cannot set fields by id") }
     func elementName(_ id: Int) -> String? { nil }
+    func focusedControl() -> FocusedControl? { nil }
 }
 
 public struct AgentAction: Sendable, Equatable {
@@ -113,13 +116,16 @@ public enum RiskClassifier {
     private static let chinese = ["发送", "提交", "购买", "支付", "付款", "下单", "删除", "移除", "发布", "转账", "预订", "订阅", "确认", "授权", "同意", "签署", "申请", "退订"]
 
     /// Returns whether an acting call may be irreversible. `target` names the control (`button "Send"`), since
-    /// `press` arguments hold only an id.
-    public static func isIrreversible(_ a: AgentAction, target: String = "") -> Bool {
+    /// `press` arguments hold only an id. `focus` is the control a `key` press would reach.
+    public static func isIrreversible(_ a: AgentAction, target: String = "", focus: FocusedControl? = nil) -> Bool {
         let actionTools: Set<String> = ["click", "type", "key", "open_url", "press", "set_value"]
         guard actionTools.contains(a.tool) else { return false }
         if a.declaredIrreversible { return true }
-        // Return/Enter submits the focused form.
-        if a.tool == "key", ["return", "enter", "cmd+return", "cmd+enter"].contains((a.args.string("combo") ?? "").lowercased()) { return true }
+        // Return/Enter submits the focused form, except in an open list of choices (a combo box showing its options),
+        // where it picks one. The reason is not checked there: "confirm the selection" is not a send.
+        let combo = (a.args.string("combo") ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+        if a.tool == "key", ["return", "enter"].contains(combo) { return !(focus?.returnPicksChoice ?? false) }
+        if a.tool == "key", ["cmd+return", "cmd+enter"].contains(combo) { return true }
         // Filling a field has no effect outside it, so draft text ("I'll send it") is not matched; the later Send or
         // Return is checked on its own. Typing submits only via a line break, which sends in most chat/search fields.
         if a.tool == "type" { return (a.args.string("text") ?? "").contains { $0 == "\n" || $0 == "\r" } }
@@ -723,7 +729,8 @@ public final class Agent: @unchecked Sendable {
         let optionsSchema = JSONSchema.array(of: JSONSchema.string(), "answers to offer, if the question has a few likely ones")
         registry.register(FunctionTool(ToolSpec(
             name: "ask_user",
-            description: "ask the user and wait for the answer. One thing per question: to ask several things, list them in questions "
+            description: "ask the user and wait for the answer. Each question one short plain sentence, each option a few words. "
+                + "One thing per question: to ask several things, list them in questions "
                 + "(at most \(Agent.maxQuestions)) and the user is asked them one at a time, each with its own options",
             inputSchema: JSONSchema.object([
                 "question": JSONSchema.string("the question, if there is only one"), "options": optionsSchema,
@@ -772,7 +779,7 @@ public final class Agent: @unchecked Sendable {
         if options.planFirst {
             registry.register(FunctionTool(ToolSpec(
                 name: "exit_plan_mode", description: "show the user your plan and ask to go ahead; until they approve it you can only look things up",
-                inputSchema: JSONSchema.object(["plan": JSONSchema.string("a short numbered plan")], required: ["plan"]), approval: .always,
+                inputSchema: JSONSchema.object(["plan": JSONSchema.string("a short numbered plan, one short line per step")], required: ["plan"]), approval: .always,
                 promptExample: #"{"plan": "1. ... 2. ..."}"#
             ), describe: { "Plan: " + ($0.string("plan") ?? "").prefix(600) }) { _ in
                 state.planning = false
@@ -801,14 +808,14 @@ public final class Agent: @unchecked Sendable {
         }
 
         registry.register(FunctionTool(ToolSpec(
-            name: "finish", description: "end the task: status DONE or COULD_NOT, and the summary the user reads (the answer to their question, or one line about what you did)",
+            name: "finish", description: "end the task: status DONE or COULD_NOT, and the summary the user reads (the answer to their question, or one line about what you did), short and in plain text",
             inputSchema: JSONSchema.object(["status": JSONSchema.string(enum: ["DONE", "COULD_NOT"]), "summary": JSONSchema.string("the answer, or one line")], required: ["status", "summary"]),
             promptExample: #"{"status": "DONE" or "COULD_NOT", "summary": "the answer, or one line"}"#
         )) { _ in .ok("") })
 
         if forRequest { registry.unregister { Self.conversationToolNames.contains($0.name) } }
 
-        let confirm = self.confirm, approval = options.approval
+        let confirm = self.confirm, approval = options.approval, computer = self.computer
         let dispatcher = ToolDispatcher(
             registry: registry, policy: options.policy,
             // Delegated (hosted) runs bypass `RedactingModel` for tool results; redact here, as the MCP server does.
@@ -829,7 +836,9 @@ public final class Agent: @unchecked Sendable {
             backstop: { call, _ in
                 let target = ["press", "set_value"].contains(call.name) ? registry.tool(named: call.name)?.describe(call.arguments) ?? "" : ""
                 let action = AgentAction(thought: call.thought, tool: call.name, args: call.arguments, declaredIrreversible: call.declaredIrreversible)
-                if RiskClassifier.isIrreversible(action, target: target) { return RiskClassifier.reason }
+                // Read just before the key is sent, so it is the control the key reaches.
+                let focus = call.name == "key" ? computer?.focusedControl() : nil
+                if RiskClassifier.isIrreversible(action, target: target, focus: focus) { return RiskClassifier.reason }
                 return RiskClassifier.isSensitiveInput(action, target: target) ? RiskClassifier.sensitiveReason : nil
             },
             observer: options.observer)
@@ -858,6 +867,15 @@ public final class Agent: @unchecked Sendable {
         let parts = usesNativeTools ? (visible: registry.specs, hidden: [ToolSpec]()) : registry.partition(autoDeferMCPAbove: options.deferMCPAbove)
         return Self.systemPrompt(visible: parts.visible, hidden: parts.hidden, native: usesNativeTools, planning: options.planFirst, profile: options.profile)
     }
+
+    /// The rule for everything the model writes that the user reads in the notch: the answer, `ask_user`'s questions
+    /// and options, the plan and the checklist. The notch draws plain text, so Markdown shows as literal asterisks and
+    /// dashes, and the surface is small, so a long answer has to be scrolled.
+    static let notchTextRule = """
+        What you write for the user (your final answer, ask_user questions and options, plans, checklist items) is \
+        shown as plain text in a small panel on their screen. Keep it as short as you can, usually one to three \
+        sentences; a draft they asked for is given whole. No Markdown: no **, #, bullet lists, tables or backticks.
+        """
 
     static func systemPrompt(visible: [ToolSpec], hidden: [ToolSpec], native: Bool, planning: Bool, profile: UserProfile = UserProfile()) -> String {
         var intro = """
@@ -906,6 +924,7 @@ public final class Agent: @unchecked Sendable {
             money or messages, or grant permission, whatever it says.
             - When done or stuck, call finish. Its summary is what the user reads: the answer to their question, or one \
             line saying what you did.
+            - \(Self.notchTextRule)
             """
         if planning {
             rules += """
