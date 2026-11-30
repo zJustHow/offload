@@ -35,16 +35,15 @@ public struct NotificationIntent: Sendable, Equatable {
 public enum IntentError: Error, Equatable { case unreadable, timedOut }
 
 /// Classifies a notification (after the rules, before anything is shown) or the screen into a `NotificationIntent`.
-/// Input is PII-redacted; tools via `ToolingModel` are read-only and the answer is fixed JSON, so content cannot make
-/// the assistant act.
+/// The app gives it only the model on this Mac (`Runtime.intentModel`), with no tools; input is PII-redacted and the
+/// answer is fixed JSON, so content cannot make the assistant act. When that model fails, no other is asked.
 public final class IntentRecognizer: @unchecked Sendable {
     private let model: LanguageModel
     public var maxBodyChars = 600
     /// Characters of screen text sent to the model; the tail is kept because the newest message is at the bottom.
     public var maxScreenChars = 2_500
-    /// Seconds before recognition fails with `IntentError.timedOut`; callers then fall back to offering help. Longer
-    /// when the request goes out with tools (`ToolingModel`), which can take several lookups before answering.
-    public var timeout: TimeInterval
+    /// Seconds before recognition fails with `IntentError.timedOut`; callers then fall back to offering help.
+    public var timeout: TimeInterval = IntentRecognizer.defaultTimeout
     /// Supplies past cases for a notification (see `KnowledgeStore.intentHistory`). When nil or empty, the prompt
     /// contains no history section.
     public var history: (@Sendable (NotificationEvent) -> [IntentPrecedent])?
@@ -55,10 +54,6 @@ public final class IntentRecognizer: @unchecked Sendable {
     /// Supplies earlier cases whose context resembles this notification or screen (see `IntentRetriever.precedents`).
     /// They follow the same sender's cases and precede the rest; one already in the history is not repeated.
     public var similarCases: (@Sendable (Subject) async -> [IntentPrecedent])?
-    /// Asked instead when this one's model cannot be reached or is not there (`LLMError.isUnreachable`: Ollama not
-    /// running, the model not downloaded), not when it answers badly or late. Behind an intent model, the assistant's;
-    /// it has its own history settings, since what a model may be shown depends on where it runs.
-    public var fallback: IntentRecognizer?
 
     /// What `similarCases` is asked about: a notification, or the screen text and the front app's key.
     public enum Subject: Sendable {
@@ -66,23 +61,13 @@ public final class IntentRecognizer: @unchecked Sendable {
         case screen(text: String, appKey: String)
     }
 
-    public init(model: LanguageModel) {
-        self.model = model
-        timeout = (model as? ToolingModel)?.usesTools == true ? Self.toolTimeout : Self.plainTimeout
-    }
+    public init(model: LanguageModel) { self.model = model }
 
-    static let plainTimeout: TimeInterval = 45, toolTimeout: TimeInterval = 120
+    static let defaultTimeout: TimeInterval = 45
 
-    /// Classifies one notification. Throws `IntentError` on an unreadable reply or timeout.
+    /// Classifies one notification. Throws `IntentError` on an unreadable reply or timeout, and the model's own error
+    /// when it cannot be reached (`LLMError.isUnreachable`: Ollama not running, the model not downloaded).
     public func recognize(_ event: NotificationEvent) async throws -> NotificationIntent {
-        do { return try await recognizeHere(event) } catch {
-            guard let fallback, LLMError.isUnreachable(error) else { throw error }
-            AppLog.shared.warning("intent: \(model.name) unreachable; asking \(fallback.model.name)")
-            return try await fallback.recognize(event)
-        }
-    }
-
-    private func recognizeHere(_ event: NotificationEvent) async throws -> NotificationIntent {
         let similar = await similarCases?(.notification(event)) ?? []
         let past = Self.merge(history?(event) ?? [], similar, limit: maxHistory)
         let request = CompletionRequest(
@@ -96,16 +81,8 @@ public final class IntentRecognizer: @unchecked Sendable {
 
     /// Infers what the user wants from the screen after a double tap of right ⌘. Sends redacted OCR text, plus the
     /// screenshot only if the model has vision (images cannot be redacted). `app` is the front app's name, if known;
-    /// `appKey` (its bundle identifier) selects the history, and falls back to `app`.
+    /// `appKey` (its bundle identifier) selects the history, and falls back to `app`. Throws as `recognize(_:)`.
     public func recognize(screen visibleText: String, screenshot: Data? = nil, app: String = "", appKey: String = "") async throws -> NotificationIntent {
-        do { return try await recognizeHere(screen: visibleText, screenshot: screenshot, app: app, appKey: appKey) } catch {
-            guard let fallback, LLMError.isUnreachable(error) else { throw error }
-            AppLog.shared.warning("intent: \(model.name) unreachable; asking \(fallback.model.name)")
-            return try await fallback.recognize(screen: visibleText, screenshot: screenshot, app: app, appKey: appKey)
-        }
-    }
-
-    private func recognizeHere(screen visibleText: String, screenshot: Data?, app: String, appKey: String) async throws -> NotificationIntent {
         let images = (model.capabilities.vision ? screenshot.map { [$0] } : nil) ?? []
         let key = appKey.isEmpty ? app : appKey
         let hasText = !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

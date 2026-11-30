@@ -26,15 +26,6 @@ final class ToolingModelTests: XCTestCase {
 
     // MARK: Native tool calling
 
-    /// A recognition that may call tools gets more time than a plain request, so a few lookups do not time it out.
-    func testTheRecognizerAllowsMoreTimeWhenTheRequestHasTools() {
-        let hosted = NativeMockModel([], isLocal: false)
-        XCTAssertEqual(IntentRecognizer(model: ToolingModel(inner: hosted) { nil }).timeout, IntentRecognizer.toolTimeout)
-        XCTAssertEqual(IntentRecognizer(model: hosted).timeout, IntentRecognizer.plainTimeout)
-        let local = NativeMockModel([], isLocal: true)
-        XCTAssertEqual(IntentRecognizer(model: ToolingModel(inner: local) { nil }).timeout, IntentRecognizer.plainTimeout)
-    }
-
     func testANativeModelLooksSomethingUpAndItsFinalTextIsTheAnswer() async throws {
         let model = NativeMockModel([
             ModelReply(text: "", toolCalls: [nativeCall("1", "search_memory", ["query": "landlord"])]),
@@ -148,7 +139,8 @@ final class ToolingModelTests: XCTestCase {
         XCTAssertEqual(Array(args.prefix(6)), ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         XCTAssertTrue(args.contains("--strict-mcp-config"))
         XCTAssertEqual(args[args.firstIndex(of: "--tools")! + 1], "", "still no built-in tools")
-        XCTAssertEqual(Array(ClaudeCLIModel.taskArguments(task, model: nil, configFile: config).prefix(3)), ["-p", "--output-format", "json"])
+        XCTAssertEqual(Array(ClaudeCLIModel.taskArguments(task, model: nil, configFile: config).prefix(4)), ["-p", "--output-format", "stream-json", "--verbose"],
+                       "without pictures only the output streams")
 
         let line = ClaudeCLIModel.streamInput(task)
         XCTAssertEqual(line.last, 0x0A)

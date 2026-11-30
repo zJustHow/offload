@@ -338,6 +338,21 @@ final class NotificationMonitorTests: XCTestCase {
         XCTAssertTrue(try store.episodes(origin: "notification").allSatisfy { $0.proposed == "intervene" })
     }
 
+    func testAModelThatCannotBeReachedOffersNothingAndTheLogSaysSo() async throws {
+        let store = try T.store()
+        try store.setNotificationLive([chat])
+        let offered = Offered()
+        let m = monitor(store, offered: offered, model: MockModel(contextChars: 40_000) { _ in throw URLError(.cannotConnectToHost) })
+        m.start()
+        defer { m.stop() }
+        _ = await eventually { m.status.lastPoll != nil }
+        try add("Priya Shah", "Can you send the deck?")
+        let logged = await eventually { (try? store.episodes(origin: "notification").first?.proposed) == "skip: model unavailable" }
+        XCTAssertTrue(logged, "no other model is asked, and no offer is made without one")
+        XCTAssertTrue(offered.value.isEmpty)
+        XCTAssertEqual(try store.episodes(origin: "notification").first?.verdict, "intervene", "what the rules said is kept")
+    }
+
     func testTheModelOnlyReadsNotificationsFromAppsSwitchedOnThatNoRuleSkipped() async throws {
         let store = try T.store()
         try store.setNotificationLive([chat])

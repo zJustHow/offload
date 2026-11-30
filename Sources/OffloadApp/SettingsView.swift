@@ -92,7 +92,8 @@ private struct GeneralTab: View {
             Section {
                 Toggle("Open Offload when I log in", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
                 Toggle("Help with what is on screen with a double-tap of the right ⌘ key", isOn: $model.doubleTapEnabled)
-                note("Reads the message on your screen and pastes an unsent draft in your voice. Needs Screen Recording and Accessibility.")
+                note("Reads the message on your screen and pastes an unsent draft in your voice. Needs Screen Recording, Accessibility, and a model on this Mac to read the screen.")
+                if model.doubleTapEnabled && !model.intentModelReady { NeedsLocalModel(model: model, what: "A double tap only says so") }
             }
             Section("Ask from anywhere") {
                 LabeledContent("Open the assistant") { Text("Click the notch, or press ⌘⇧Space").foregroundStyle(.secondary) }
@@ -288,16 +289,27 @@ private struct NotificationAppRows: View {
             Toggle("Decide for me when it is sure (experimental)", isOn: Binding(get: { model.notificationLearned }, set: { model.setNotificationLearned($0) }))
             note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure and leaves the rest to the model; a few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
             Toggle("Use what I asked for before", isOn: Binding(get: { model.notificationHistory }, set: { model.setNotificationHistory($0) }))
-            note((model.readerIsLocal
-                 ? "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words. It then words the task the way you would. It all stays on this Mac."
-                 : "When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words (with card numbers and the like removed). The model that reads notifications is not on this Mac, so this is off unless you switch it on: those words would be sent to the provider with each notification.")
-                 + " Either way, Offload itself suggests what you might ask from those cases, on this Mac; nothing is sent for that.")
-            if !model.readerIsLocal && !model.notificationLiveApps.isEmpty {
-                Text("The model that reads notifications is not on this Mac, so the text of notifications from the apps you switched on (with card numbers, passwords and the like removed) is sent to that provider to be read. Switch the assistant to the built-in model in Models, or give notifications a local model of their own (offload config model intent), to keep it here.")
-                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            note("When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words. It then words the task the way you would. It all stays on this Mac, as does Offload's own suggestion of what you might ask from those cases.")
+            if !model.notificationLiveApps.isEmpty && !model.intentModelReady {
+                NeedsLocalModel(model: model, what: "Notifications from the apps you switched on are read and logged, but none is offered")
             }
         }
         .onAppear { model.refreshNotificationApps() }
+    }
+}
+
+/// Says that a feature is off because no model on this Mac reads notifications and the screen, with a way to choose one.
+private struct NeedsLocalModel: View {
+    @ObservedObject var model: AppModel
+    /// What happens meanwhile, as the start of a sentence.
+    let what: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("No model on this Mac reads notifications and the screen, and the assistant's model never does. \(what) until you choose one.")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            Button("Choose a model on this Mac") { model.settingsTab = .models }
+        }
     }
 }
 
@@ -383,7 +395,7 @@ private struct LocalModelsSection: View {
                     Button("Check again") { Task { await local.refresh() } }
                 }
             case .notRunning:
-                note("Small models can run on this Mac through Ollama, a free app. One of its own for reading notifications and the screen answers faster than a hosted assistant and keeps them here; an embedding model finds earlier cases across Chinese and English.")
+                note("Small models can run on this Mac through Ollama, a free app. Double taps and notification offers need one to read the screen and notifications, here and nowhere else; an embedding model finds earlier cases across Chinese and English.")
                 HStack {
                     Button("Get Ollama") { NSWorkspace.shared.open(OllamaClient.downloadPage) }
                     Button("Check again") { Task { await local.refresh() } }
@@ -392,10 +404,10 @@ private struct LocalModelsSection: View {
                 Text("Ollama \(version) is running.").font(.callout).foregroundStyle(.secondary)
                 ForEach(RecommendedLocalModel.all) { suggestion in row(suggestion) }
                 Picker("Reads notifications and the screen", selection: Binding(get: { app.localIntentModel }, set: { app.setIntentModel($0) })) {
-                    Text("The assistant's model").tag(String?.none)
+                    Text("None (double taps and offers off)").tag(String?.none)
                     ForEach(Self.options(local.chatModels, current: app.localIntentModel), id: \.self) { Text($0).tag(String?.some($0)) }
                 }
-                note("A model on this Mac here answers in a second or two and keeps notifications on this Mac. Answers and tasks keep the assistant's model.")
+                note("Double taps and notification offers need a model here: the assistant's model never reads notifications or the screen. It answers in a second or two and keeps them on this Mac. Answers and tasks keep the assistant's model.")
                 Picker("Finds earlier cases", selection: Binding(get: { app.localEpisodeEmbedder }, set: { app.setEpisodeEmbedder($0) })) {
                     Text("The index's (built in)").tag(String?.none)
                     ForEach(Self.options(local.embeddingModels, current: app.localEpisodeEmbedder), id: \.self) { Text($0).tag(String?.some($0)) }
@@ -404,7 +416,7 @@ private struct LocalModelsSection: View {
             }
             if app.localIntentModel != nil || app.localEpisodeEmbedder != nil {
                 Toggle("Start Ollama when Offload needs it", isOn: Binding(get: { app.config.startOllama }, set: { app.setStartOllama($0) }))
-                note("When Offload opens, and when a request finds it stopped. While it isn't running, the assistant's model reads notifications and the screen, and earlier cases are found by their words.")
+                note("When Offload opens, and when a request finds it stopped. While it isn't running, notifications are not offered, a double tap says it can't reach the model, and earlier cases are found by their words.")
             }
         }
         .task { await local.refresh() }

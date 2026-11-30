@@ -414,6 +414,10 @@ public struct NotchView: View {
                 }
                 Spacer()
                 Button("Done") { model.dismiss() }.buttonStyle(NotchButton(prominent: false))
+                if model.canContinue {
+                    Button("Continue") { model.continueTask() }.buttonStyle(NotchButton(prominent: true))
+                        .accessibilityHint("Lets the assistant carry on from where it stopped, with a fresh set of turns")
+                }
             }
         }
     }

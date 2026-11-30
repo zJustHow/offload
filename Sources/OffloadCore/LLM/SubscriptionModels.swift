@@ -72,11 +72,14 @@ public struct ClaudeCLIModel: LanguageModel {
 
     /// Arguments for a delegated task: the same containment, with the bridge as the only MCP server and only
     /// `task.tools` allowed. `configFile` (0600, in a 0700 folder) holds the token, since `ps` exposes command lines.
-    /// `withImages` switches to stream-json I/O, the only way `claude -p` accepts images.
+    /// Output is stream-json, one event per line, so each turn is seen as it starts (`TurnTracker`). `withImages`
+    /// makes the input stream-json too, the only way `claude -p` accepts images. `--max-turns` (not in `claude
+    /// --help`, but accepted: "Maximum number of agentic turns (API round-trips)") is the backstop for `task.maxTurns`.
     static func taskArguments(_ task: DelegatedTask, model: String?, configFile: URL, withImages: Bool = false) -> [String] {
-        var args = ["-p"] + (withImages ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"])
+        var args = ["-p"] + (withImages ? ["--input-format", "stream-json"] : []) + ["--output-format", "stream-json", "--verbose"]
         args += ["--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]
         args += ["--mcp-config", configFile.path, "--allowedTools", task.tools.map { "mcp__\(MemoryServer.serverName)__\($0)" }.joined(separator: ",")]
+        if let turns = task.maxTurns { args += ["--max-turns", String(max(1, turns))] }
         if let model, !model.isEmpty { args += ["--model", model] }
         if !task.system.isEmpty { args += ["--system-prompt", task.system] }
         return args
@@ -106,11 +109,30 @@ public struct ClaudeCLIModel: LanguageModel {
         try Data(helper.bridgeConfiguration(task.endpoint).utf8).write(to: configFile, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configFile.path)
         let sendsImages = capabilities.taskVision && !task.images.isEmpty
+        let turns = task.onTurn.map(TurnTracker.init)
         let result = try await Subprocess.runUntilCancelled(
             executable: executable, arguments: Self.taskArguments(task, model: model, configFile: configFile, withImages: sendsImages),
             stdin: sendsImages ? Self.streamInput(task) : Data(task.task.utf8), workingDirectory: scratch,
-            environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: task.timeout)
+            environment: Self.environment(from: ProcessInfo.processInfo.environment), timeout: task.timeout,
+            onStdoutLine: turns.map { t in { t.see($0) } })
         return try Self.parse(result)
+    }
+
+    /// Counts a stream-json run's turns as they start: each assistant message (one API response, which the CLI may
+    /// split over several lines, one per content block) has its own `message.id`.
+    final class TurnTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen = Set<String>()
+        private let onTurn: @Sendable (Int) -> Void
+        init(_ onTurn: @escaping @Sendable (Int) -> Void) { self.onTurn = onTurn }
+
+        func see(_ line: String) {
+            // Cheap test first: tool results can be long lines. Inside a JSON string the quotes would be escaped.
+            guard line.contains(#""type":"assistant""#), let obj = JSONExtract.firstObject(in: line), obj["type"] as? String == "assistant",
+                  let id = (obj["message"] as? [String: Any])?["id"] as? String else { return }
+            lock.lock(); let isNew = seen.insert(id).inserted; let n = seen.count; lock.unlock()
+            if isNew { onTurn(n) }
+        }
     }
 
     /// Encodes the task and its images as one newline-terminated stream-json user message.
@@ -125,14 +147,22 @@ public struct ClaudeCLIModel: LanguageModel {
 
     static func parse(_ r: ProcessResult) throws -> String {
         if r.timedOut { throw LLMError.unavailable("claude timed out") }
-        // Failures also arrive as a JSON result; prefer it over stderr. `stream-json` emits one object per line.
-        let hasResult: ([String: Any]?) -> Bool = { $0?["result"] is String }
+        // Failures also arrive as a JSON result; prefer it over stderr. `stream-json` emits one object per line. A run
+        // stopped by `--max-turns` ends with a result that has no `result` text, only its subtype and `errors`.
+        let hasResult: ([String: Any]?) -> Bool = { $0?["result"] is String || $0?["type"] as? String == "result" }
         let whole = JSONExtract.firstObject(in: r.stdoutText)
         let found = hasResult(whole) ? whole
             : r.stdoutText.split(separator: "\n").reversed().lazy.map { JSONExtract.firstObject(in: String($0)) }.first(where: hasResult) ?? nil
-        if let obj = found, let text = obj["result"] as? String {
-            if (obj["is_error"] as? Bool) == true { throw LLMError.badResponse(describeFailure(text)) }
-            return text
+        if let obj = found {
+            if obj["subtype"] as? String == "error_max_turns" { throw LLMError.turnLimit }
+            if let text = obj["result"] as? String {
+                if (obj["is_error"] as? Bool) == true { throw LLMError.badResponse(describeFailure(text)) }
+                return text
+            }
+            if (obj["is_error"] as? Bool) == true {
+                let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
+                throw LLMError.badResponse(describeFailure(errors.isEmpty ? "claude failed (\(obj["subtype"] as? String ?? "no detail"))" : errors))
+            }
         }
         let detail = r.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
         if r.status != 0 { throw LLMError.unavailable("claude exited with status \(r.status)" + (detail.isEmpty ? "" : ": \(detail.prefix(300))")) }

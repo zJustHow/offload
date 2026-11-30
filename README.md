@@ -62,15 +62,17 @@ open build/Offload.app
   answer from memory or operate the Mac. Replies are drafted into the app's own field and sent only after you
   approve; irreversible actions and sensitive input (passwords, card or ID numbers, verification codes) always
   ask first. Operating the Mac needs Screen Recording and Accessibility; without them the assistant answers from
-  memory only.
-- **Help with the screen**: double-tap the right ⌘ key (Settings → General). The notch shows the steps while the
-  assistant reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
+  memory only. A task gets 25 turns (requests to the model); one that runs out says where it got to, and Continue
+  gives it 25 more.
+- **Help with the screen**: double-tap the right ⌘ key (Settings → General); it needs a model on this Mac to read
+  the screen (see Models). The notch shows the steps while that model reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
   send or dismiss. Nothing happens until you send it; then it goes to the assistant like anything you type there.
   Before it knows what you usually ask, common requests (reply to this email, fill in this form, add this to the
   calendar, save this to Notes...) open the input at once when the screen looks like them, while the model refines
   them, and are offered under it; what you send becomes yours, and suggested again next time.
-- **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules and a
-  learned preference model whether a notification needs you, and offers help in the notch. Your answers are
+- **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules, a learned
+  preference model and the model on this Mac whether a notification needs you, and offers help in the notch.
+  Without a model on this Mac, notifications are read and logged but none is offered. Your answers are
   logged and train the preference model.
 - **Home and Settings**: what was indexed, source health, the last run, and settings for profile, sources,
   models, privacy, the nightly run and diagnostics.
@@ -109,7 +111,7 @@ the authoritative full reconciliation.
 | `search <q>` | `--mode hybrid\|lexical\|exact\|vector` |
 | `ask <q>` | Answer from memory, citing the sources used |
 | `draft` | Draft a reply to text on stdin, or `--screen` |
-| `agent <task>` | Tool-using assistant. `--computer` allows operating the Mac; `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (act only after you approve a plan), `--no-mcp` |
+| `agent <task>` | Tool-using assistant. `--computer` allows operating the Mac; `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (act only after you approve a plan), `--no-mcp`, `--max-steps TURNS` (25; at the limit it says where it got to and asks whether to keep going) |
 | `tools` | Available tools, and which run, ask or are refused under the current mode |
 | `apps …` | Connect MCP servers as extra tools: `apps add notes -- npx some-mcp-server`, `apps test`, `apps list` |
 | `suggestions` | Review prepared suggestions |
@@ -133,15 +135,17 @@ and redacted. The server runs locally as a child process of the client; there is
 
 ## Models
 
-The `assistant` model is used for answers, drafts, the agent, intent recognition and suggestions:
+The `assistant` model is used for answers, drafts, the agent and suggestions:
 
 ```bash
 offload config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--vision]
 ```
 
-Reading notifications and the screen (intent recognition) can have a model of its own, typically a small local one,
-which answers faster than a hosted assistant and keeps notifications on this Mac. `--no-thinking` stops models that
-reason by default (Qwen3.5) from doing so on these short answers; `--clear` goes back to the assistant's model:
+Reading notifications and the screen (intent recognition) needs a model of its own on this Mac: the built-in one, or
+Ollama or LM Studio on localhost. The assistant's model never reads them, so without one double taps and notification
+offers are off, and a hosted model is refused here. A small local one answers in a second or two and keeps
+notifications on this Mac. `--no-thinking` stops models that reason by default (Qwen3.5) from doing so on these short
+answers; `--clear` removes it:
 
 ```bash
 offload config model intent --provider ollama --model qwen3.5:4b --no-thinking
@@ -151,8 +155,8 @@ Settings → Models → "Models on this Mac" does the same without the command l
 download), downloads the suggested models (Qwen3.5 4B, EmbeddingGemma) with progress, sets which model reads
 notifications and which finds earlier cases, and compares a downloaded embedder with the one in use first.
 When a model set there is on Ollama, Offload starts Ollama (hidden, in the menu bar) when it opens and when a request
-finds it stopped; it never quits it. While Ollama is not running, the assistant's model reads notifications and the
-screen, and earlier cases are found by their words. "Start Ollama when Offload needs it" turns the starting off.
+finds it stopped; it never quits it. While Ollama is not running, notifications are not offered, a double tap says it
+cannot reach the model, and earlier cases are found by their words. "Start Ollama when Offload needs it" turns the starting off.
 
 Finding earlier cases like a new notification can have its own embedding model too, without re-indexing everything.
 Compare it with the one in use first, on your log or on a bundled English and Chinese one:
@@ -173,10 +177,11 @@ offload config embedding --for episodes --kind openai --model embeddinggemma
 API keys are stored in the Keychain, never in the config file. Indexing uses only the embedding model
 (`offload config embedding …`), never a language model.
 
-**Every request to a hosted model goes out with the assistant's tools, read-only** (`ToolingModel`). The intent
-recognizer, reply drafter, planner and Q&A may search memory, read the screen (when permitted), use the web or a
+**Every request to a hosted model goes out with the assistant's tools, read-only** (`ToolingModel`). The reply
+drafter, planner and Q&A may search memory, read the screen (when permitted), use the web or a
 connected app before answering; any tool that would change something is refused, and every call is
-audit-logged. Local models and models without tool support get the request unchanged. Only the agent run, which
+audit-logged. Local models and models without tool support get the request unchanged; so does the intent
+recognizer, which runs on the model on this Mac. Only the agent run, which
 you start and approve step by step, can act.
 
 ## Privacy

@@ -147,8 +147,12 @@ How to read this honestly:
   backstops apply even under an explicit `allow` rule. `open_source` only opens
   files Offload indexed; `open_url` allows http(s)/mailto only. What runs, asks or is refused is decided by
   the tool layer, not by the loop (§13).
-* **Notification intent** (`IntentRecognizer`): after the rules and the personal model, the assistant model reads
-  one notification and answers `{"help","kind","summary","task"}`; `task` is what the user would likely ask for, put
+* **Notification intent** (`IntentRecognizer`): after the rules and the personal model, the intent model reads
+  one notification and answers `{"help","kind","summary","task"}`. That model must run on this Mac
+  (`Runtime.intentModel`, `ModelProfile.runsOnThisMac`: the built-in one, or a server on localhost); the assistant's
+  never stands in for it. Without one the monitor still reads and logs notifications, but offers nothing
+  (`NotificationMonitor.init(runtime:)` drops `onIntervene`); one that cannot be reached offers nothing either
+  (`skip: model unavailable`), while one that answers badly or late still lets the rules' offer through; `task` is what the user would likely ask for, put
   in the input when they accept. History is added **selectively** (after IntPro, arXiv 2603.03325): `intentHistory`
   returns at most four cases that bear on this notification (same sender first, then requests the user sent sharing
   its words by salted-hash match (typed ones, accepted offers' and double taps' alike; a case already shown as the same
@@ -157,7 +161,7 @@ How to read this honestly:
   notification said (`it said: "…"`, its first 240 characters). What an accepted offer led to is written back as its `action` (the notification text the input
   carried is cut off first), and `task_kept` says whether they sent the predicted task as it was, to measure the
   predictions. When the recognizer gives no `task` (or did not run, for an offer the personal model made), the offer
-  carries only the notification text and the user writes the request; no phrase is made up in its place. History is on by default for a local model and off for a provider's (Settings: "Use what I asked for before").
+  carries only the notification text and the user writes the request; no phrase is made up in its place. History is on by default, since only a model on this Mac reads notifications (Settings: "Use what I asked for before").
 * **What each step decided** has its own column on the episode, so a later step no longer overwrites an earlier one:
   `verdict` is what the rules said (`intervene`, `digest`, `ignore`) and is never replaced; `intent` is the recognizer's
   kind of help, or `none`; `predicted` is the task it predicted (redacted, at most 400 characters); `task_kept` is 1 or 0
@@ -170,19 +174,21 @@ How to read this honestly:
   (a one-time code among them) keeps none. For a double tap, the end of the screen text it read (2,500 characters).
   Redacted by `PIIScan` like every other column, never the screenshot, and cleared after 180 days
   (`contextRetention`, at each start of the store) while the rest of the row stays; resetting the index deletes it
-  with the database. It is sent to a model only inside history, so the history setting governs it: a provider's model
-  gets it only once the user turns history on. Rows from before the column have none.
-* **Screen intent** (`IntentRecognizer.recognize(screen:)`): the double-⌘ hotkey photographs the screen (without
+  with the database. It is sent to a model only inside history, so the history setting governs it, and only to the
+  intent model, which is on this Mac. Rows from before the column have none.
+* **Screen intent** (`IntentRecognizer.recognize(screen:)`): it needs the intent model; without one the double tap
+  only says so in the notch and reads nothing. Otherwise the double-⌘ hotkey photographs the screen (without
   Offload's windows), reads it by OCR, and asks the same recognizer, with its own instructions (`screenSystem`: the
   user asked for help, so the question is what with), what the user most likely wants. The OCR text is cleaned like a
   notification's and its tail kept (2,500 characters); the screenshot goes only to a model with `vision`, as the
   reply drafter's does. The notch opens at once on the steps, with Stop ("Looking at your screen", "Working out what
-  you need", and each tool the model calls, via `Agent.requestEvents`). Nothing is done on the recognizer's word
+  you need"; the intent model is sent no tools). Nothing is done on the recognizer's word
   alone: the input then opens with the predicted `task` to change, send or close. Whatever is sent goes to the
   assistant, like any notch request, whatever kind the recognizer named (a reply is written by the agent into the
   app's field, and sending it is asked about). Nothing found, or no answer, opens the input empty; so does an answer
-  with no `task` (no phrase is made up in its place). Stop cancels the model call and ends the model's program. The time limit
-  is 45 s for a plain request and 120 s for one sent with tools. Each double tap is an episode (`origin = screen`,
+  with no `task` (no phrase is made up in its place); a model that cannot be reached ends the double tap with that
+  said, unless an early task from earlier cases is already in the input. Stop cancels the model call and ends the
+  model's program. The time limit is 45 s. Each double tap is an episode (`origin = screen`,
   `app` = the front app's bundle identifier) with the screen text as its context: sending the suggested task, changed
   or not, accepts it (`task_kept` says which), closing it turns it down, and typing into an input that opened empty is
   a `selfTask`. The request is the episode's `action` and the agent run is tied to it; no separate `instruction`
@@ -190,8 +196,8 @@ How to read this honestly:
   (`screenHistory`): the end of what that screen said, what was suggested and what the user asked for.
 * **Similar cases** (`IntentRetriever`, after Smart Reply, arXiv 1705.00652): ranks what the user asked in earlier
   cases like this one, with no model call (about 10 ms on `AppleContextualEmbedder`). It works on this Mac from the
-  log alone, like the personal model, so it runs whatever model reads notifications and whatever the history setting
-  says; the setting governs only what a model is shown. Its embedder is `config.episodeEmbedding`, or the index's
+  log alone, like the personal model, so it runs whatever the history setting says; the setting governs only what
+  the model is shown. Its embedder is `config.episodeEmbedding`, or the index's
   when unset (`Runtime.episodeEmbedder`), so trying a multilingual one re-embeds only the kept contexts. Settings →
   Models → "Models on this Mac" (`LocalModelsModel`, `OllamaClient` on Ollama's own API) downloads the suggested models
   with progress (Ollama reports some failures inside a 200 stream, so every line is checked), sets the intent model
@@ -201,10 +207,9 @@ How to read this honestly:
   `OllamaStartingEmbedder`) so a request that cannot reach it (`LLMError.isUnreachable`: refused, or a model not
   downloaded) starts Ollama in the background (`OllamaLauncher`: Ollama.app with `open -g -j`, else `ollama serve`;
   one attempt at a time, none for a minute after one fails, never quit) and still fails, without waiting; the app
-  also starts it when it opens (`Runtime.startsOllama`, `config.startOllama`). The failed request falls back: the
-  recognizer to the assistant's (`IntentRecognizer.fallback`, with its own history settings, since what a model may
-  be shown depends on where it runs; not on a bad or late answer), and retrieval to the words, sender, app and age, as
-  for a case with no vector. Each kept
+  also starts it when it opens (`Runtime.startsOllama`, `config.startOllama`). No other model takes the failed
+  request: the recognizer's fails (above), and retrieval falls back to the words, sender, app and age, as for a case
+  with no vector. Each kept
   context has a vector (`episode_vec`, one row per episode and embedder, made when the next prediction runs, deleted
   with the context; other embedders' rows go in the nightly cycle). What is embedded leaves out what every case shares: a notification's labels and sender (matched exactly
   instead), a screen's short menu lines (only its newest 600 characters are kept). Mean-pooled vectors all point
@@ -323,7 +328,7 @@ the user's own login is used and no API key is involved.
   **Optional, carrying out "Do" tasks** (`agentTools`, `--agent-tools`, or the second toggle in Settings): the whole task is handed to
   `claude`, which plans and calls tools; every call comes **back into the Offload process** that started it (§13, "Tool host") and goes through
   the assistant's own dispatcher, so it gets exactly the assistant's tools (memory, the web if enabled, connected apps, operating the Mac), permission
-  rules, approvals in the notch, hooks, redaction, the audit log and the step limit. The command still has no built-in tools and only the one MCP server.
+  rules, approvals in the notch, hooks, redaction, the audit log and the turn limit. The command still has no built-in tools and only the one MCP server.
   Verified with the real command, before the knowledge base was removed: a task that searched, fetched a web page (asked, approved), browsed and read a
   note, created a new note (asked, approved; note editing no longer exists) and called a connected app's tool (asked, approved), with every step reported as it happened.
 * **Codex** (`codex exec`): read-only sandbox in an empty directory, final message read from `-o <file>`, screenshots
@@ -333,11 +338,12 @@ the user's own login is used and no API key is involved.
   only the excerpts, profile and screen text of the requests it handles.
 
 **Every request goes out with the assistant's tools, read-only** (`ToolingModel`, `Agent.complete`). `Runtime.assistantModel`
-is the configured model wrapped so that each request — the intent recognizer (double tap and notifications), the reply
-drafter, the proactive planner, `MemoryQA` — is answered through an `Agent` built for that one request: the caller's own
+is the configured model wrapped so that each request — the reply drafter, the proactive planner, `MemoryQA` — is answered
+through an `Agent` built for that one request (the intent recognizer, for double taps and notifications, is not among them:
+it runs on `Runtime.intentModel`, the model on this Mac, called directly without tools): the caller's own
 instructions and output format, plus a short note that tools are available and that what they return is data. Claude gets
-it as a delegated task over the tool host (as above, but with the request as the task and a 300 s limit); a model with native
-tool calling gets a loop of up to 12 turns; a model that is local, or can take no tools (Codex, OpenAI-compatible without
+it as a delegated task over the tool host (as above, but with the request as the task, a 300 s limit and 12 turns, after which its
+calls are refused and it is told to answer with what it has); a model with native tool calling gets a loop of up to 12 turns; a model that is local, or can take no tools (Codex, OpenAI-compatible without
 native tools), is sent the request as before. The tools are the assistant's full set (memory, the screen while the app has
 Screen Recording and Accessibility, the web if enabled, connected MCP apps) minus the ones that only make sense in a run the
 user follows (`ask_user`, `todo_write`, `exit_plan_mode`, `tool_search`, `finish`). `AgentOptions.readOnly` makes the
@@ -612,6 +618,20 @@ changes; "Thinking…" between steps), and the three before it trail underneath,
 right away is one row counted ("Looking at the screen ×3"). A new step ends the one before even if its end has not arrived (events reach the main actor on
 separate tasks), and a step never takes the surface from an approval or a question.
 
+**The turn limit, and Continue** (`Agent.run`, `Agent.resume`, `AgentContinuation`). Every loop counts turns, requests to the model
+(API round-trips), not tool calls: a native turn may call several tools, and so may Claude's command. The notch and `offload agent` allow 25
+(`--max-steps`). At the limit the native and JSON loops send one more request that tells the model, in the last tool result or observation, to
+stop and say in two or three sentences what is done and what is left; nothing it calls then is run, and the tool list stays as it was (signed
+thinking blocks). Claude's command is told the same as the refusal of every call in the turn after its last. That account is the run's summary,
+and the result carries an `AgentContinuation`: the notch shows "I stopped after 25 turns." with the account and a Continue button, and
+`offload agent` asks at the terminal. Continuing gives as many turns again, with the same tools, approvals, plan and checklist. The native and JSON
+loops go on with the same conversation; Claude's command keeps no session (`--no-session-persistence`), so a new one is started, briefed with the
+task, Claude's account and the calls it made (`Agent.resumeBrief`, at most 12,000 characters, the oldest calls left out first). Only the user's
+answers to `ask_user` keep their results there: screens are stale by then, and what lookups and pages returned is data that must not become task
+text. Continuing is not recorded: the run log keeps only the first run, which stays `max_steps`. Before this, the delegated loop counted every tool call as a step, so
+Claude's parallel calls (four `set_value`s for one form) used a 25-step budget up in about 15 turns, and the task ended with "Stopped after 25
+steps without finishing", the account Claude had been asked for thrown away.
+
 **The run log** (`Store/AgentRuns.swift`, `AgentRunRecorder`). Every run of the assistant, from the notch (`offload.assistant`)
 or `offload agent` (`offload.do`), is a row in `agent_runs` tied to the episode of its request (`instruction:…`, or the
 `notification:…` of an accepted offer), with when it started and ended, how it ended (`done`, `could_not`, `max_steps`,
@@ -640,10 +660,14 @@ policy; so the tools stay in the app (or the `offload` command that started the 
   cannot be scanned, never leave. Opt-in (`vision` in the profile, `--vision` with `--agent-tools`, or "Let Claude see screenshots" in Settings, shown with a warning that a
   picture of the whole screen is sent to Anthropic and cannot be cleaned first): `screenshot` and the picture after each action travel back through the bridge as MCP image content.
   `ModelCapabilities.taskVision` is separate from `vision`, so an ordinary request, which `claude -p` cannot attach images to, still ignores them.
-* The limits of the normal loop still hold, because the host counts: a step limit, two declines, four errors in a row. A refused call is answered with a reason, so Claude can finish.
-  Plan-first works: the dispatcher stays read-only until `exit_plan_mode` is approved, then the host lifts it. Stopping the task in the notch terminates the command.
-* Found by running it for real: an optional call (`onEvent?(…)`) does not evaluate its arguments when nobody listens, which had made
-  the step limit silently not count; it is counted on its own line now.
+* The limits of the normal loop still hold: the turn limit, two declines, four errors in a row. Turns are read off the command's output as they start
+  (`--output-format stream-json`, where each assistant message, one API round-trip, has its own id; `ClaudeCLIModel.TurnTracker`), and the calls of the turn
+  after the last are refused with a reason that asks where Claude got to, so it replies instead of acting. `--max-turns` (the limit plus three; accepted by
+  `claude -p` though not in its `--help`) is the backstop, and a run it stops (`error_max_turns`, a result with no `result` text) still ends as `max_steps`.
+  The first call of a turn can reach the host just before that turn shows in the output, and then still runs. Plan-first works: the dispatcher stays
+  read-only until `exit_plan_mode` is approved, then the host lifts it. Stopping the task in the notch terminates the command.
+* Found by running it for real: an optional call (`onEvent?(…)`) does not evaluate its arguments when nobody listens, which had made the old
+  per-call step limit silently not count. The limit now counts turns, outside any event call.
 
 **Accessibility tree first, screenshot as the fallback** (`Agents/UITree.swift`, `Agents/MacComputerController+Accessibility.swift`). `ui_tree` reads the front window's
 accessibility tree (the structure VoiceOver reads) and lists its controls, numbered, with their text: `[3] button "Send" @412,630`. `press` acts on a number (`AXPress` for a button,

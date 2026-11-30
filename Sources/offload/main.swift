@@ -38,8 +38,9 @@ SETUP
   status                                   what has been read, indexed and prepared
   config show
   config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--base-url U] [--key-stdin] [--vision] [--memory-tools] [--agent-tools]
-  config model intent --provider <apple|ollama|lmstudio|openai|...> [--model M] [--base-url U] [--no-thinking] | --clear
-                                           a model of its own for reading notifications and the screen (e.g. a small local one)
+  config model intent --provider <apple|ollama|lmstudio|openai> [--model M] [--base-url U] [--no-thinking] | --clear
+                                           the model on this Mac that reads notifications and the screen (a URL on
+                                           localhost); without one, double taps and notification offers are off
   config embedding [--for episodes] --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
                                            --for episodes: only for finding earlier cases like a new one (the index is kept)
   sources add-folder <path> | remove-folder <path> | list
@@ -55,7 +56,7 @@ USE
   search <query> [--mode hybrid|lexical|exact|vector] [--limit N] [--local]
   ask <question>                           answer from your memory, with sources
   draft [--instruction T] [--screen]       draft a reply to text on stdin (or the screen)
-  agent <task> [--computer] [--yes] [--max-steps N] [--mode read-only|write|act|prompt|allow] [--plan] [--no-mcp]
+  agent <task> [--computer] [--yes] [--max-steps TURNS] [--mode read-only|write|act|prompt|allow] [--plan] [--no-mcp]
         [--allow RULE,...] [--deny RULE,...] [--ask RULE,...]   rules: tool, prefix*, tool(pattern*)
   tools [--computer]                       list what the assistant can do, and what each tool needs
   apps list | add <name> [--env K=V,K=keychain:acct] [--required] [--read-only] [--no-redact] [--timeout S] [--tools a,b] -- <command> [args...]

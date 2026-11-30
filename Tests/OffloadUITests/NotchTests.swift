@@ -453,6 +453,31 @@ final class GlassFadeTests: XCTestCase {
 
 @MainActor
 final class NotchModelTests: XCTestCase {
+    func testContinueResumesATaskThatStoppedAtItsLimit() {
+        let m = NotchModel()
+        var continued = 0
+        m.onContinue = { continued += 1 }
+        m.present(); m.input = "fill in the form"; m.submit()
+        m.addStep("Typing")
+        m.finish(answer: "I stopped after 25 turns. The address is left.", canContinue: true)
+        XCTAssertTrue(m.canContinue)
+        m.continueTask()
+        XCTAssertEqual(continued, 1)
+        XCTAssertEqual(m.phase, .thinking, "its steps and Stop show again")
+        XCTAssertFalse(m.canContinue)
+        XCTAssertEqual(m.answer, "")
+        XCTAssertTrue(m.activity.isEmpty)
+        m.continueTask()
+        XCTAssertEqual(continued, 1, "nothing to continue while it works")
+        m.finish(answer: "Done.")
+        XCTAssertFalse(m.canContinue, "an ordinary answer offers no Continue")
+        m.continueTask()
+        XCTAssertEqual(continued, 1)
+        m.finish(answer: "I stopped after 25 turns.", canContinue: true)
+        m.dismiss()
+        XCTAssertFalse(m.canContinue, "closing it drops the offer")
+    }
+
     func testClickingAwayClosesOnlyWhenNothingIsAtStake() async {
         let m = NotchModel()
         XCTAssertFalse(m.closesOnClickAway, "hidden: nothing to close")

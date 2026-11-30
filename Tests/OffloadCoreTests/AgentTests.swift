@@ -131,6 +131,10 @@ final class AgentTests: XCTestCase {
         let r1 = await makeAgent(loop, computer: nil).run(task: "t", maxSteps: 4)
         XCTAssertEqual(r1.status, .maxSteps)
         XCTAssertEqual(r1.steps, 4)
+        XCTAssertEqual(loop.requests.count, 5, "one more request asks where it got to")
+        XCTAssertTrue(loop.requests[4].messages.last!.text.contains("TURN LIMIT REACHED"), "told in the last observation")
+        XCTAssertEqual(r1.summary, "Stopped after 4 turns without finishing.", "it answered with another search, so it said nothing")
+        XCTAssertNotNil(r1.continuation)
 
         let errors = Replies(Array(repeating: #"{"thought":"x","tool":"teleport","args":{}}"#, count: 10))
         let r2 = await makeAgent(errors, computer: nil).run(task: "t")

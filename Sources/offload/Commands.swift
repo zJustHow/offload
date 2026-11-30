@@ -74,7 +74,7 @@ enum Commands {
             if role == "intent", a.has("clear") {
                 cfg.intent = nil
                 try paths.save(cfg)
-                out("Notifications and the screen are read by the assistant's model again. Saved.")
+                out("No model reads notifications and the screen now, so double taps and notification offers are off (the assistant's model never reads them). Saved.")
                 return
             }
             guard let provider = a.flags["provider"] else { fail(usage) }
@@ -101,6 +101,10 @@ enum Commands {
                 profile.keyAccount = account
             }
             if role == "intent" {
+                // Only a model on this Mac reads notifications and the screen; nothing else stands in for it.
+                guard profile.runsOnThisMac else {
+                    fail("the model that reads notifications and the screen must run on this Mac: --provider apple, ollama or lmstudio, or openai with a --base-url on localhost")
+                }
                 cfg.intent = profile
                 out("Notifications and the screen are now read by \(profile.model ?? provider); answers and tasks keep the assistant's model.")
             } else { cfg.assistant = profile }
@@ -320,7 +324,7 @@ enum Commands {
 
     static func agent(_ a: Args) async throws {
         let task = a.positional.joined(separator: " ")
-        guard !task.isEmpty else { fail("usage: agent <task> [--computer] [--yes] [--max-steps N] [--mode M] [--plan] [--no-mcp] [--allow R] [--deny R] [--ask R]") }
+        guard !task.isEmpty else { fail("usage: agent <task> [--computer] [--yes] [--max-steps TURNS] [--mode M] [--plan] [--no-mcp] [--allow R] [--deny R] [--ask R]") }
         let rt = try Runtime()
         let auto = a.has("yes")
         let computer: ComputerController? = a.has("computer") ? MacComputerController() : nil
@@ -355,16 +359,27 @@ enum Commands {
             ask: { q in err("\nThe assistant asks: \(q)"); return readLine() },
             overrides: overrides)
         if let notice { err("Note: \(notice)") }
-        let recorder = AgentRunRecorder(store: rt.store, surface: "offload.do", episodeID: episodeID)
-        let result = await agent.run(task: task, maxSteps: a.flags["max-steps"].flatMap(Int.init) ?? 25) { event in
-            recorder.handle(event)
-            switch event {
-            case .step(let n): err("[step \(n)]")
-            case .action(let act): err("  \(act.tool) \(act.args.summary(limit: 60))  — \(act.thought.prefix(120))")
-            case .observation(let o): err("  → \(o.prefix(160).replacingOccurrences(of: "\n", with: " "))")
-            case .todos(let items): err("  checklist: " + items.map { "\($0.status == .completed ? "[x]" : "[ ]") \($0.content)" }.joined(separator: "  "))
-            default: break
+        let turns = a.flags["max-steps"].flatMap(Int.init) ?? 25
+        // Only the first run is in the run log; continuing it is not recorded.
+        func printer(recording: Bool) -> @Sendable (AgentEvent) -> Void {
+            let recorder = recording ? AgentRunRecorder(store: rt.store, surface: "offload.do", episodeID: episodeID) : nil
+            return { event in
+                recorder?.handle(event)
+                switch event {
+                case .step(let n): err("[turn \(n)]")
+                case .action(let act): err("  \(act.tool) \(act.args.summary(limit: 60))  — \(act.thought.prefix(120))")
+                case .observation(let o): err("  → \(o.prefix(160).replacingOccurrences(of: "\n", with: " "))")
+                case .todos(let items): err("  checklist: " + items.map { "\($0.status == .completed ? "[x]" : "[ ]") \($0.content)" }.joined(separator: "  "))
+                default: break
+                }
             }
+        }
+        var result = await agent.run(task: task, maxSteps: turns, onEvent: printer(recording: true))
+        // At the turn limit, someone at the terminal may let it carry on for as many turns again.
+        while result.status == .maxSteps, let continuation = result.continuation, isatty(0) != 0 {
+            err("\nStopped after \(turns) turns: \(result.summary)\nKeep going for another \(turns)? [y/N] ")
+            guard (readLine() ?? "").lowercased().hasPrefix("y") else { break }
+            result = await agent.resume(continuation, maxSteps: turns, onEvent: printer(recording: false))
         }
         await rt.shutdownAssistantTools()
         out("\n\(result.status): \(result.summary)")

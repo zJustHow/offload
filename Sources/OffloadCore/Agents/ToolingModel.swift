@@ -1,6 +1,6 @@
 import Foundation
 
-/// Wraps the assistant model so each plain request (intent recognizer, reply drafter, proactive planner, `MemoryQA`)
+/// Wraps the assistant model so each plain request (reply drafter, proactive planner, `MemoryQA`)
 /// is answered by a per-request `Agent` (`Agent.complete`) that may use the assistant's tools: memory, screen, web,
 /// connected apps.
 ///

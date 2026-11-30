@@ -116,8 +116,15 @@ public struct DelegatedTask: Sendable {
     public var timeout: TimeInterval
     /// Images attached to the task (e.g. a screenshot), for backends with `taskVision`.
     public var images: [Data]
-    public init(system: String, task: String, endpoint: ToolHost.Endpoint, tools: [String], timeout: TimeInterval = 900, images: [Data] = []) {
+    /// Turns (API round-trips) after which the backend stops by itself and throws `LLMError.turnLimit`. A backstop:
+    /// the agent asks the model to stop sooner, through `onTurn` and the tool host. nil for no limit.
+    public var maxTurns: Int?
+    /// Called with the turn's number (from 1) as each of the backend's turns begins, where it can tell.
+    public var onTurn: (@Sendable (Int) -> Void)?
+    public init(system: String, task: String, endpoint: ToolHost.Endpoint, tools: [String], timeout: TimeInterval = 900, images: [Data] = [],
+                maxTurns: Int? = nil, onTurn: (@Sendable (Int) -> Void)? = nil) {
         self.system = system; self.task = task; self.endpoint = endpoint; self.tools = tools; self.timeout = timeout; self.images = images
+        self.maxTurns = maxTurns; self.onTurn = onTurn
     }
 }
 

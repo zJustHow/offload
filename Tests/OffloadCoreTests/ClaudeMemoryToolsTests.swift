@@ -106,7 +106,8 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         let file = dir.appendingPathComponent("mcp.json")
         try Data(server.bridgeConfiguration(endpoint).utf8).write(to: file)
         let args = ClaudeCLIModel.taskArguments(task, model: "sonnet", configFile: file)
-        XCTAssertEqual(Array(args.prefix(9)), ["-p", "--output-format", "json", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""], "still no built-in tools, still only the servers named here")
+        XCTAssertEqual(Array(args.prefix(10)), ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""], "still no built-in tools, still only the servers named here")
+        XCTAssertFalse(args.contains("--max-turns"), "no limit unless the task has one")
         XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--mcp-config")) + 1], file.path, "the configuration is passed as a file")
         let config = try XCTUnwrap(JSONValue(jsonText: String(contentsOf: file, encoding: .utf8)))
         let entry = try XCTUnwrap(config["mcpServers"]?["offload"])
@@ -152,6 +153,23 @@ final class ClaudeMemoryToolsTests: XCTestCase {
         let plain = try ClaudeCLIModel(executable: fake)
         do { _ = try await plain.runTask(task); XCTFail("a model without the helper cannot run tasks") }
         catch { XCTAssertTrue("\(error)".contains("offload")) }
+    }
+
+    func testATaskReportsEachTurnAndPassesItsTurnLimit() async throws {
+        let log = dir.appendingPathComponent("turn-args.txt").path
+        let fake = try script("claude", """
+        printf '%s\n' "$@" > "\(log)"
+        cat > /dev/null
+        printf '%s\n' '{"type":"system","subtype":"init"}' '{"type":"assistant","message":{"id":"m1","content":[]}}' '{"type":"assistant","message":{"id":"m1","content":[]}}' '{"type":"assistant","message":{"id":"m2","content":[]}}' '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":2}'
+        """)
+        let model = try ClaudeCLIModel(executable: fake, taskServer: server)
+        let turns = Box<[Int]>([])
+        let task = DelegatedTask(system: "", task: "THE TASK: x", endpoint: .init(socketPath: "/tmp/x/s", token: "t"), tools: ["search_memory"],
+                                 maxTurns: 7, onTurn: { n in turns.mutate { $0.append(n) } })
+        let reply = try await model.runTask(task)
+        XCTAssertEqual(reply, "ok")
+        XCTAssertEqual(turns.value, [1, 2])
+        XCTAssertTrue(try String(contentsOfFile: log, encoding: .utf8).contains("--max-turns\n7\n"))
     }
 
     func testStoppingATaskKillsTheCommand() async throws {

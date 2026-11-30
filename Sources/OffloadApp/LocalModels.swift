@@ -167,8 +167,8 @@ extension AppModel {
         config.episodeEmbedding.flatMap { $0.kind == .openaiCompatible ? $0.model.map(OllamaClient.canonicalName) : nil }
     }
 
-    /// Has Ollama's `name` read notifications and the screen, without reasoning first; nil gives it back to the
-    /// assistant's model.
+    /// Has Ollama's `name` read notifications and the screen, without reasoning first; nil turns double taps and
+    /// notification offers off (the assistant's model never reads them).
     func setIntentModel(_ name: String?) {
         update { $0.intent = name.map { ModelProfile(provider: .openaiCompatible, baseURL: OllamaClient.openAIBase,
                                                      model: OllamaClient.canonicalName($0), thinking: false) } }

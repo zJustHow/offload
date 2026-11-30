@@ -92,6 +92,8 @@ public final class NotchModel: ObservableObject {
     public var steps: [String] { activity.map(\.title) }
     @Published public private(set) var answer = ""
     @Published public private(set) var sources: [String] = []
+    /// The answer is from a task that stopped at its turn limit, which Continue resumes (`continueTask`).
+    @Published public private(set) var canContinue = false
     @Published public private(set) var confirmation: String?
     @Published public private(set) var approval: Approval?
     @Published public private(set) var checklist: [ChecklistItem] = []
@@ -109,6 +111,8 @@ public final class NotchModel: ObservableObject {
     /// Called with the submitted text; the app runs the request.
     public var onSubmit: ((String) -> Void)?
     public var onStop: (() -> Void)?
+    /// Called when the user has a task that stopped at its turn limit carry on; the app resumes it.
+    public var onContinue: (() -> Void)?
     public var onDismiss: (() -> Void)?
     /// Called when a shown prompt ends, with its outcome.
     public var onPromptEnd: ((Prompt, PromptOutcome) -> Void)?
@@ -386,13 +390,24 @@ public final class NotchModel: ObservableObject {
         return Array(lines.prefix(maxPlanLines - 1)) + ["… and \(lines.count - maxPlanLines + 1) more steps"]
     }
 
-    public func finish(answer: String, sources: [String] = []) {
+    /// Shows the task's answer. With `canContinue`, the task stopped at its turn limit and the answer offers Continue.
+    public func finish(answer: String, sources: [String] = [], canContinue: Bool = false) {
         self.answer = answer
         self.sources = sources
+        self.canContinue = canContinue
         confirmation = nil; approval = nil; checklist = []
         if let cont = answerContinuation { answerContinuation = nil; cont.resume(returning: .ended) }
         question = ""; options = []; answerInput = ""; questionNumber = 0; questionCount = 0
         set(.answer)
+    }
+
+    /// Resumes the task whose answer offers Continue: its steps show again, with Stop, as for a submitted request.
+    public func continueTask() {
+        guard phase == .answer, canContinue else { return }
+        resetOutput()
+        status = "Continuing…"
+        set(.thinking)
+        onContinue?()
     }
 
     public func fail(_ message: String) {
@@ -481,7 +496,7 @@ public final class NotchModel: ObservableObject {
     }
 
     private func resetOutput() {
-        status = ""; activity = []; answer = ""; sources = []; confirmation = nil; approval = nil; errorText = ""
+        status = ""; activity = []; answer = ""; sources = []; canContinue = false; confirmation = nil; approval = nil; errorText = ""
         checklist = []; question = ""; options = []; answerInput = ""; questionNumber = 0; questionCount = 0
         suggestions = []; refining = false; earlyInput = nil
     }

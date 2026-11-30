@@ -7,6 +7,8 @@ public enum LLMError: Error, CustomStringConvertible, Sendable {
     case http(status: Int, body: String)
     case unparseable(String)
     case cancelled
+    /// A backend that runs its own loop stopped at the turn limit it was given (`DelegatedTask.maxTurns`).
+    case turnLimit
 
     public var description: String {
         switch self {
@@ -15,6 +17,7 @@ public enum LLMError: Error, CustomStringConvertible, Sendable {
         case .http(let s, let b): return "HTTP \(s): \(b.prefix(300))"
         case .unparseable(let m): return "could not parse model output: \(m)"
         case .cancelled: return "cancelled"
+        case .turnLimit: return "the model reached its turn limit"
         }
     }
 }

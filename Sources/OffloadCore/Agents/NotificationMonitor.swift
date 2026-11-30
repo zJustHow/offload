@@ -53,16 +53,18 @@ public final class NotificationMonitor: @unchecked Sendable {
     }
 
     /// Creates the app's monitor: rules-based decider, watch owner "app:<pid>", the history-aware recognizer, and the
-    /// prediction from earlier cases.
+    /// prediction from earlier cases. Without a model on this Mac to read notifications (`Runtime.intentModel`) it only
+    /// reads and logs them: `onIntervene` is never called, since nothing would judge what to offer.
     public convenience init(
         runtime: Runtime, interval: TimeInterval = 10, onChange: (@Sendable (Status) -> Void)? = nil,
         onIntervene: (@Sendable (NotificationWatcher.Handled, NotificationIntent?) -> Void)? = nil
     ) {
+        let recognizer = Self.recognizer(runtime)
         self.init(
             watcher: NotificationWatcher(
                 store: runtime.store,
                 decider: NotificationDecider(store: runtime.store), owner: "app:\(ProcessInfo.processInfo.processIdentifier)"),
-            interval: interval, recognizer: Self.recognizer(runtime), onChange: onChange, onIntervene: onIntervene,
+            interval: interval, recognizer: recognizer, onChange: onChange, onIntervene: recognizer == nil ? nil : onIntervene,
             predict: Self.predictor(runtime))
     }
 
@@ -85,15 +87,11 @@ public final class NotificationMonitor: @unchecked Sendable {
         return try? await IntentRetriever(store: runtime.store, embedder: runtime.episodeEmbedder).predict(.screen(text, appKey: appKey))
     }
 
-    /// Returns a recognizer on the model that reads notifications and the screen (`Runtime.recognizerModel`: the intent
-    /// model if one is set, else the assistant's) that includes history, for notifications and for the screen, when the
-    /// setting allows. The setting is read per request, so changes apply immediately.
-    /// An intent model that cannot be reached (Ollama not running, the model not downloaded) hands over to the
-    /// assistant's, shown what that one may be shown.
-    public static func recognizer(_ runtime: Runtime) -> IntentRecognizer {
-        let r = recognizer(runtime, model: runtime.recognizerModel)
-        if runtime.intentModel != nil { r.fallback = recognizer(runtime, model: runtime.assistantModel) }
-        return r
+    /// Returns a recognizer on the model on this Mac that reads notifications and the screen (`Runtime.intentModel`)
+    /// that includes history, for notifications and for the screen, when the setting allows; nil without that model.
+    /// The assistant's model never stands in for it. The setting is read per request, so changes apply immediately.
+    public static func recognizer(_ runtime: Runtime) -> IntentRecognizer? {
+        runtime.intentModel.map { recognizer(runtime, model: $0) }
     }
 
     static func recognizer(_ runtime: Runtime, model: LanguageModel) -> IntentRecognizer {
@@ -184,9 +182,10 @@ public final class NotificationMonitor: @unchecked Sendable {
 
     /// Decides whether to offer help, and with what task. Earlier cases are asked first (milliseconds): a confident
     /// prediction is the answer and the recognizer is not asked. Otherwise, if the recognizer says nothing is needed,
-    /// nothing is shown and the intent is logged. If it fails (no model, unreadable reply, timeout), help is offered
-    /// anyway, so a broken model neither disables the feature nor makes it noisier than the rules alone; a close earlier
-    /// request, if any, is then the task.
+    /// nothing is shown and the intent is logged. If its model cannot be reached (Ollama not running, the model not
+    /// downloaded), nothing is offered either, as without a model. If it answers badly or late (or there is no
+    /// recognizer, in tests), help is offered anyway, so a flaky model neither disables the feature nor makes it noisier
+    /// than the rules alone; a close earlier request, if any, is then the task.
     private func consider(_ handled: NotificationWatcher.Handled) async {
         let prediction = await predict?(handled.notification.event)
         // Personal model first (free). Its score is always recorded once it is ready; it decides only if the user
@@ -221,6 +220,10 @@ public final class NotificationMonitor: @unchecked Sendable {
         let event = handled.notification.event
         let choice = await IntentRetriever.choose(prediction, recognize: recognizer.map { r in { try await r.recognize(event) } })
         guard !isStopped else { return }
+        if let error = choice.modelError, LLMError.isUnreachable(error) {
+            watcher.note("skip: model unavailable", for: handled)
+            return
+        }
         var intent = choice.intent
         if let i = intent {
             watcher.recordIntent(i, for: handled, predictor: choice.predictor)

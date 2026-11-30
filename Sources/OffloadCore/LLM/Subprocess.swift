@@ -32,11 +32,13 @@ public final class ProcessCanceller: @unchecked Sendable {
 }
 
 /// Runs an executable without a shell, so prompt or path text is never interpreted as a command. Drains stdout and
-/// stderr concurrently so the child cannot deadlock on a full pipe.
+/// stderr concurrently so the child cannot deadlock on a full pipe. `onStdoutLine` sees stdout a line at a time while
+/// the process runs (for progress); the result still holds all of it.
 public enum Subprocess {
     public static func run(
         executable: URL, arguments: [String], stdin: Data? = nil, workingDirectory: URL? = nil,
-        environment: [String: String]? = nil, timeout: TimeInterval = 300, canceller: ProcessCanceller? = nil
+        environment: [String: String]? = nil, timeout: TimeInterval = 300, canceller: ProcessCanceller? = nil,
+        onStdoutLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessResult {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -52,7 +54,11 @@ public enum Subprocess {
 
                 var out = Data(), err = Data()
                 let group = DispatchGroup()
-                group.enter(); DispatchQueue.global().async { out = outPipe.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+                group.enter(); DispatchQueue.global().async {
+                    if let onStdoutLine { out = Self.readLines(outPipe.fileHandleForReading, onLine: onStdoutLine) }
+                    else { out = outPipe.fileHandleForReading.readDataToEndOfFile() }
+                    group.leave()
+                }
                 group.enter(); DispatchQueue.global().async { err = errPipe.fileHandleForReading.readDataToEndOfFile(); group.leave() }
                 DispatchQueue.global().async {
                     if let stdin { try? inPipe.fileHandleForWriting.write(contentsOf: stdin) }
@@ -78,15 +84,32 @@ public enum Subprocess {
     /// the user's subscription on an abandoned request. Throws `LLMError.cancelled` in that case.
     public static func runUntilCancelled(
         executable: URL, arguments: [String], stdin: Data? = nil, workingDirectory: URL? = nil,
-        environment: [String: String]? = nil, timeout: TimeInterval = 300
+        environment: [String: String]? = nil, timeout: TimeInterval = 300, onStdoutLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessResult {
         let canceller = ProcessCanceller()
         let result = try await withTaskCancellationHandler {
             try await run(executable: executable, arguments: arguments, stdin: stdin, workingDirectory: workingDirectory,
-                          environment: environment, timeout: timeout, canceller: canceller)
+                          environment: environment, timeout: timeout, canceller: canceller, onStdoutLine: onStdoutLine)
         } onCancel: { canceller.cancel() }
         if Task.isCancelled { throw LLMError.cancelled }
         return result
+    }
+
+    /// Reads `handle` to its end, passing each complete line (without its newline) to `onLine` as it arrives, and
+    /// returns everything read. A last line with no newline is passed at the end.
+    static func readLines(_ handle: FileHandle, onLine: (String) -> Void) -> Data {
+        var all = Data(), pending = Data()
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            all.append(chunk); pending.append(chunk)
+            while let newline = pending.firstIndex(of: 0x0A) {
+                onLine(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
+                pending.removeSubrange(pending.startIndex...newline)
+            }
+        }
+        if !pending.isEmpty { onLine(String(decoding: pending, as: UTF8.self)) }
+        return all
     }
 
     private final class Flag: @unchecked Sendable {

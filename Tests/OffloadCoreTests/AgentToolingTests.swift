@@ -219,7 +219,9 @@ final class AgentToolingTests: XCTestCase {
         let model = MockModel(contextChars: 3_000, isLocal: true) { _ in #"{"thought":"again","tool":"read_item","args":{"id":"lease"}}"# }
         let result = await Agent(model: model, memory: memory, computer: nil, confirm: { _ in true }).run(task: "keep going", maxSteps: 12)
         XCTAssertEqual(result.status, .maxSteps)
-        let last = model.requests.last!.messages
+        // The last turn of work; the request after it, asking where the run got to, is compacted the same way.
+        let last = model.requests[model.requests.count - 2].messages
+        XCTAssertTrue(model.requests.last!.messages[1].text.contains(HistoryCompactor.marker))
         XCTAssertLessThan(HistoryCompactor.size(of: last), 4_500)
         XCTAssertTrue(last[1].text.contains(HistoryCompactor.marker))
         XCTAssertTrue(last[1].text.contains("read_item(id=lease)"))
@@ -342,5 +344,51 @@ final class AgentToolingTests: XCTestCase {
         XCTAssertLessThan(compacted.count, msgs.count)
         XCTAssertTrue(compacted.allSatisfy { $0.providerBlocks.isEmpty }, "once history is rewritten, the old signed blocks are dropped")
         XCTAssertFalse(compacted[2].toolCalls.isEmpty, "the calls themselves stay, so every result still has its call")
+    }
+}
+
+/// The turn limit in the native loop: a turn is a request, however many tools it calls; at the limit the model says
+/// where it got to, and `resume` carries on the same conversation.
+extension AgentToolingTests {
+    func testANativeRunStopsAtItsTurnLimitSaysWhereItGotToAndContinues() async throws {
+        let model = NativeMockModel([
+            ModelReply(text: "", toolCalls: [nativeCall("a", "search_memory", ["query": "landlord"]), nativeCall("b", "search_memory", ["query": "rent"])]),
+            ModelReply(text: "", toolCalls: [nativeCall("c", "search_memory", ["query": "lease"])]),
+            ModelReply(text: "Found the landlord and the rent; the lease end is left."),
+            ModelReply(text: "", toolCalls: [nativeCall("d", "finish", ["status": "DONE", "summary": "Mr. Alvarez, $3,400."])]),
+        ])
+        let agent = nativeAgent(model, computer: nil)
+        let first = await agent.run(task: "t", maxSteps: 2)
+        XCTAssertEqual(first.status, .maxSteps)
+        XCTAssertEqual(first.steps, 2, "two turns, though three tools ran")
+        XCTAssertEqual(first.summary, "Found the landlord and the rent; the lease end is left.")
+        let atLimit = model.requests[2].request.messages
+        XCTAssertTrue(atLimit.last!.toolResults.last!.text.contains("TURN LIMIT REACHED"), "told in the last tool result, so turns still alternate")
+        XCTAssertEqual(model.requests[2].tools.count, model.requests[0].tools.count, "the tool list stays as it was")
+
+        let continuation = try XCTUnwrap(first.continuation)
+        XCTAssertEqual(continuation.note, first.summary)
+        let second = await agent.resume(continuation, maxSteps: 2)
+        XCTAssertEqual(second.status, .done)
+        XCTAssertEqual(second.summary, "Mr. Alvarez, $3,400.")
+        let resumed = model.requests[3].request.messages
+        XCTAssertEqual(resumed.last?.role, .user)
+        XCTAssertTrue(resumed.last!.text.contains("keep going"))
+        XCTAssertTrue(resumed.contains { $0.role == .assistant && $0.text == first.summary }, "the same conversation goes on")
+        XCTAssertEqual(resumed.filter { !$0.toolResults.isEmpty }.count, 2, "with every earlier tool result")
+    }
+
+    func testAToolCalledInReplyToTheLimitIsNotRun() async throws {
+        let computer = FakeComputer()
+        let model = NativeMockModel([
+            ModelReply(text: "", toolCalls: [nativeCall("a", "scroll", ["dy": -5])]),
+            ModelReply(text: "Scrolling on.", toolCalls: [nativeCall("b", "scroll", ["dy": -5])]),
+        ])
+        let result = await nativeAgent(model, computer: computer).run(task: "t", maxSteps: 1)
+        XCTAssertEqual(result.status, .maxSteps)
+        XCTAssertEqual(computer.log.filter { $0.hasPrefix("scroll") }.count, 1)
+        XCTAssertEqual(result.summary, "Scrolling on.")
+        let c = try XCTUnwrap(result.continuation)
+        XCTAssertEqual(c.messages.last?.toolResults.first?.text, "Not run: the turn limit was reached.", "every call has its result before going on")
     }
 }

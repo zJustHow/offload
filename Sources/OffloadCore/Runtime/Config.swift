@@ -30,6 +30,16 @@ public struct ModelProfile: Codable, Equatable, Sendable {
         self.provider = provider; self.baseURL = baseURL; self.model = model; self.keyAccount = keyAccount; self.vision = vision; self.nativeTools = nativeTools; self.memoryTools = memoryTools; self.agentTools = agentTools
         self.thinking = thinking
     }
+
+    /// Whether a model built from this profile runs on this Mac: the built-in one, or a server on localhost (the
+    /// models' own `capabilities.isLocal`, known before one is built). Only such a model may be the intent model.
+    public var runsOnThisMac: Bool {
+        switch provider {
+        case .apple: return true
+        case .openaiCompatible: return baseURL.flatMap(URL.init(string:))?.isLoopbackHost ?? false
+        case .anthropic, .claudeCLI, .codexCLI: return false
+        }
+    }
 }
 
 /// What the assistant (the notch's Do mode and `offload agent`) may do. By default it may look things up and operate

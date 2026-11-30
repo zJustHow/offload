@@ -67,8 +67,6 @@ final class AppModel: ObservableObject {
     /// The model refining a double tap's early suggestion, and the deadline that ends it (`refine`).
     private var refineTask: Task<Void, Never>?
     private var refineTimer: Task<Void, Never>?
-    /// Incremented when the notch's work changes hands (new run, Stop, dismiss); late steps of older work are dropped.
-    private var stepGeneration = 0
     private var hotkeyMonitors: [Any] = []
     var permissionTask: Task<Void, Never>?
 
@@ -86,11 +84,12 @@ final class AppModel: ObservableObject {
         notchController.onNotchClick = { [weak self] in self?.notch.present() }
         localModels.onDownloaded = { [weak self] name in self?.localModelDownloaded(name) }
         notch.onSubmit = { [weak self] text in self?.submitted(text) }
-        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses, incrementing `stepGeneration`
+        notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses
+        notch.onContinue = { [weak self] in self?.continueAssistant() }
         notch.onPromptEnd = { [weak self] prompt, outcome in self?.promptEnded(prompt, outcome) }
         notch.onDismiss = { [weak self] in   // closed without sending
             self?.stopRefining()
-            self?.stepGeneration += 1
+            self?.pausedRun = nil
             self?.acceptedOffer = nil
             self?.closeScreenEpisode()
         }
@@ -136,9 +135,9 @@ final class AppModel: ObservableObject {
 
     /// Whether the assistant model is local. If not, what it is given (redacted) goes to the provider.
     var assistantIsLocal: Bool { runtime?.assistantModel.capabilities.isLocal ?? true }
-    /// Whether the model that reads notifications and the screen (the intent model, or the assistant's) is local. If not,
-    /// enabled apps' notification text (redacted) goes to the provider.
-    var readerIsLocal: Bool { runtime?.recognizerModel.capabilities.isLocal ?? true }
+    /// Whether a model on this Mac reads notifications and the screen (`Runtime.intentModel`). Without one, double taps
+    /// and notification offers are off; the assistant's model never reads them.
+    var intentModelReady: Bool { runtime?.intentModel != nil }
 
     /// Restarts the notification monitor if enabled. The old monitor is always stopped: it holds the replaced runtime.
     private func restartNotificationWatch() {
@@ -165,7 +164,7 @@ final class AppModel: ObservableObject {
             .filter { !NotificationWatcher.ownApps.contains($0) && !$0.hasPrefix(NotificationWatcher.systemPrefix) }
         notificationLiveApps = live
         notificationLearned = (try? store.notificationLearned()) ?? false
-        notificationHistory = store.notificationHistoryEnabled(modelIsLocal: readerIsLocal)
+        notificationHistory = store.notificationHistoryEnabled(modelIsLocal: true)   // only a model on this Mac reads them
         notificationApps = seen.map { NotificationAppChoice(id: $0, name: Self.appName($0)) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -385,11 +384,11 @@ final class AppModel: ObservableObject {
     /// Every request sent from the notch, whatever opened it, goes to the assistant.
     private func submitted(_ text: String) { runAssistant(text) }
 
-    /// Cancels the notch's current task and runs `body` instead.
+    /// Cancels the notch's current task and runs `body` instead. A task waiting to continue is dropped.
     private func startNotchTask(_ body: @escaping @MainActor () async -> Void) {
         stopRefining()
+        pausedRun = nil
         assistantTask?.cancel()
-        stepGeneration += 1
         assistantTask = Task { @MainActor in await body() }
     }
 
@@ -428,37 +427,72 @@ final class AppModel: ObservableObject {
                 approval: { [notch] request in await notch.requestApproval(.init(request)) },
                 askQuestions: { [notch] questions in await notch.requestAnswers(questions.map { .init($0.question, options: $0.options) }) })
             if let toolNotice { AppLog.shared.warning(toolNotice) }
-            // Events arrive on separate tasks, possibly after the run; they must not re-enable the glow.
-            let run = RunFlag()
-            defer { run.ended = true; edgeGlow.hide() }
-            let recorder = AgentRunRecorder(store: rt.store, surface: "offload.assistant", episodeID: episodeID)
-            let result = await agent.run(task: text) { [notch, edgeGlow] event in
-                recorder.handle(event)
-                switch event {
-                case .action(let a):
-                    Task { @MainActor in
-                        if !run.ended, Self.computerActions.contains(a.tool) { edgeGlow.show() }
-                        if let step = AgentActivity.describe(a) { notch.beginStep(step.title, symbol: step.symbol) }
-                    }
-                case .actionEnded(let failed): Task { @MainActor in notch.endStep(failed: failed) }
-                case .todos(let items): Task { @MainActor in notch.setChecklist(items.map(NotchModel.ChecklistItem.init)) }
-                default: break
+            let paused = PausedRun(agent: agent, continuation: nil, episodeID: episodeID, canSee: canSee, canAct: canAct)
+            await drive(paused, in: rt, recording: true) { onEvent in await agent.run(task: text, maxSteps: Self.assistantTurns, onEvent: onEvent) }
+        }
+    }
+
+    /// Turns a notch task may take before it stops and offers Continue, which gives it as many again.
+    private static let assistantTurns = 25
+
+    /// A notch task that stopped at its turn limit, kept until Continue resumes it or another task takes the notch.
+    private struct PausedRun {
+        var agent: Agent
+        var continuation: AgentContinuation?
+        var episodeID: String?
+        var canSee: Bool
+        var canAct: Bool
+    }
+    private var pausedRun: PausedRun?
+
+    /// Resumes the notch task that stopped at its turn limit. Continuing is not recorded in the run log.
+    private func continueAssistant() {
+        guard let rt = runtime, let paused = pausedRun, let continuation = paused.continuation else { notch.fail("There is nothing to continue."); return }
+        startNotchTask { [self] in
+            await drive(paused, in: rt, recording: false) { onEvent in await paused.agent.resume(continuation, maxSteps: Self.assistantTurns, onEvent: onEvent) }
+        }
+    }
+
+    /// Runs a notch task (`start` begins or resumes it with the event handler given), showing its steps, then its
+    /// answer. One that stops at its turn limit shows where it got to and offers Continue. With `recording`, the run is
+    /// written to the run log.
+    private func drive(_ context: PausedRun, in rt: Runtime, recording: Bool, _ start: (@escaping @Sendable (AgentEvent) -> Void) async -> AgentResult) async {
+        // Events arrive on separate tasks, possibly after the run; they must not re-enable the glow.
+        let run = RunFlag()
+        defer { run.ended = true; edgeGlow.hide() }
+        let recorder = recording ? AgentRunRecorder(store: rt.store, surface: "offload.assistant", episodeID: context.episodeID) : nil
+        let result = await start { [notch, edgeGlow] event in
+            recorder?.handle(event)
+            switch event {
+            case .action(let a):
+                Task { @MainActor in
+                    if !run.ended, Self.computerActions.contains(a.tool) { edgeGlow.show() }
+                    if let step = AgentActivity.describe(a) { notch.beginStep(step.title, symbol: step.symbol) }
                 }
+            case .actionEnded(let failed): Task { @MainActor in notch.endStep(failed: failed) }
+            case .todos(let items): Task { @MainActor in notch.setChecklist(items.map(NotchModel.ChecklistItem.init)) }
+            default: break
             }
-            if Task.isCancelled { return }
-            switch result.status {
-            case .done: notch.finish(answer: result.summary.isEmpty ? "Done." : result.summary)
-            case .couldNot, .maxSteps:
-                var answer = "I couldn't finish this. " + result.summary
-                if !canAct {
-                    answer += canSee
-                        ? " To operate your Mac I need Accessibility permission too."
-                        : " To operate your Mac I need Screen Recording and Accessibility permission."
-                }
-                notch.finish(answer: answer)
-            case .cancelled: break
-            case .failed(let why): notch.fail(why)
+        }
+        if Task.isCancelled { return }
+        switch result.status {
+        case .done: notch.finish(answer: result.summary.isEmpty ? "Done." : result.summary)
+        case .maxSteps where result.continuation != nil:
+            var paused = context
+            paused.continuation = result.continuation
+            pausedRun = paused
+            let note = result.continuation?.note ?? ""
+            notch.finish(answer: "I stopped after \(Self.assistantTurns) turns." + (note.isEmpty ? "" : " " + note), canContinue: true)
+        case .couldNot, .maxSteps:
+            var answer = "I couldn't finish this. " + result.summary
+            if !context.canAct {
+                answer += context.canSee
+                    ? " To operate your Mac I need Accessibility permission too."
+                    : " To operate your Mac I need Screen Recording and Accessibility permission."
             }
+            notch.finish(answer: answer)
+        case .cancelled: break
+        case .failed(let why): notch.fail(why)
         }
     }
 
@@ -472,17 +506,23 @@ final class AppModel: ObservableObject {
         } else { doubleTap.stop() }
     }
 
-    /// Notch steps for a double tap, besides those for tool calls.
+    /// Notch steps for a double tap.
     private static let lookingStep = (title: "Looking at your screen", symbol: "eye")
     private static let recognizingStep = (title: "Working out what you need", symbol: "sparkles")
 
     /// Reads the screen (without Offload's windows), showing steps and Stop in the notch, and asks the recognizer what
     /// the user wants. The input then opens with the predicted task, if any; nothing runs until the user sends it.
+    /// Without a model on this Mac to read the screen, the notch says so and nothing is read.
     private func startHelpWithScreen() {
         let log = AppLog.shared
         log.info("double-tap: triggered")
         guard let rt = runtime else { log.warning("double-tap: ignored, Offload has not started"); return }
         guard !cycleRunning else { log.info("double-tap: ignored, a sync cycle is running"); return }
+        guard let recognizer = NotificationMonitor.recognizer(rt) else {
+            log.info("double-tap: ignored, no model on this Mac reads the screen")
+            notch.present(); notch.fail(Self.noLocalModel)
+            return
+        }
         guard ComputerPermissions.screenRecording, ComputerPermissions.accessibility else {
             log.warning("double-tap: missing permission (screen recording \(ComputerPermissions.screenRecording), accessibility \(ComputerPermissions.accessibility))")
             ComputerPermissions.requestScreenRecording(); ComputerPermissions.requestAccessibility()
@@ -494,8 +534,10 @@ final class AppModel: ObservableObject {
         let app = front?.localizedName ?? "", appKey = front?.bundleIdentifier ?? app
         guard notch.beginWork(status: Self.lookingStep.title) else { log.info("double-tap: ignored, the notch is in use"); return }
         screenEpisode = nil
-        startNotchTask { [self] in await helpWithScreen(rt, app: app, appKey: appKey) }
+        startNotchTask { [self] in await helpWithScreen(rt, recognizer, app: app, appKey: appKey) }
     }
+
+    private static let noLocalModel = "To help with what is on your screen I need a model on this Mac to read it. Choose one in Settings → Models → Models on this Mac, then try again."
 
     /// Closes the double tap's episode without a send: a suggestion closed is turned down; an empty input says nothing.
     private func closeScreenEpisode() {
@@ -523,7 +565,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func helpWithScreen(_ rt: Runtime, app: String, appKey: String) async {
+    private func helpWithScreen(_ rt: Runtime, _ recognizer: IntentRecognizer, app: String, appKey: String) async {
         // Logs counts and kinds only, never screen content or the task.
         let log = AppLog.shared, started = Date()
         func elapsed() -> String { Self.elapsed(since: started) }
@@ -561,16 +603,20 @@ final class AppModel: ObservableObject {
             notch.finishWork(input: early.task, suggestions: alternatives, refining: true)
             let source = early.preset.map { "the common request \($0)" } ?? "earlier cases"
             log.info("double-tap: opened the notch with an early task from \(source) (\(elapsed())); the model may still refine it")
-            refine(rt, early: early.task, alternatives: alternatives, visible: visible, shot: shot, app: app, appKey: appKey)
+            refine(rt, recognizer, early: early.task, alternatives: alternatives, visible: visible, shot: shot, app: app, appKey: appKey)
             return
         }
-        let steps = notchSteps(returningTo: Self.recognizingStep)
         let choice = await IntentRetriever.choose(prediction) {
-            try await Agent.$requestEvents.withValue(steps) {
-                try await NotificationMonitor.recognizer(rt).recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
+            try await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
+        }
+        if let error = choice.modelError, !Task.isCancelled {
+            log.warning("double-tap: intent recognition failed after \(elapsed()): \(error)")
+            // The model on this Mac is not there (Ollama not running, the model not downloaded): no other reads the screen.
+            if LLMError.isUnreachable(error) {
+                notch.fail("Couldn't reach the model on this Mac that reads your screen (\(ErrorText.friendly(error))). Check Settings → Models → Models on this Mac, then try again.")
+                return
             }
         }
-        if let error = choice.modelError, !Task.isCancelled { log.warning("double-tap: intent recognition failed after \(elapsed()): \(error)") }
         let intent = choice.intent
         if let intent {
             let source = choice.predictor == .retrieval ? ", task from earlier cases" : choice.predictor == .preset ? ", a common request" : ""
@@ -598,13 +644,14 @@ final class AppModel: ObservableObject {
     /// Asks the model about the screen in the background while the input shows `early` from earlier cases. Its task
     /// replaces `early` only if it is a different one, comes within `refineWindow`, and the field still holds `early` as
     /// it was put there (`NotchModel.refine`); the episode then records the model's task. Sending or closing the input
-    /// stops it (`stopRefining`).
-    private func refine(_ rt: Runtime, early: String, alternatives: [NotchModel.Suggestion], visible: String, shot: Data, app: String, appKey: String) {
+    /// stops it (`stopRefining`). A model that fails, unreachable included, leaves `early` as it is.
+    private func refine(_ rt: Runtime, _ recognizer: IntentRecognizer, early: String, alternatives: [NotchModel.Suggestion], visible: String, shot: Data,
+                        app: String, appKey: String) {
         stopRefining()
         let log = AppLog.shared, started = Date()
         guard let episodeID = screenEpisode?.id else { notch.endRefining(); return }
         refineTask = Task { [weak self] in
-            let intent = try? await NotificationMonitor.recognizer(rt).recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
+            let intent = try? await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey)
             guard let self, !Task.isCancelled else { return }
             self.refineTimer?.cancel()
             let took = Self.elapsed(since: started)
@@ -632,27 +679,6 @@ final class AppModel: ObservableObject {
     private func stopRefining() {
         refineTask?.cancel(); refineTimer?.cancel()
         refineTask = nil; refineTimer = nil
-    }
-
-    /// Returns an `Agent.requestEvents` handler showing tool calls as notch steps, returning to `stage` between calls.
-    /// Events arriving after `stepGeneration` changes are ignored.
-    private func notchSteps(returningTo stage: (title: String, symbol: String)) -> @Sendable (AgentEvent) -> Void {
-        let generation = stepGeneration
-        return { [weak self] event in
-            Task { @MainActor in
-                guard let self, self.stepGeneration == generation else { return }
-                let notch = self.notch
-                switch event {
-                case .action(let a):
-                    guard let step = AgentActivity.describe(a) else { return }
-                    notch.beginStep(step.title, symbol: step.symbol)
-                case .actionEnded(let failed):
-                    notch.endStep(failed: failed)
-                    notch.beginStep(stage.title, symbol: stage.symbol)
-                default: break
-                }
-            }
-        }
     }
 
     #if DEBUG

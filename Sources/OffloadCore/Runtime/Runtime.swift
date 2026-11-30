@@ -32,7 +32,9 @@ public final class Runtime: @unchecked Sendable {
     public let embedder: Embedder
     /// Embeds what earlier notification and screen cases said (`IntentRetriever`): `config.episodeEmbedding`, or `embedder`.
     public let episodeEmbedder: Embedder
-    /// The configured intent model (redacting when hosted), or nil to read notifications with the assistant's.
+    /// The model on this Mac that reads notifications and the screen (`IntentRecognizer`), or nil when none is set, it
+    /// cannot be built, or it does not run on this Mac (`ModelProfile.runsOnThisMac`). Nothing stands in for it: without
+    /// it, double taps and notification offers are off.
     public let intentModel: LanguageModel?
     /// The configured model (redacting when hosted), used by the assistant's own runs.
     public let baseAssistantModel: LanguageModel
@@ -40,9 +42,6 @@ public final class Runtime: @unchecked Sendable {
     public var assistantModel: LanguageModel {
         ToolingModel(inner: baseAssistantModel) { [weak self] in await self?.makeRequestAgent() }
     }
-    /// The model that reads notifications and the screen (`IntentRecognizer`): the intent model, plain, if one is set;
-    /// otherwise `assistantModel`, tools and all.
-    public var recognizerModel: LanguageModel { intentModel ?? assistantModel }
     /// Supplies the computer controller request tools may use to inspect the screen, or nil if not permitted.
     /// Set by the app once permissions are known; nil in the CLI.
     public var requestComputer: (@Sendable () -> ComputerController?)? {
@@ -55,7 +54,7 @@ public final class Runtime: @unchecked Sendable {
     public let searcher: HybridSearcher
     public let indexer: Indexer
     public let history: CycleHistory
-    /// Reasons a configured model or embedder was replaced by the built-in one.
+    /// Reasons a configured model or embedder was replaced by the built-in one, or, for the intent model, is not used.
     public let fallbackNotes: [String]
     /// Whether a model or embedder set is on Ollama and `startOllama` is on: the app then starts Ollama when it opens.
     public let startsOllama: Bool
@@ -98,17 +97,22 @@ public final class Runtime: @unchecked Sendable {
             notes.append("Embedding model unavailable; using the built-in one")
             self.embedder = AppleContextualEmbedder()
         }
-        // Unlike the assistant's, an intent model or episode embedder that cannot be built falls back to the
-        // assistant's model and the index's embedder, which are what they replace. On Ollama, either starts it when a
-        // request finds it down (the request itself falls back: `IntentRecognizer.fallback`, `IntentRetriever.predict`).
+        // An intent model that is not on this Mac or cannot be built is not used, and nothing stands in for it; an
+        // episode embedder that cannot be built falls back to the index's. On Ollama, either starts it when a request
+        // finds it down (that request fails; `IntentRetriever.predict` then ranks by words).
         let launcher = cfg.startOllama ? OllamaLauncher.shared : nil
         if let p = cfg.intent {
-            do {
-                let model = try Self.makeModel(p)
-                self.intentModel = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingModel(inner: model, launcher: $0) : model } ?? model
-            } catch {
-                notes.append("Intent model unavailable (\(error)); the assistant's model reads notifications")
+            if !p.runsOnThisMac {
+                notes.append("The model set to read notifications and the screen (\(p.model ?? p.provider.rawValue)) does not run on this Mac, so it is not used: double taps and notification offers are off until one that does is set")
                 self.intentModel = nil
+            } else {
+                do {
+                    let model = try Self.makeModel(p)
+                    self.intentModel = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingModel(inner: model, launcher: $0) : model } ?? model
+                } catch {
+                    notes.append("Intent model unavailable (\(error)); double taps and notification offers are off until it works")
+                    self.intentModel = nil
+                }
             }
         } else { self.intentModel = nil }
         if let p = cfg.episodeEmbedding {

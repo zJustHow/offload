@@ -42,6 +42,39 @@ final class SubscriptionModelTests: XCTestCase {
         XCTAssertEqual(try ClaudeCLIModel.parse(result("note: update available\n" + #"{"is_error":false,"result":"ok"}"#)), "ok")
     }
 
+    func testATaskStoppedAtItsTurnLimitIsReportedAsSuch() throws {
+        func result(_ text: String) -> ProcessResult { ProcessResult(status: 1, stdout: Data(text.utf8), stderr: Data(), timedOut: false) }
+        let stopped = #"{"type":"system","subtype":"init"}"# + "\n" + #"{"num_turns":4,"type":"result","subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (4)"]}"#
+        XCTAssertThrowsError(try ClaudeCLIModel.parse(result(stopped))) { error in
+            guard case LLMError.turnLimit = error else { return XCTFail("\(error)") }
+        }
+        let other = #"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom"]}"#
+        XCTAssertThrowsError(try ClaudeCLIModel.parse(result(other))) { XCTAssertTrue("\($0)".contains("boom")) }
+        let streamed = #"{"type":"assistant","message":{"id":"m1"}}"# + "\n" + #"{"duration_ms":5,"type":"result","subtype":"success","is_error":false,"result":"PONG"}"# + "\n"
+        XCTAssertEqual(try ClaudeCLIModel.parse(result(streamed)), "PONG")
+    }
+
+    func testEachAssistantMessageIsOneTurn() {
+        let seen = Box<[Int]>([])
+        let tracker = ClaudeCLIModel.TurnTracker { n in seen.mutate { $0.append(n) } }
+        for line in [
+            #"{"type":"system","subtype":"init"}"#,
+            #"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Looking"}]}}"#,
+            #"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"tool_use","name":"click"}]}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","content":"{\"type\":\"assistant\",\"message\":{\"id\":\"x\"}}"}]}}"#,
+            #"{"type":"assistant","message":{"id":"msg_2","content":[]}}"#,
+        ] { tracker.see(line) }
+        XCTAssertEqual(seen.value, [1, 2], "one message split over lines is one turn; text inside a tool result is not a turn")
+    }
+
+    func testSubprocessPassesStdoutLinesAsTheyCome() async throws {
+        let printer = try script("printer", "printf 'one\\ntwo\\n'; sleep 0.2; printf 'three'")
+        let lines = Box<[String]>([])
+        let r = try await Subprocess.run(executable: printer, arguments: [], timeout: 10, onStdoutLine: { lines.append($0) })
+        XCTAssertEqual(lines.value, ["one", "two", "three"])
+        XCTAssertEqual(r.stdoutText, "one\ntwo\nthree", "all of it is still returned")
+    }
+
     func testClaudeEndToEndAgainstAStandInExecutable() async throws {
         let argLog = dir.appendingPathComponent("args.txt").path
         let fake = try script("claude", """

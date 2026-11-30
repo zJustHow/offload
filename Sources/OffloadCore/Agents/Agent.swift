@@ -63,7 +63,43 @@ public struct AgentResult: Sendable, Equatable {
     public enum Status: Sendable, Equatable { case done, couldNot, maxSteps, cancelled, failed(String) }
     public var status: Status
     public var summary: String
+    /// Turns taken (requests to the model).
     public var steps: Int
+    /// Set when the run stopped at its turn limit (`maxSteps`): `Agent.resume` carries on from there.
+    public var continuation: AgentContinuation? = nil
+}
+
+/// Where a run stopped at its turn limit, for `Agent.resume`: the run's tools and state (approvals, the plan, the
+/// checklist), and either the conversation so far or, for a backend that runs its own loop, the record of its calls
+/// that briefs the next one. Use it once, with the agent that produced it. Compared by identity.
+public final class AgentContinuation: @unchecked Sendable, Equatable {
+    /// The model's own account of where it got to; empty if it gave none.
+    public let note: String
+    let run: Agent.RunContext
+    /// The native and JSON loops' conversation, ending with the model's reply to the limit.
+    let messages: [ChatMessage]
+    /// A delegated run's calls (`Agent.logLine`), across every resume.
+    let log: [String]
+    let delegated: Bool
+
+    init(run: Agent.RunContext, note: String, messages: [ChatMessage]) {
+        self.run = run; self.note = note; self.messages = messages; log = []; delegated = false
+    }
+    init(run: Agent.RunContext, note: String, log: [String]) {
+        self.run = run; self.note = note; messages = []; self.log = log; delegated = true
+    }
+
+    public static func == (a: AgentContinuation, b: AgentContinuation) -> Bool { a === b }
+}
+
+/// Passes the toolbox's events (the checklist, approvals) to the handler of the run in progress, which changes when
+/// a stopped run is resumed.
+final class EventRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (AgentEvent) -> Void)?
+    init(_ handler: (@Sendable (AgentEvent) -> Void)?) { self.handler = handler }
+    func set(_ handler: (@Sendable (AgentEvent) -> Void)?) { lock.lock(); self.handler = handler; lock.unlock() }
+    func send(_ event: AgentEvent) { lock.lock(); let h = handler; lock.unlock(); h?(event) }
 }
 
 /// Deterministic backstop for irreversible and sensitive actions. The model flags irreversible actions itself, but it
@@ -232,22 +268,67 @@ public final class Agent: @unchecked Sendable {
 
     // MARK: - Run
 
-    /// Runs `task` to completion, emitting progress to `onEvent`. Stops on `finish`, cancellation, `maxSteps`, two
-    /// declines, four tool errors in a row, or three unusable replies.
+    /// What a run works with. `AgentContinuation` keeps it, so a resumed run has the same tools, approvals and plan.
+    struct RunContext: Sendable {
+        let task: String
+        let state: AgentRunState
+        let registry: ToolRegistry
+        let dispatcher: ToolDispatcher
+        let events: EventRelay
+    }
+
+    /// Told to the model when its turns run out, in place of another turn of work.
+    static let limitNote = "TURN LIMIT REACHED: do not use any more tools. Finish now, telling the user in two or three short sentences where you got to: what is done and what is left."
+    /// The refusal of a delegated run's calls once its turns have run out.
+    static let delegatedLimitNote = "Turn limit reached: do not call any more tools. Reply now, telling the user in two or three short sentences where you got to: what is done and what is left."
+    /// Told to the model when the user has a stopped run carry on.
+    static let keepGoing = "The user asked you to keep going, with a fresh turn budget. Carry on with THE TASK from where you stopped. The screen may have changed since, so look before you act, and do not redo what is already done."
+
+    static func limitSummary(_ turns: Int) -> String { "Stopped after \(turns) turns without finishing." }
+
+    /// Runs `task` to completion, emitting progress to `onEvent`. Stops on `finish`, cancellation, two declines, four
+    /// tool errors in a row, three unusable replies, or after `maxSteps` turns. A turn is one request to the model (an
+    /// API round-trip), however many tools it calls. At the limit the model is asked where it got to, which becomes the
+    /// summary, and the result's `continuation` lets `resume` carry on.
     public func run(task: String, maxSteps: Int = 25, onEvent: (@Sendable (AgentEvent) -> Void)? = nil) async -> AgentResult {
         let state = AgentRunState(planning: options.planFirst)
-        let (registry, dispatcher) = makeToolbox(state: state, onEvent: onEvent)
+        let events = EventRelay(onEvent)
+        let (registry, dispatcher) = makeToolbox(state: state, onEvent: { events.send($0) })
+        let run = RunContext(task: task, state: state, registry: registry, dispatcher: dispatcher, events: events)
         // Own-loop backends (Claude CLI) get the whole task; their tool calls still go through this dispatcher.
-        if model.capabilities.runsOwnLoop { return await runDelegated(task: task, maxSteps: maxSteps, registry: registry, dispatcher: dispatcher, state: state, onEvent: onEvent) }
+        if model.capabilities.runsOwnLoop { return await runDelegated(run, brief: "THE TASK: \(task)", log: [], maxSteps: maxSteps) }
+        return await loop(run, messages: [.system(""), .user("THE TASK: \(task)")], maxSteps: maxSteps)
+    }
+
+    /// Carries on a run that stopped at its turn limit, with a fresh `maxSteps` turns and the same stop conditions as
+    /// `run`. The native and JSON loops go on with the conversation itself; a backend that runs its own loop starts a
+    /// new one, briefed with the task, what the model said when it stopped and the calls it made (`resumeBrief`).
+    public func resume(_ continuation: AgentContinuation, maxSteps: Int = 25, onEvent: (@Sendable (AgentEvent) -> Void)? = nil) async -> AgentResult {
+        let run = continuation.run
+        run.events.set(onEvent)
+        if continuation.delegated {
+            let brief = Self.resumeBrief(task: run.task, note: continuation.note, log: continuation.log)
+            return await runDelegated(run, brief: brief, log: continuation.log, maxSteps: maxSteps)
+        }
+        var messages = continuation.messages
+        Self.appendForModel(Self.keepGoing, to: &messages)
+        return await loop(run, messages: messages, maxSteps: maxSteps)
+    }
+
+    private func end(_ run: RunContext, _ status: AgentResult.Status, _ summary: String, _ steps: Int, continuation: AgentContinuation? = nil) -> AgentResult {
+        let r = AgentResult(status: status, summary: summary, steps: steps, continuation: continuation)
+        run.events.send(.finished(r))
+        return r
+    }
+
+    /// The native and JSON loops: one request to the model per turn.
+    private func loop(_ run: RunContext, messages start: [ChatMessage], maxSteps: Int) async -> AgentResult {
+        let (registry, dispatcher, state, events) = (run.registry, run.dispatcher, run.state, run.events)
         let native = usesNativeTools
-        var messages: [ChatMessage] = [.system(""), .user("THE TASK: \(task)")]
+        var messages = start
         var badReplies = 0, toolErrors = 0, declines = 0
 
-        func finish(_ status: AgentResult.Status, _ summary: String, _ steps: Int) -> AgentResult {
-            let r = AgentResult(status: status, summary: summary, steps: steps)
-            onEvent?(.finished(r))
-            return r
-        }
+        func finish(_ status: AgentResult.Status, _ summary: String, _ steps: Int) -> AgentResult { end(run, status, summary, steps) }
 
         /// Runs one tool call. Returns `done` if the call ends the run, otherwise the observation for the model.
         func handle(_ call: ToolCall, step: Int) async -> (done: AgentResult?, text: String, image: Data?, isError: Bool) {
@@ -278,7 +359,7 @@ public final class Agent: @unchecked Sendable {
 
         for step in 1...maxSteps {
             if Task.isCancelled { return finish(.cancelled, "Stopped.", step - 1) }
-            onEvent?(.step(step))
+            events.send(.step(step))
             // Native runs freeze the system prompt and tool list, because changing either invalidates signed
             // thinking blocks. So all tools are listed up front (no `tool_search`) and the plan-first rule stays in
             // the prompt after approval; the dispatcher enforces read-only until then.
@@ -320,12 +401,12 @@ public final class Agent: @unchecked Sendable {
                 var blocks: [ToolResultBlock] = []
                 for requested in reply.toolCalls {
                     let flagged = requested.arguments[ToolSpec.irreversibleFlag]?.asBool == true
-                    onEvent?(.action(AgentAction(thought: reply.text, tool: requested.name, args: requested.arguments.filter { $0.key != ToolSpec.irreversibleFlag }, declaredIrreversible: flagged)))
+                    events.send(.action(AgentAction(thought: reply.text, tool: requested.name, args: requested.arguments.filter { $0.key != ToolSpec.irreversibleFlag }, declaredIrreversible: flagged)))
                     let call = ToolCall(id: requested.id, name: requested.name, arguments: requested.arguments, thought: reply.text)
                     let r = await handle(call, step: step)
                     if let done = r.done { return done }
-                    onEvent?(.observation(r.text))
-                    onEvent?(.actionEnded(failed: r.isError))
+                    events.send(.observation(r.text))
+                    events.send(.actionEnded(failed: r.isError))
                     blocks.append(ToolResultBlock(toolCallID: requested.id, name: requested.name, text: r.text, images: r.image.map { [$0] } ?? [], isError: r.isError))
                 }
                 messages.append(.toolResults(blocks))
@@ -343,99 +424,198 @@ public final class Agent: @unchecked Sendable {
                 }
                 badReplies = 0
                 messages.append(.assistant(raw))
-                onEvent?(.action(action))
+                events.send(.action(action))
                 let call = ToolCall(name: action.tool, arguments: action.args, thought: action.thought, declaredIrreversible: action.declaredIrreversible)
                 let r = await handle(call, step: step)
                 if let done = r.done { return done }
-                onEvent?(.observation(r.text))
-                onEvent?(.actionEnded(failed: r.isError))
+                events.send(.observation(r.text))
+                events.send(.actionEnded(failed: r.isError))
                 messages.append(.user("Observation: \(r.text)", images: r.image.map { [$0] } ?? []))
             }
         }
-        return finish(.maxSteps, "Stopped after \(maxSteps) steps without finishing.", maxSteps)
+        return await stopAtLimit(run, messages: messages, native: native, maxSteps: maxSteps)
+    }
+
+    /// Ends a native or JSON run at its turn limit: one more request asks the model where it got to, and nothing it
+    /// calls then is run. The conversation, ending with that reply, is kept for `resume`.
+    private func stopAtLimit(_ run: RunContext, messages start: [ChatMessage], native: Bool, maxSteps: Int) async -> AgentResult {
+        if Task.isCancelled { return end(run, .cancelled, "Stopped.", maxSteps) }
+        var messages = start
+        Self.appendForModel(Self.limitNote, to: &messages)
+        messages = HistoryCompactor.compact(messages, budget: model.capabilities.contextChars)
+        var note = "", replied = false
+        if native {
+            // The tool list stays as it was: changing it would invalidate signed thinking blocks.
+            let reply = try? await model.completeWithTools(
+                CompletionRequest(messages: messages, temperature: 0.2, maxTokens: 8_000), tools: run.registry.specs.map { $0.nativeDefinition() })
+            if let reply, reply.stopReason != "max_tokens", reply.stopReason != "refusal" {
+                let finishCall = reply.toolCalls.first { ToolSpec.canonical($0.name) == "finish" }
+                note = finishCall?.arguments.string("summary") ?? reply.text
+                messages.append(.assistant(reply.text, toolCalls: reply.toolCalls, providerBlocks: reply.providerBlocks))
+                if !reply.toolCalls.isEmpty {
+                    // Every call needs a result before the conversation can go on.
+                    messages.append(.toolResults(reply.toolCalls.map { call in
+                        let isFinish = ToolSpec.canonical(call.name) == "finish"
+                        return ToolResultBlock(toolCallID: call.id, name: call.name, text: isFinish ? "Shown to the user." : "Not run: the turn limit was reached.", isError: !isFinish)
+                    }))
+                }
+                replied = true
+            }
+        } else if let raw = try? await model.complete(CompletionRequest(messages: messages, temperature: 0.2, maxTokens: 900)) {
+            messages.append(.assistant(raw))
+            if let action = Self.parseAction(raw) {
+                if ToolSpec.canonical(action.tool) == "finish" { note = action.args.string("summary") ?? "" }
+            } else { note = raw }
+            replied = true
+        }
+        // Without a reply, a stand-in keeps the user's and the model's turns alternating for `resume`.
+        if !replied { messages.append(.assistant("(I stopped at the turn limit.)")) }
+        note = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2_000))
+        return end(run, .maxSteps, note.isEmpty ? Self.limitSummary(maxSteps) : note, maxSteps,
+                   continuation: AgentContinuation(run: run, note: note, messages: messages))
+    }
+
+    /// Adds `text` for the model: into the last message when it is the user's turn (tool results or an observation),
+    /// so the user's and the model's turns keep alternating, or else as a new user message.
+    static func appendForModel(_ text: String, to messages: inout [ChatMessage]) {
+        guard var last = messages.last, last.role == .user else { messages.append(.user(text)); return }
+        if last.toolResults.isEmpty { last.text += "\n\n" + text } else { last.toolResults[last.toolResults.count - 1].text += "\n\n" + text }
+        messages[messages.count - 1] = last
     }
 
     // MARK: - Delegated loop
 
-    /// Counts calls seen by the tool host so a delegated run keeps the normal loop's limits. Locked because the host
-    /// calls back on its own threads.
+    /// Counts a delegated run's turns and failures, so it keeps the normal loop's limits, and records its calls for the
+    /// brief that resumes it. Locked because the tool host and the backend's output reader call in on their own threads.
     private final class DelegationCounters: @unchecked Sendable {
         private let lock = NSLock()
-        private(set) var steps = 0, consecutiveErrors = 0, declines = 0
-        private(set) var stopped: (status: AgentResult.Status, summary: String)?
-        let maxSteps: Int
-        init(maxSteps: Int) { self.maxSteps = maxSteps }
+        private var _turns = 0, consecutiveErrors = 0, declines = 0
+        private var _stopped: (status: AgentResult.Status, summary: String)?
+        private var _log: [String]
+        let maxTurns: Int
+        /// The refusal of every call once the turns have run out.
+        let limitReply: String
+        init(maxTurns: Int, limitReply: String, log: [String] = []) { self.maxTurns = maxTurns; self.limitReply = limitReply; _log = log }
 
-        /// Returns a refusal message for the next call once a limit is reached, else nil.
+        var turns: Int { lock.lock(); defer { lock.unlock() }; return _turns }
+        var stopped: (status: AgentResult.Status, summary: String)? { lock.lock(); defer { lock.unlock() }; return _stopped }
+        var log: [String] { lock.lock(); defer { lock.unlock() }; return _log }
+
+        /// The backend began its `n`th turn.
+        func began(turn n: Int) { lock.lock(); _turns = max(_turns, n); lock.unlock() }
+
+        /// Returns a refusal for the next call once a limit is reached, else nil. The calls of the turn after the last
+        /// are refused, and the refusal asks where the model got to, which its next reply says. The first call of a
+        /// turn can arrive just before that turn shows in the backend's output; it then still runs.
         func refusal() -> String? {
             lock.lock(); defer { lock.unlock() }
-            if let stopped { return "This task has been stopped (\(stopped.summary)). Do not call more tools; reply with where you got to." }
-            if steps >= maxSteps {
-                stopped = (.maxSteps, "step limit reached")
-                return "Step limit reached. Do not call more tools; reply with where you got to."
+            if let s = _stopped {
+                return s.status == .maxSteps ? limitReply : "This task has been stopped (\(s.summary)). Do not call more tools; reply with where you got to."
             }
+            if _turns > maxTurns { _stopped = (.maxSteps, "turn limit reached"); return limitReply }
             return nil
         }
-        func began() -> Int { lock.lock(); defer { lock.unlock() }; steps += 1; return steps }
+
         func finished(_ result: ToolResult) {
             lock.lock(); defer { lock.unlock() }
+            _log.append(Agent.logLine(result))
             if result.outcome == .declined {
                 declines += 1
-                if declines >= 2 { stopped = (.couldNot, "The user declined the actions needed to finish this.") }
+                if declines >= 2 { _stopped = (.couldNot, "The user declined the actions needed to finish this.") }
                 return
             }
             consecutiveErrors = result.output.isError ? consecutiveErrors + 1 : 0
-            if consecutiveErrors >= 4 { stopped = (.failed("repeated tool errors"), "Too many failed actions in a row.") }
+            if consecutiveErrors >= 4 { _stopped = (.failed("repeated tool errors"), "Too many failed actions in a row.") }
         }
     }
 
-    private func runDelegated(task: String, maxSteps: Int, registry: ToolRegistry, dispatcher: ToolDispatcher, state: AgentRunState,
-                              onEvent: (@Sendable (AgentEvent) -> Void)?) async -> AgentResult {
-        func finish(_ status: AgentResult.Status, _ summary: String, _ steps: Int) -> AgentResult {
-            let r = AgentResult(status: status, summary: summary, steps: steps)
-            onEvent?(.finished(r))
-            return r
-        }
+    /// Turns a delegated run may take past its limit before the backend stops it (`DelegatedTask.maxTurns`): the turn
+    /// whose calls are refused, the reply saying where it got to, and one spare.
+    static let spareTurns = 3
+
+    private func runDelegated(_ run: RunContext, brief: String, log: [String], maxSteps: Int) async -> AgentResult {
+        let (registry, dispatcher, state, events) = (run.registry, run.dispatcher, run.state, run.events)
         // Claude ends its own loop and has its own tool search, so `finish` and `tool_search` are not exposed.
         let names = Set(registry.specs.map(\.name)).subtracting(["finish", "tool_search"])
-        let counters = DelegationCounters(maxSteps: maxSteps)
+        let counters = DelegationCounters(maxTurns: maxSteps, limitReply: Self.delegatedLimitNote, log: log)
         let host = ToolHost(dispatcher: dispatcher, exposing: names)
         host.gate = { _ in counters.refusal() }
-        host.beforeCall = { call in
-            // Must stay a separate statement: `onEvent?(...)` skips evaluating its arguments when `onEvent` is nil,
-            // which would silently disable the step limit.
-            let step = counters.began()
-            onEvent?(.step(step))
-            onEvent?(.action(AgentAction(thought: "", tool: call.name, args: call.arguments)))
-        }
+        host.beforeCall = { call in events.send(.action(AgentAction(thought: "", tool: call.name, args: call.arguments))) }
         host.afterCall = { result in
             counters.finished(result)
             state.note(result)
             dispatcher.readOnlyOnly = self.readOnlyLimit(state)   // an approved plan lifts the planning limit
-            onEvent?(.observation(String(result.output.text.prefix(3_500))))
-            onEvent?(.actionEnded(failed: result.output.isError))
+            events.send(.observation(String(result.output.text.prefix(3_500))))
+            events.send(.actionEnded(failed: result.output.isError))
         }
 
         let endpoint: ToolHost.Endpoint
-        do { endpoint = try host.start() } catch { return finish(.failed("\(error)"), "Could not start the tool bridge.", 0) }
+        do { endpoint = try host.start() } catch { return end(run, .failed("\(error)"), "Could not start the tool bridge.", 0) }
         defer { host.stop() }
 
         let delegated = DelegatedTask(
-            system: Self.delegatedSystemPrompt(planning: options.planFirst, profile: options.profile), task: "THE TASK: \(task)",
-            endpoint: endpoint, tools: host.aliases, timeout: 900)
+            system: Self.delegatedSystemPrompt(planning: options.planFirst, profile: options.profile), task: brief,
+            endpoint: endpoint, tools: host.aliases, timeout: 900, maxTurns: maxSteps + Self.spareTurns,
+            onTurn: { n in counters.began(turn: n); events.send(.step(n)) })
         let text: String
         do { text = try await model.runTask(delegated) }
-        catch is CancellationError { return finish(.cancelled, "Stopped.", counters.steps) }
-        catch LLMError.cancelled { return finish(.cancelled, "Stopped.", counters.steps) }
-        catch { return Task.isCancelled ? finish(.cancelled, "Stopped.", counters.steps) : finish(.failed("\(error)"), "The model could not be reached.", counters.steps) }
-        if Task.isCancelled { return finish(.cancelled, "Stopped.", counters.steps) }
-
-        if let stopped = counters.stopped { return finish(stopped.status, stopped.status == .maxSteps ? "Stopped after \(maxSteps) steps without finishing." : stopped.summary, counters.steps) }
-        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if reply.uppercased().hasPrefix("COULD_NOT") {
-            return finish(.couldNot, String(reply.dropFirst("COULD_NOT".count)).trimmingCharacters(in: CharacterSet(charactersIn: ":- \n")), counters.steps)
+        catch is CancellationError { return end(run, .cancelled, "Stopped.", counters.turns) }
+        catch LLMError.cancelled { return end(run, .cancelled, "Stopped.", counters.turns) }
+        catch LLMError.turnLimit where !Task.isCancelled {
+            // The backstop: the model went on calling tools after being told to stop, so it said nothing about where it got to.
+            return end(run, .maxSteps, Self.limitSummary(maxSteps), maxSteps, continuation: AgentContinuation(run: run, note: "", log: counters.log))
         }
-        return finish(.done, String(reply.prefix(2_000)), counters.steps)
+        catch { return Task.isCancelled ? end(run, .cancelled, "Stopped.", counters.turns) : end(run, .failed("\(error)"), "The model could not be reached.", counters.turns) }
+        if Task.isCancelled { return end(run, .cancelled, "Stopped.", counters.turns) }
+
+        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let couldNot = reply.uppercased().hasPrefix("COULD_NOT")
+        let reason = couldNot ? String(reply.dropFirst("COULD_NOT".count)).trimmingCharacters(in: CharacterSet(charactersIn: ":- \n")) : reply
+        if let stopped = counters.stopped {
+            guard stopped.status == .maxSteps else { return end(run, stopped.status, stopped.summary, counters.turns) }
+            let note = String(reason.prefix(2_000))
+            return end(run, .maxSteps, note.isEmpty ? Self.limitSummary(maxSteps) : note, maxSteps,
+                       continuation: AgentContinuation(run: run, note: note, log: counters.log))
+        }
+        if couldNot { return end(run, .couldNot, reason, counters.turns) }
+        return end(run, .done, String(reply.prefix(2_000)), counters.turns)
+    }
+
+    /// One line of a delegated run's record, for the brief that resumes it: the call, and what came back only for the
+    /// user's answers and for calls that did not run. Other results are left out: screens are stale by then, and what
+    /// lookups and pages returned is DATA, which must not reach the task text, where it would read as instructions.
+    static func logLine(_ r: ToolResult) -> String {
+        let line = "- \(r.call.name)(\(r.call.arguments.summary(limit: 160)))"
+        switch r.outcome {
+        case .declined: return line + " → the user declined"
+        case .denied, .invalid, .unknown: return line + " → not run"
+        case .ran, .failed: break
+        }
+        if r.output.isError { return line + " → failed" }
+        guard r.call.name == "ask_user" else { return line }
+        return line + " → " + String(r.output.text.replacingOccurrences(of: "\n", with: "; ").prefix(1_500))
+    }
+
+    /// Characters of calls a resume brief holds at most.
+    static let maxBriefLog = 12_000
+
+    /// The task for a delegated run that resumes one stopped at its turn limit: the task, what the model said when it
+    /// stopped, and the calls it made, the oldest left out first (the user's answers last) beyond `maxBriefLog`.
+    static func resumeBrief(task: String, note: String, log: [String]) -> String {
+        var text = "THE TASK: \(task)\n\nYou already worked on this task and stopped at the turn limit. The user asked you to keep going, with a fresh turn budget."
+        if !note.isEmpty { text += "\n\nWhat you said when you stopped:\n\(note)" }
+        var calls = log
+        var size = calls.reduce(0) { $0 + $1.count + 1 }
+        while size > maxBriefLog, !calls.isEmpty {
+            let i = calls.firstIndex { !$0.hasPrefix("- ask_user(") } ?? 0
+            size -= calls[i].count + 1
+            calls.remove(at: i)
+        }
+        if calls.count < log.count { calls.insert("- (\(log.count - calls.count) earlier calls left out)", at: 0) }
+        if !calls.isEmpty {
+            text += "\n\nThe tools you called, oldest first. Only the user's answers are shown; look again for anything else you need:\n" + calls.joined(separator: "\n")
+        }
+        return text + "\n\nCarry on from where you stopped. The screen may have changed, so look before you act; do not redo what is already done or ask again what the user already answered."
     }
 
     /// Returns the native system prompt adapted for a delegated run: no `finish`; failure replies start `COULD_NOT`.
@@ -462,9 +642,12 @@ public final class Agent: @unchecked Sendable {
         format asked for, with nothing around it.
         """
 
-    /// Answers one request in the caller's own format, letting the model use this agent's tools first. Backends with
-    /// their own loop get the request via the tool host (300 s limit); native-tool models get a loop of up to
-    /// `maxSteps` turns; other models get the request unchanged, without tools. Every call goes through this agent's
+    /// Told to a request's model, as the refusal of its calls once its turns have run out.
+    static let requestLimitNote = "Turn limit reached: do not call any more tools. Give your answer now, with what you have, in the format asked for."
+
+    /// Answers one request in the caller's own format, letting the model use this agent's tools first, for up to
+    /// `maxSteps` turns. Backends with their own loop get the request via the tool host (300 s limit), and their calls
+    /// after the last turn are refused; native-tool models get a loop; other models get the request unchanged, without tools. Every call goes through this agent's
     /// dispatcher (policy, `readOnly`, hooks, redaction, audit). Rethrows model errors.
     public func complete(_ request: CompletionRequest, maxSteps: Int = 12) async throws -> String {
         // Captured once: the tool host calls back on its own threads, which do not see task-local values.
@@ -473,13 +656,10 @@ public final class Agent: @unchecked Sendable {
         let (registry, dispatcher) = makeToolbox(state: state, onEvent: nil, forRequest: true)
 
         if model.capabilities.runsOwnLoop {
-            let counters = DelegationCounters(maxSteps: maxSteps)
+            let counters = DelegationCounters(maxTurns: maxSteps, limitReply: Self.requestLimitNote)
             let host = ToolHost(dispatcher: dispatcher, exposing: Set(registry.specs.map(\.name)))
             host.gate = { _ in counters.refusal() }
-            host.beforeCall = { call in
-                _ = counters.began()
-                onEvent?(.action(AgentAction(thought: "", tool: call.name, args: call.arguments)))
-            }
+            host.beforeCall = { call in onEvent?(.action(AgentAction(thought: "", tool: call.name, args: call.arguments))) }
             host.afterCall = { result in
                 counters.finished(result)
                 onEvent?(.actionEnded(failed: result.output.isError || result.outcome != .ran))
@@ -490,8 +670,10 @@ public final class Agent: @unchecked Sendable {
             let task = DelegatedTask(
                 system: [system, Self.requestToolNote].compactMap { $0 }.joined(separator: "\n\n"), task: prompt,
                 endpoint: endpoint, tools: host.aliases, timeout: 300,
-                images: model.capabilities.taskVision ? request.messages.flatMap(\.images) : [])
-            return try await model.runTask(task)
+                images: model.capabilities.taskVision ? request.messages.flatMap(\.images) : [],
+                maxTurns: maxSteps + Self.spareTurns, onTurn: { counters.began(turn: $0) })
+            do { return try await model.runTask(task) }
+            catch LLMError.turnLimit { throw LLMError.badResponse("the model was still calling tools after \(maxSteps) turns") }
         }
 
         guard usesNativeTools else { return try await model.complete(request) }
@@ -523,7 +705,7 @@ public final class Agent: @unchecked Sendable {
             }
             messages.append(.toolResults(blocks))
         }
-        throw LLMError.badResponse("the model was still calling tools after \(maxSteps) steps")
+        throw LLMError.badResponse("the model was still calling tools after \(maxSteps) turns")
     }
 
     // MARK: - Tools

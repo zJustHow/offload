@@ -1,8 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// Ollama started when Offload uses it, and what happens while it is not running: notifications and the screen go to
-/// the assistant's model, and earlier cases are found by their words.
+/// Ollama started when Offload uses it, and what happens while it is not running: no other model reads notifications
+/// and the screen, and earlier cases are found by their words.
 final class OllamaFallbackTests: XCTestCase {
     static let ollama = "http://localhost:11434/v1"
     static let refused = URLError(.cannotConnectToHost)
@@ -102,46 +102,20 @@ final class OllamaFallbackTests: XCTestCase {
         XCTAssertFalse(OllamaClient.serves("https://api.openai.com/v1"))
     }
 
-    // MARK: - Falling back
+    // MARK: - Not falling back
 
-    func testAnUnreachableIntentModelHandsOverToTheAssistantsWithWhatThatOneMayBeShown() async throws {
-        let event = NotificationEvent(app: "com.test.chat", title: "Alice", body: "Are you coming tonight?")
+    func testAnUnreachableIntentModelIsNotHandedToAnother() async throws {
         let local = IntentRecognizer(model: MockModel(name: "qwen") { _ in throw Self.refused })
-        local.history = { _ in [IntentPrecedent(relation: .samePerson, outcome: .accepted, offered: .reply, request: "reply that I'm in", date: Date())] }
-        let hosted = MockModel(name: "claude", isLocal: false) { _ in #"{"help":true,"kind":"reply","summary":"an invitation","task":"reply that I'm in"}"# }
-        local.fallback = IntentRecognizer(model: hosted)          // no history allowed for it
-
-        let intent = try await local.recognize(event)
-        XCTAssertEqual(intent.task, "reply that I'm in")
-        let sent = try XCTUnwrap(hosted.requests.first?.messages.last?.text)
-        XCTAssertFalse(sent.contains("past cases"), "the local model's history is not shown to the hosted one")
-
-        let screen = try await local.recognize(screen: "Alice: are you coming tonight?", app: "Messages", appKey: "com.apple.MobileSMS")
-        XCTAssertEqual(screen.task, "reply that I'm in", "the double tap too")
-        XCTAssertEqual(hosted.requests.count, 2)
-    }
-
-    func testABadAnswerIsNotHandedOver() async {
-        let local = IntentRecognizer(model: MockModel { _ in "not json" })
-        let hosted = MockModel(isLocal: false) { _ in "{}" }
-        local.fallback = IntentRecognizer(model: hosted)
-        do { _ = try await local.recognize(NotificationEvent(app: "a", title: "b", body: "c")); XCTFail() } catch {
-            XCTAssertEqual(error as? IntentError, .unreadable)
+        do { _ = try await local.recognize(NotificationEvent(app: "com.test.chat", title: "Alice", body: "Are you coming tonight?")); XCTFail() } catch {
+            XCTAssertTrue(LLMError.isUnreachable(error), "the caller is told, and offers nothing: \(error)")
         }
-        XCTAssertTrue(hosted.requests.isEmpty, "the local model was there: its answer stands, as before")
-    }
-
-    func testTheAppsRecognizerFallsBackOnlyBehindAnIntentModel() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("offload-ollama-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: home) }
-        var cfg = OffloadConfig()
-        cfg.embedding = EmbeddingProfile(kind: .hashing)
-        let assistant = MockModel(name: "hosted", isLocal: false) { _ in "" }
-        XCTAssertNil(NotificationMonitor.recognizer(try Runtime(paths: AppPaths(support: home), config: cfg, assistant: assistant)).fallback)
-        cfg.intent = ModelProfile(provider: .openaiCompatible, baseURL: Self.ollama, model: "qwen3.5:4b", thinking: false)
-        let r = NotificationMonitor.recognizer(try Runtime(paths: AppPaths(support: home), config: cfg, assistant: assistant))
-        XCTAssertNotNil(r.fallback)
-        XCTAssertNil(r.fallback?.fallback)
+        do { _ = try await local.recognize(screen: "Alice: are you coming tonight?", app: "Messages", appKey: "com.apple.MobileSMS"); XCTFail() } catch {
+            XCTAssertTrue(LLMError.isUnreachable(error), "the double tap too: \(error)")
+        }
+        let bad = IntentRecognizer(model: MockModel { _ in "not json" })
+        do { _ = try await bad.recognize(NotificationEvent(app: "a", title: "b", body: "c")); XCTFail() } catch {
+            XCTAssertEqual(error as? IntentError, .unreadable, "a bad answer came: it is not taken for an unreachable model")
+        }
     }
 
     func testEarlierCasesAreFoundByTheirWordsWhenTheEmbedderIsDown() async throws {

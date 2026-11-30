@@ -1,8 +1,8 @@
 import XCTest
 @testable import OffloadCore
 
-/// A model of its own for reading notifications, an embedder of its own for earlier cases, and retrieval that works on
-/// this Mac whatever model reads notifications.
+/// A model on this Mac of its own for reading notifications and the screen (and no other), an embedder of its own for
+/// earlier cases, and retrieval that works on this Mac without any model.
 final class IntentModelSettingsTests: XCTestCase {
     var home: URL!
     override func setUp() async throws {
@@ -13,7 +13,7 @@ final class IntentModelSettingsTests: XCTestCase {
 
     func testBothSettingsAreOptionalAndRoundTrip() throws {
         let empty = try JSONDecoder().decode(OffloadConfig.self, from: Data("{}".utf8))
-        XCTAssertNil(empty.intent, "an older config reads notifications with the assistant's model")
+        XCTAssertNil(empty.intent, "an older config has none: double taps and offers are off until one is set")
         XCTAssertNil(empty.episodeEmbedding)
         var cfg = OffloadConfig()
         cfg.intent = ModelProfile(provider: .openaiCompatible, baseURL: "http://localhost:11434/v1", model: "qwen3.5:4b", thinking: false)
@@ -21,22 +21,36 @@ final class IntentModelSettingsTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(OffloadConfig.self, from: JSONEncoder().encode(cfg)), cfg)
     }
 
-    func testTheIntentModelReadsNotificationsAndTheAssistantKeepsItsOwn() throws {
+    func testOnlyAModelOnThisMacReadsNotificationsAndTheAssistantNeverDoes() throws {
         var cfg = OffloadConfig()
         cfg.embedding = EmbeddingProfile(kind: .hashing)
-        let unset = try Runtime(paths: AppPaths(support: home), config: cfg)
-        XCTAssertEqual(unset.recognizerModel.name, unset.assistantModel.name, "unset: the assistant's model, as before")
+        let assistant = MockModel(name: "assistant", isLocal: true) { _ in "" }
+        let unset = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: assistant)
+        XCTAssertNil(unset.intentModel, "unset: nothing reads them, though the assistant's model is on this Mac too")
+        XCTAssertNil(NotificationMonitor.recognizer(unset))
 
         cfg.intent = ModelProfile(provider: .openaiCompatible, baseURL: "http://localhost:11434/v1", model: "qwen3.5:4b", thinking: false)
         let rt = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: MockModel(name: "hosted", isLocal: false) { _ in "" })
-        XCTAssertEqual(rt.recognizerModel.name, "openai-compat:qwen3.5:4b")
-        XCTAssertTrue(rt.recognizerModel.capabilities.isLocal, "so its history is on by default, and notifications stay on this Mac")
+        XCTAssertEqual(rt.intentModel?.name, "openai-compat:qwen3.5:4b")
+        XCTAssertEqual(rt.intentModel?.capabilities.isLocal, true, "so its history is on by default, and notifications stay on this Mac")
         XCTAssertFalse(rt.assistantModel.capabilities.isLocal)
-        XCTAssertEqual(NotificationMonitor.recognizer(rt).timeout, IntentRecognizer.plainTimeout, "a plain model, without the assistant's tools")
+        XCTAssertEqual(NotificationMonitor.recognizer(rt)?.timeout, IntentRecognizer.defaultTimeout, "a plain model, without the assistant's tools")
+        XCTAssertNotNil(NotificationMonitor.recognizer(try Runtime(paths: AppPaths(support: home), config: { var c = cfg; c.intent = .apple; return c }())),
+                        "the built-in model is on this Mac too")
 
-        cfg.intent = ModelProfile(provider: .openaiCompatible)          // no URL or model: cannot be built
+        for hosted in [ModelProfile(provider: .openaiCompatible, baseURL: "https://api.openai.com/v1", model: "gpt-5"),
+                       ModelProfile(provider: .openaiCompatible, baseURL: "http://192.168.1.20:11434/v1", model: "qwen3.5:4b"),
+                       ModelProfile(provider: .anthropic, model: "claude")] {
+            XCTAssertFalse(hosted.runsOnThisMac)
+            cfg.intent = hosted
+            let away = try Runtime(paths: AppPaths(support: home), config: cfg)
+            XCTAssertNil(away.intentModel, "\(hosted.baseURL ?? hosted.provider.rawValue) is not on this Mac: not used")
+            XCTAssertTrue(away.fallbackNotes.contains { $0.contains("does not run on this Mac") }, "\(away.fallbackNotes)")
+        }
+
+        cfg.intent = ModelProfile(provider: .openaiCompatible, baseURL: "http://localhost:11434/v1")   // no model: cannot be built
         let broken = try Runtime(paths: AppPaths(support: home), config: cfg)
-        XCTAssertEqual(broken.recognizerModel.name, broken.assistantModel.name, "it falls back to the model it replaces, not the built-in one")
+        XCTAssertNil(broken.intentModel, "nothing stands in for it")
         XCTAssertTrue(broken.fallbackNotes.contains { $0.hasPrefix("Intent model unavailable") }, "\(broken.fallbackNotes)")
     }
 
@@ -53,7 +67,7 @@ final class IntentModelSettingsTests: XCTestCase {
         XCTAssertTrue(broken.fallbackNotes.contains { $0.hasPrefix("Embedding model for earlier cases unavailable") })
     }
 
-    func testRetrievalRunsOnThisMacEvenWhenAProviderReadsNotifications() async throws {
+    func testRetrievalRunsOnThisMacWithoutAnyModelReadingNotifications() async throws {
         var cfg = OffloadConfig()
         cfg.episodeEmbedding = EmbeddingProfile(kind: .hashing)
         let rt = try Runtime(paths: AppPaths(support: home), config: cfg, assistant: MockModel(name: "hosted", isLocal: false) { _ in "" })
@@ -66,12 +80,10 @@ final class IntentModelSettingsTests: XCTestCase {
                                                context: KnowledgeStore.notificationContext(e)), titleAndBody: (who, e.body))
             try rt.store.resolveEpisode(id: id, outcome: .accepted, at: e.date.addingTimeInterval(60), action: "send them the slides")
         }
-        XCTAssertFalse(rt.store.notificationHistoryEnabled(modelIsLocal: false), "the provider is not shown the history")
         let event = NotificationEvent(date: now, app: "com.test.chat", title: "Dan", body: "Please send me the slides from the planning meeting")
         let prediction = await NotificationMonitor.predictor(rt)(event)
         XCTAssertEqual(prediction?.best?.task, "send them the slides", "but Offload still suggests from it, on this Mac")
-        let shown = await NotificationMonitor.recognizer(rt).similarCases?(.notification(event))
-        XCTAssertEqual(shown, [], "and nothing of it goes into the provider's prompt")
+        XCTAssertNil(NotificationMonitor.recognizer(rt), "and no model is shown it: the assistant's never reads notifications")
     }
 
     func testTheModelCanBeAskedNotToThinkAndItsThinkingIsLeftOut() async throws {
