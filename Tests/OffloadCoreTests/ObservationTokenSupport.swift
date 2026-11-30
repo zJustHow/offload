@@ -35,15 +35,18 @@ enum ObservationTokens {
         return CGSize(width: w, height: h)
     }
 
-    /// Anthropic's documented price of one image: about width × height / 750 tokens, after it is scaled down to fit a
-    /// 1568-pixel long edge and about 1,600 tokens.
-    static func documentedImageTokens(_ size: CGSize) -> Int {
-        let k = min(1, 1568 / max(size.width, size.height, 1))
-        return Int(min((size.width * k) * (size.height * k) / 750, 1600).rounded(.up))
+    /// Claude's price of one image: one token per 28 × 28-pixel patch. Measured on claude-opus-5-5 (2026-11-30, through
+    /// the `claude` command, good to about 6 tokens): 200×200 cost 65 (this gives 64), 1000×1000 1301 (1296), 1512×982
+    /// 1944 (1944), 1568×1013 2074 (2072). Anthropic's older published price, width × height / 750 capped near 1,600,
+    /// does not hold for it: a full screenshot is not capped.
+    static func claudeImageTokens(_ size: CGSize) -> Int {
+        Int((size.width / 28).rounded(.up) * (size.height / 28).rounded(.up))
     }
 
-    /// ASCII characters per token in the estimate; every other character (CJK, symbols) counts as one token.
-    static let charactersPerToken = 3.0
+    /// ASCII characters per token in the estimate; every other character (CJK, symbols) counts as one token. Measured
+    /// on `ui_tree` text from eight windows: 2.26 for claude-opus-5-5, 2.20 for qwen3.5:4b (ids, quotes and positions
+    /// are short tokens, so the usual 4 for prose is far off).
+    static let charactersPerToken = 2.25
 
     static func estimatedTextTokens(_ s: String) -> Int {
         var ascii = 0, other = 0
@@ -51,7 +54,7 @@ enum ObservationTokens {
         return Int((Double(ascii) / charactersPerToken).rounded(.up)) + other
     }
 
-    static func estimate(_ o: Observation) -> Int { estimatedTextTokens(o.text) + (o.imageSize.map(documentedImageTokens) ?? 0) }
+    static func estimate(_ o: Observation) -> Int { estimatedTextTokens(o.text) + (o.imageSize.map(claudeImageTokens) ?? 0) }
 
     /// A JPEG of `size` with nothing from the screen in it: flat gray, or random noise. Models price a picture by its
     /// size (the live test checks this, gray against noise), so a stand-in costs what the screenshot would, and the
@@ -181,6 +184,9 @@ struct WindowSample: Sendable {
     var tree: Observation
     var controls: Int
     var treeUsable: Bool
+    /// Whether the tree lists what the task needs. A window that draws its own buttons beside a few real controls gets
+    /// a usable tree that leaves them out, so the agent pays for the tree and then a screenshot.
+    var treeIsEnough = true
     /// `screenshot`'s result.
     var screenshot: Observation
     /// `screen_text`'s result: OCR text, what a model without vision gets.
@@ -194,9 +200,14 @@ struct TokenCounts: Sendable { var tree: Int; var screenshot: Int; var ocr: Int?
 
 enum TokenReport {
     /// What is sent to count `o`: a stand-in for the picture (same size, no pixels from the screen) and, for a
-    /// personal window, the text redacted as `RedactingModel` would redact it.
+    /// personal window, the text redacted as `RedactingModel` would redact it, and without the account's name, which
+    /// `PIIScan` does not know and window titles carry (Chess: "Game 1 | <full name> - Computer").
     static func outbound(_ o: Observation, personal: Bool) -> Observation {
-        Observation(text: personal ? PIIScan.redact(o.text).text : o.text, image: o.imageSize.map { ObservationTokens.standIn($0) })
+        Observation(text: personal ? withoutAccountName(PIIScan.redact(o.text).text) : o.text, image: o.imageSize.map { ObservationTokens.standIn($0) })
+    }
+
+    static func withoutAccountName(_ text: String) -> String {
+        [NSFullUserName(), NSUserName()].filter { $0.count >= 3 }.reduce(text) { $0.replacingOccurrences(of: $1, with: "[name]", options: .caseInsensitive) }
     }
 
     /// Counts every sample with `counter`, up to `parallel` requests at a time, in sample order.
@@ -238,7 +249,11 @@ enum TokenReport {
         return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
     }
 
-    /// A Markdown table per counter, then a summary over the windows that list controls.
+    /// What looking at `s` costs the agent when it starts with `ui_tree`: the tree, plus a screenshot when the tree
+    /// lists controls but not the ones the task needs. (Without controls, `ui_tree` already is a screenshot.)
+    static func treePath(_ s: WindowSample, _ c: TokenCounts) -> Int { c.tree + (s.treeUsable && !s.treeIsEnough ? c.screenshot : 0) }
+
+    /// A Markdown table per counter, then a summary over the windows whose tree is enough, and over every window.
     static func render(_ samples: [WindowSample], _ counts: [(name: String, values: [TokenCounts])]) -> String {
         var lines: [String] = []
         for (name, values) in counts {
@@ -246,15 +261,15 @@ enum TokenReport {
                       "|---|---:|---:|---|---:|---:|---:|---:|"]
             for (s, c) in zip(samples, values) {
                 let px = s.screenshot.imageSize.map { "\(Int($0.width))×\(Int($0.height))" } ?? "—"
-                let treeCell = s.treeUsable ? "\(c.tree)" : "\(c.tree) (screenshot fallback)"
-                lines.append("| \(s.window) | \(s.controls) | \(s.tree.text.count) | \(px) | \(treeCell) | \(c.screenshot) | \(c.ocr.map(String.init) ?? "—") | \(percent(saved: c.tree, of: c.screenshot)) |")
+                let treeCell = !s.treeUsable ? "\(c.tree) (screenshot fallback)" : s.treeIsEnough ? "\(c.tree)" : "\(c.tree) + screenshot = \(treePath(s, c))"
+                lines.append("| \(s.window) | \(s.controls) | \(s.tree.text.count) | \(px) | \(treeCell) | \(c.screenshot) | \(c.ocr.map(String.init) ?? "—") | \(percent(saved: treePath(s, c), of: c.screenshot)) |")
             }
-            let usable = zip(samples, values).filter { $0.0.treeUsable }.map(\.1)
-            if !usable.isEmpty {
-                let ratios = usable.map { 1 - Double($0.tree) / Double(max($0.screenshot, 1)) }
-                let tree = usable.map(\.tree).reduce(0, +), shot = usable.map(\.screenshot).reduce(0, +)
-                lines += ["", String(format: "Windows that list controls (%d): ui_tree %d tokens per look on average against %d for a screenshot; saves %.0f%% in total, %.0f%% at the median (%.0f%%–%.0f%%).",
-                                     usable.count, tree / usable.count, shot / usable.count, 100 * (1 - Double(tree) / Double(max(shot, 1))),
+            let pairs = Array(zip(samples, values))
+            for (label, group) in [("Windows whose tree is enough", pairs.filter { $0.0.treeUsable && $0.0.treeIsEnough }), ("Every window, as the agent pays", pairs)] where !group.isEmpty {
+                let ratios = group.map { 1 - Double(treePath($0.0, $0.1)) / Double(max($0.1.screenshot, 1)) }
+                let tree = group.map { treePath($0.0, $0.1) }.reduce(0, +), shot = group.map(\.1.screenshot).reduce(0, +)
+                lines += ["", String(format: "%@ (%d): ui_tree %d tokens per look on average against %d for a screenshot; saves %.0f%% in total, %.0f%% at the median (%.0f%% to %.0f%%).",
+                                     label, group.count, tree / group.count, shot / group.count, 100 * (1 - Double(tree) / Double(max(shot, 1))),
                                      100 * median(ratios), 100 * (ratios.min() ?? 0), 100 * (ratios.max() ?? 0))]
             }
             lines.append("")

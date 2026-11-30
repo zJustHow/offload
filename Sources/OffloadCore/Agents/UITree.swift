@@ -136,6 +136,12 @@ public enum UITreeBuilder {
         var nextID = 1, omitted = 0
 
         func add(_ info: UIElementInfo) {
+            // Text that repeats the words of the entry beside it (a form label next to its field, a choice's caption,
+            // a heading's own words) says nothing new, and the model pays for every line.
+            if let last = out.last, sameWords(last.label, info.label) {
+                if info.role == "text" { return }
+                if last.role == "text" { out.removeLast() }
+            }
             guard out.count < maxElements else { omitted += 1; return }
             var info = info
             if info.id != nil { info.id = nextID; nextID += 1 }
@@ -205,6 +211,17 @@ public enum UITreeBuilder {
         var label = own(label: n)
         if label.isEmpty, textFields.contains(n.role), let p = n.placeholder { label = clean(p, limit: maxLabel) }
         return label.isEmpty ? role : "\(role) \"\(label)\""
+    }
+
+    /// Whether two labels say the same, ignoring case and a trailing colon (`To:` beside the field `To`).
+    static func sameWords(_ a: String, _ b: String) -> Bool {
+        func key(_ s: String) -> String {
+            var t = s.trimmingCharacters(in: .whitespaces)
+            if t.hasSuffix(":") || t.hasSuffix("：") { t.removeLast() }
+            return t.trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        let ka = key(a)
+        return !ka.isEmpty && ka == key(b)
     }
 
     static func own(label n: RawUINode) -> String {

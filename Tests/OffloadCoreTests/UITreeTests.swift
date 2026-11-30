@@ -99,6 +99,31 @@ final class UITreeTests: XCTestCase {
         XCTAssertEqual(tree.elements.map(\.name), ["heading \"Before you start\"", "heading \"Travel policy\"", "text \"Requests are processed weekly.\""])
     }
 
+    /// WebKit lists a form label's words twice, as text beside the field and as the field's title; a heading's words
+    /// come as its title and again as child text (seen on the mock pages, where it was a fifth of the tree).
+    func testTextThatRepeatsTheEntryBesideItIsNotListedAgain() {
+        let tree = UITreeBuilder.build(app: "Safari", window: window([
+            g("AXWebArea", [
+                n("AXHeading", "Request a trip", value: "1", [n("AXStaticText", value: "Request a trip")]),
+                g("AXGroup", [n("AXStaticText", value: "Full name"), n("AXTextField", "Full name")]),
+                g("AXGroup", [n("AXStaticText", value: "To:"), n("AXTextField", "to")]),
+                n("AXStaticText", value: "Destination"),
+                n("AXRadioButton", "Berlin", value: "0"), n("AXStaticText", value: "Berlin"),
+                n("AXButton", "Reply"), n("AXStaticText", value: "Lunch at noon?"), n("AXStaticText", value: "Reply"),
+            ]),
+        ]))
+        XCTAssertEqual(tree.elements.map(\.name), ["heading \"Request a trip\"", "text field \"Full name\"", "text field \"to\"", "text \"Destination\"",
+                                                   "radio button \"Berlin\"", "button \"Reply\"", "text \"Lunch at noon?\"", "text \"Reply\""],
+                       "only a repeat right beside its entry goes; a caption of its own and a repeat further on stay")
+        XCTAssertEqual(tree.elements.compactMap(\.id), [1, 2, 3, 4])
+    }
+
+    func testARepeatDoesNotTakeAPlaceUnderTheCap() {
+        let tree = UITreeBuilder.build(app: "A", window: window([n("AXStaticText", value: "Name"), n("AXTextField", "Name"), n("AXButton", "Go")]), maxElements: 2)
+        XCTAssertEqual(tree.elements.map(\.name), ["text field \"Name\"", "button \"Go\""])
+        XCTAssertEqual(tree.omitted, 0)
+    }
+
     func testAnAppThatDrawsItsOwnInterfaceAsksForAScreenshot() {
         let tree = UITreeBuilder.build(app: "Game", window: window([g("AXGroup", [n("AXStaticText", value: "Score 10")])]))
         XCTAssertFalse(tree.isUsable)

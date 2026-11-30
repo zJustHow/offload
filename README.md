@@ -233,7 +233,7 @@ docs/                          ARCHITECTURE.md (design, decisions, verification)
 ## Tests
 
 ```bash
-swift test     # 471 tests; live tests are skipped unless enabled
+swift test     # 677 tests; live tests are skipped unless enabled
 ```
 
 Some tests use the real on-device model and are skipped where it is unavailable. Live tests that touch real

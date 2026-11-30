@@ -14,12 +14,11 @@ final class ObservationTokenTests: XCTestCase {
         XCTAssertTrue(MacComputerController.captureSize(width: 2560, height: 1440) == (1568, 882), "larger displays are scaled to the long edge")
     }
 
-    func testDocumentedImagePrice() {
-        // Anthropic's published examples.
-        XCTAssertEqual(ObservationTokens.documentedImageTokens(CGSize(width: 200, height: 200)), 54)
-        XCTAssertEqual(ObservationTokens.documentedImageTokens(CGSize(width: 1000, height: 1000)), 1334)
-        XCTAssertEqual(ObservationTokens.documentedImageTokens(CGSize(width: 1092, height: 1092)), 1590)
-        XCTAssertEqual(ObservationTokens.documentedImageTokens(CGSize(width: 1512, height: 982)), 1600, "a full screenshot is at the cap")
+    func testImagePriceIsWhatClaudeCharged() {
+        // Measured on claude-opus-5-5 (see `claudeImageTokens`): 65, 1301, 1944 and 2074 tokens, to about 6.
+        for (w, h, measured) in [(200, 200, 65), (1000, 1000, 1301), (1512, 982, 1944), (1568, 1013, 2074)] {
+            XCTAssertEqual(ObservationTokens.claudeImageTokens(CGSize(width: w, height: h)), measured, accuracy: 6, "\(w)×\(h)")
+        }
     }
 
     func testTypicalWindowsCostAFractionOfAScreenshot() async throws {
