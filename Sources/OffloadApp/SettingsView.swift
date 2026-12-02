@@ -8,7 +8,7 @@ struct SettingsView: View {
     static let size = CGSize(width: 800, height: 600)
 
     private static let tabs: [(tab: SettingsTab, title: String, symbol: String)] = [
-        (.general, "General", "gearshape"), (.profile, "Profile", "person.crop.circle"), (.sources, "Sources", "tray.full"), (.models, "Models", "cpu"),
+        (.general, "General", "gearshape"), (.profile, "Profile", "person.crop.circle"), (.sources, "Sources", "tray.full"), (.apps, "Apps", "puzzlepiece.extension"), (.models, "Models", "cpu"),
         (.privacy, "Privacy", "hand.raised"), (.schedule, "Nightly", "moon.stars"), (.advanced, "Advanced", "wrench.and.screwdriver"),
     ]
 
@@ -53,6 +53,7 @@ struct SettingsView: View {
         case .general: GeneralTab(model: model)
         case .profile: ProfileTab(model: model)
         case .sources: SourcesTab(model: model)
+        case .apps: AppsTab(model: model)
         case .models: ModelsTab(model: model)
         case .privacy: PrivacyTab(model: model)
         case .schedule: ScheduleTab(model: model)
@@ -69,7 +70,7 @@ private func config<T>(_ model: AppModel, _ keyPath: WritableKeyPath<OffloadConf
 
 /// A labeled text field row: the label on the left and the plain field right-aligned beside it. `GlassFormStyle` does
 /// not lay out a field's label itself, so every labeled field goes through here.
-private func field(_ title: String, _ text: Binding<String>, prompt: String? = nil, lines: ClosedRange<Int>? = nil, secure: Bool = false) -> some View {
+func field(_ title: String, _ text: Binding<String>, prompt: String? = nil, lines: ClosedRange<Int>? = nil, secure: Bool = false) -> some View {
     LabeledContent(title) {
         Group {
             // An empty prompt rather than none: without one the field shows its title, repeating the label.
@@ -81,7 +82,7 @@ private func field(_ title: String, _ text: Binding<String>, prompt: String? = n
     }
 }
 
-private func note(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true) }
+func note(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true) }
 
 // MARK: - General
 

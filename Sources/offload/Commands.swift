@@ -323,7 +323,7 @@ enum Commands {
     }
 
     static func agent(_ a: Args) async throws {
-        let task = a.positional.joined(separator: " ")
+        var task = a.positional.joined(separator: " ")
         guard !task.isEmpty else { fail("usage: agent <task> [--computer] [--yes] [--max-steps TURNS] [--mode M] [--plan] [--no-mcp] [--allow R] [--deny R] [--ask R]") }
         let rt = try Runtime()
         let auto = a.has("yes")
@@ -345,6 +345,12 @@ enum Commands {
         overrides.policy = policy
         if a.has("plan") { overrides.planFirst = true }
         overrides.useMCP = !a.has("no-mcp")
+        // `/app:prompt arguments` runs a connected app's prompt template.
+        if overrides.useMCP {
+            do {
+                if let expanded = try await rt.expandAppPrompt(task) { err("(\(task.split(separator: " ")[0]) expanded to \(expanded.count) characters)"); task = expanded }
+            } catch { fail("\(error)") }
+        }
         let episodeID = try? rt.store.recordInstruction(task, surface: "offload.do")
         // Marks a matching recent notification as a missed case (see `KnowledgeStore.linkSelfTask`).
         _ = try? rt.store.linkSelfTask(task)
@@ -409,53 +415,170 @@ enum Commands {
     static func apps(_ a: Args, raw: [String]) async throws {
         let paths = AppPaths()
         var cfg = try paths.loadConfig()
+        func find(_ name: String?) -> Int {
+            guard let name, let i = cfg.mcpServers.firstIndex(where: { $0.name == name || MCPNaming.normalize($0.name) == MCPNaming.normalize(name) }) else {
+                fail("no app called '\(name ?? "")'. Run `offload apps list`.")
+            }
+            return i
+        }
         switch a.positional.first ?? "list" {
         case "list":
-            if cfg.mcpServers.isEmpty { out("No apps connected. Add one: offload apps add <name> -- <command> [args...]"); return }
+            if cfg.mcpServers.isEmpty { out("No apps connected. Add one: offload apps add <name> -- <command> [args...]   or   offload apps add <name> --url https://…"); return }
             for s in cfg.mcpServers {
-                out("\(s.enabled ? "on " : "off") \(s.name)  \(([s.command] + s.args).joined(separator: " "))\(s.required ? "  [required]" : "")\(s.readOnly ? "  [read-only]" : "")\(s.redactArguments ? "" : "  [arguments not redacted]")")
+                var marks: [String] = []
+                if s.isRemote { marks.append("HTTP"); if await MCPAuth.isSignedIn(s) { marks.append("signed in") } }
+                if s.required { marks.append("required") }
+                if s.readOnly { marks.append("read-only") }
+                if !s.redactArguments { marks.append("arguments not redacted") }
+                if s.allowSampling { marks.append("may ask the model") }
+                if !s.roots.isEmpty { marks.append("\(s.roots.count) folder(s)") }
+                out("\(s.enabled ? "on " : "off") \(s.name)  \(s.displayTarget)\(marks.isEmpty ? "" : "  [" + marks.joined(separator: ", ") + "]")")
             }
+            return
+        case "catalog":
+            for category in MCPCatalogEntry.Category.allCases {
+                out(category.title)
+                for entry in MCPCatalog.entries(in: category) {
+                    let added = cfg.mcpServers.contains(where: entry.matches) ? "  (added)" : ""
+                    let access: String
+                    switch entry.access {
+                    case .signIn: access = "sign in"
+                    case .ownClient: access = "your own OAuth app"
+                    case .open: access = "no sign-in"
+                    }
+                    out("  \(entry.id.padding(toLength: 16, withPad: " ", startingAt: 0)) \(entry.name) — \(entry.summary) [\(access)]\(added)")
+                }
+            }
+            out("\nAdd one: offload apps add <short name>, e.g. offload apps add notion")
             return
         case "add":
-            guard a.positional.count >= 3 else { fail("usage: apps add <name> [options] -- <command> [args...]") }
-            let name = a.positional[1]
+            guard a.positional.count >= 2 else { fail("usage: apps add <name> [options] -- <command> [args...]   or   apps add <name> --url <address> [options]   or   apps add <catalog name>") }
+            // `apps add notion`: an app from the catalog, under its own name.
+            let catalogEntry = a.positional.count == 2 && a.flags["url"] == nil ? MCPCatalog.entry(a.positional[1]) : nil
+            let name = catalogEntry?.name ?? a.positional[1]
             guard !MCPNaming.normalize(name).isEmpty, !cfg.mcpServers.contains(where: { MCPNaming.normalize($0.name) == MCPNaming.normalize(name) }) else { fail("an app called '\(name)' already exists (or the name is empty)") }
-            var env: [String: String] = [:]
-            for pair in (a.flags["env"] ?? "").split(separator: ",") {
-                let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
-                guard kv.count == 2 else { fail("--env takes KEY=value pairs (a value of keychain:<account> is read from the Keychain)") }
-                env[kv[0]] = kv[1]
+            var server: MCPServerConfig
+            if let url = a.flags["url"] ?? catalogEntry?.url {
+                server = .remote(name: name, url: url)
+                for header in values(of: "header", in: raw) {
+                    guard let colon = header.firstIndex(of: ":") else { fail("--header takes 'Name: value' (a value may end in keychain:<account>)") }
+                    server.headers[header[..<colon].trimmingCharacters(in: .whitespaces)] = header[header.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                }
+                if let clientID = a.flags["client-id"] {
+                    server.oauth = MCPOAuthSettings(clientID: clientID, clientSecret: a.flags["client-secret"], scopes: (a.flags["scope"] ?? "").split(separator: " ").map(String.init))
+                } else if let scope = a.flags["scope"] {
+                    server.oauth = MCPOAuthSettings(clientID: "", scopes: scope.split(separator: " ").map(String.init))
+                }
+            } else {
+                guard a.positional.count >= 3 else { fail("usage: apps add <name> [options] -- <command> [args...]") }
+                var env: [String: String] = [:]
+                for pair in (a.flags["env"] ?? "").split(separator: ",") {
+                    let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                    guard kv.count == 2 else { fail("--env takes KEY=value pairs (a value of keychain:<account> is read from the Keychain)") }
+                    env[kv[0]] = kv[1]
+                }
+                server = MCPServerConfig(name: name, command: a.positional[2], args: Array(a.positional.dropFirst(3)), env: env)
             }
-            var server = MCPServerConfig(name: name, command: a.positional[2], args: Array(a.positional.dropFirst(3)), env: env, required: a.has("required"), readOnly: a.has("read-only"), redactArguments: !a.has("no-redact"))
+            server.required = a.has("required"); server.readOnly = a.has("read-only"); server.redactArguments = !a.has("no-redact")
+            server.allowSampling = a.has("sampling"); server.allowElicitation = !a.has("no-elicitation")
+            server.roots = values(of: "root", in: raw).map { ($0 as NSString).expandingTildeInPath }
             if let t = a.flags["timeout"].flatMap(Double.init) { server.timeoutSeconds = t }
             if let list = a.flags["tools"] { server.allowedTools = list.split(separator: ",").map(String.init) }
+            if let problem = server.problem { fail("'\(name)' can't be added: \(problem)") }
+            if case .ownClient(let console)? = catalogEntry?.access, (server.oauth?.clientID ?? "").isEmpty {
+                let secret = "\(catalogEntry!.id)-secret"
+                fail("""
+                \(name) does not register apps itself, so it needs an OAuth app of your own:
+                  1. Create one at \(console) with the redirect address \(MCPOAuthClient.ownClientRedirect)
+                  2. Store its secret:   echo -n SECRET | offload apps secret \(secret)
+                  3. Add it:             offload apps add \(catalogEntry!.id) --client-id ID --client-secret keychain:\(secret)
+                """)
+            }
             cfg.mcpServers.append(server)
             out("Added '\(name)'. Its tools ask for approval before they run, unless you pass --read-only or allow them: offload config / agent --allow 'mcp__\(MCPNaming.normalize(name))__*'")
+            if server.isRemote, catalogEntry?.access != .open { out("Sign in: offload apps login \(MCPNaming.normalize(name))") }
         case "remove":
             guard a.positional.count >= 2 else { fail("usage: apps remove <name>") }
-            cfg.mcpServers.removeAll { $0.name == a.positional[1] }
+            let i = find(a.positional[1])
+            await MCPAuth.forget(cfg.mcpServers[i])
+            cfg.mcpServers.remove(at: i)
         case "enable", "disable":
-            guard a.positional.count >= 2, let i = cfg.mcpServers.firstIndex(where: { $0.name == a.positional[1] }) else { fail("usage: apps \(a.positional[0]) <name>") }
-            cfg.mcpServers[i].enabled = a.positional[0] == "enable"
-        case "test":
-            let selected = a.positional.count >= 2 ? cfg.mcpServers.filter { $0.name == a.positional[1] } : cfg.mcpServers
-            guard !selected.isEmpty else { fail("no such app") }
-            for var s in selected { s.enabled = true
-                let manager = MCPClientManager(configs: [s])
-                let report = await manager.connectAll(timeout: 30)
-                if let failure = report.failed.first { out("FAIL \(s.name) (\(failure.phase.rawValue)): \(failure.message)") }
-                else {
-                    out("OK   \(s.name): \(report.tools.count) tool(s)\(report.resourceServers.isEmpty ? "" : ", offers documents")")
-                    for t in report.tools { out("       \(t.name)  [\(t.tier.rawValue)\(t.approval == .always ? ", asks" : "")]  \(t.description.prefix(60))") }
-                    for w in report.warnings { out("       warning: \(w)") }
+            guard a.positional.count >= 2 else { fail("usage: apps \(a.positional[0]) <name>") }
+            cfg.mcpServers[find(a.positional[1])].enabled = a.positional[0] == "enable"
+        case "login":
+            let server = cfg.mcpServers[find(a.positional.dropFirst().first)]
+            guard server.isRemote else { fail("'\(server.name)' runs on this Mac and needs no sign-in") }
+            err("Opening the sign-in page in your browser…")
+            do { try await MCPAuth.signIn(server, openURL: { url in openInBrowser(url) }) } catch { fail("\(error)") }
+            out("Signed in to \(server.name).")
+            return
+        case "logout":
+            let server = cfg.mcpServers[find(a.positional.dropFirst().first)]
+            await MCPAuth.signOut(server)
+            out("Signed out of \(server.name).")
+            return
+        case "secret":
+            // Stores a value for `keychain:<account>` references, read from stdin so it stays out of shell history.
+            guard a.positional.count >= 2 else { fail("usage: echo -n VALUE | apps secret <account>") }
+            let value = (readLine(strippingNewline: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { fail("no value on stdin") }
+            try Keychain.set(value, account: a.positional[1])
+            out("Stored. Refer to it as keychain:\(a.positional[1])")
+            return
+        case "prompts":
+            let selected = a.positional.count >= 2 ? [cfg.mcpServers[find(a.positional[1])]] : cfg.mcpServers.filter(\.enabled)
+            for s in selected {
+                let result = await MCPClientManager.check(s)
+                if let failure = result.failure { out("\(s.name): \(failure.message)"); continue }
+                if result.prompts.isEmpty { out("\(s.name): no prompts"); continue }
+                for p in result.prompts {
+                    let arguments = p.arguments.map { $0.required ? "\($0.name)=…" : "[\($0.name)=…]" }.joined(separator: " ")
+                    out("/\(MCPNaming.normalize(s.name)):\(p.name) \(arguments)\(p.description.isEmpty ? "" : "  — \(p.description.prefix(80))")")
                 }
-                await manager.shutdown()
             }
             return
-        default: fail("usage: apps [list | add | remove | enable | disable | test]")
+        case "test":
+            let selected = a.positional.count >= 2 ? [cfg.mcpServers[find(a.positional[1])]] : cfg.mcpServers
+            guard !selected.isEmpty else { fail("no apps connected") }
+            for s in selected {
+                let report = await MCPClientManager.check(s)
+                if let failure = report.failure {
+                    out("FAIL \(s.name) (\(failure.phase.rawValue)): \(failure.message)")
+                    if failure.needsSignIn { out("       sign in: offload apps login \(s.name)") }
+                    continue
+                }
+                var extras: [String] = []
+                if let v = report.protocolVersion { extras.append("MCP \(v)") }
+                if !report.prompts.isEmpty { extras.append("\(report.prompts.count) prompt(s)") }
+                if let n = report.resourceCount { extras.append("\(n) document(s)") }
+                out("OK   \(s.name): \(report.tools.count) tool(s)\(extras.isEmpty ? "" : ", " + extras.joined(separator: ", "))")
+                for t in report.tools { out("       \(t.name)  [\(t.tier.rawValue)\(t.asks ? ", asks" : "")]  \(t.description.prefix(60))") }
+                for w in report.warnings { out("       warning: \(w)") }
+                for line in report.serverLog.suffix(5) { out("       log: \(line)") }
+            }
+            return
+        default: fail("usage: apps [list | catalog | add | remove | enable | disable | test | login | logout | prompts | secret]")
         }
         try paths.save(cfg)
         out("Saved.")
+    }
+
+    /// Every value given for a repeatable `--flag value`, in order (the parser keeps only the last).
+    static func values(of flag: String, in raw: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < raw.count, raw[i] != "--" {
+            if raw[i] == "--\(flag)", i + 1 < raw.count { out.append(raw[i + 1]); i += 2 } else { i += 1 }
+        }
+        return out
+    }
+
+    static func openInBrowser(_ url: URL) {
+        err("If it does not open, visit:\n  \(url.absoluteString)")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = [url.absoluteString]
+        try? p.run()
     }
 
     static func suggestions(_ a: Args) throws {

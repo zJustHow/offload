@@ -171,9 +171,10 @@ final class LoopbackReceiver: @unchecked Sendable {
 
     private init(listener: NWListener) { self.listener = listener }
 
-    static func start() async throws -> LoopbackReceiver {
+    /// Listens on `port`, or on any free port when nil.
+    static func start(port: UInt16? = nil) async throws -> LoopbackReceiver {
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
         let listener = try NWListener(using: params)
         let receiver = LoopbackReceiver(listener: listener)
         listener.newConnectionHandler = { receiver.handle($0) }
@@ -183,6 +184,8 @@ final class LoopbackReceiver: @unchecked Sendable {
                 switch state {
                 case .ready: if once.take() { receiver.port = listener.port?.rawValue ?? 0; cont.resume() }
                 case .failed(let e): if once.take() { cont.resume(throwing: e) }
+                // A port that is taken leaves the listener waiting rather than failed.
+                case .waiting(let e): if port != nil, once.take() { listener.cancel(); cont.resume(throwing: e) }
                 default: break
                 }
             }
@@ -193,10 +196,10 @@ final class LoopbackReceiver: @unchecked Sendable {
 
     func stop() { listener.cancel() }
 
-    func waitForCallback(timeout: TimeInterval) async throws -> [String: String] {
+    func waitForCallback(timeout: TimeInterval, timeoutError: Error = GoogleError.timedOut) async throws -> [String: String] {
         try await withThrowingTaskGroup(of: [String: String].self) { group in
             group.addTask { try await self.nextResult() }
-            group.addTask { try await Task.sleep(nanoseconds: UInt64(timeout * 1e9)); throw GoogleError.timedOut }
+            group.addTask { try await Task.sleep(nanoseconds: UInt64(timeout * 1e9)); throw timeoutError }
             defer { group.cancelAll() }
             return try await group.next()!
         }

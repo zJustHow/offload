@@ -75,7 +75,7 @@ open build/Offload.app
   Without a model on this Mac, notifications are read and logged but none is offered. Your answers are
   logged and train the preference model.
 - **Home and Settings**: what was indexed, source health, the last run, and settings for profile, sources,
-  models, privacy, the nightly run and diagnostics.
+  connected apps, models, privacy, the nightly run and diagnostics.
 
 The interface is English only and supports Reduce Motion and VoiceOver. Logs (events and counts, never content)
 are in `logs/app.log` in the app's data folder (Settings → Advanced → Show log files).
@@ -113,7 +113,7 @@ the authoritative full reconciliation.
 | `draft` | Draft a reply to text on stdin, or `--screen` |
 | `agent <task>` | Tool-using assistant. `--computer` allows operating the Mac; `--mode read-only\|write\|act\|prompt\|allow`, `--allow/--deny/--ask RULE`, `--plan` (act only after you approve a plan), `--no-mcp`, `--max-steps TURNS` (25; at the limit it says where it got to and asks whether to keep going) |
 | `tools` | Available tools, and which run, ask or are refused under the current mode |
-| `apps …` | Connect MCP servers as extra tools: `apps add notes -- npx some-mcp-server`, `apps test`, `apps list` |
+| `apps …` | Connect MCP servers as extra tools: `apps add notes -- npx some-mcp-server`, `apps add linear --url https://mcp.linear.app/mcp`, `apps login`, `apps test`, `apps prompts`, `apps list` (see [Connect apps](#connect-apps)) |
 | `suggestions` | Review prepared suggestions |
 | `notify`, `notifications` | Decide what to do with a notification; read and learn from the notification centre |
 | `episodes` | The decision log, and step-by-step records of agent runs |
@@ -132,6 +132,35 @@ Run `offload help` for every flag.
 
 Tools: `get_profile`, `search_memory`, and `read_item` (the original text behind a result). All are read-only
 and redacted. The server runs locally as a child process of the client; there is no hosted relay.
+
+### Connect apps
+
+The assistant can use the tools of any MCP server: a program on this Mac, or a web address. Add one in
+**Settings → Apps** (status, sign-in, a check that lists its tools, and an editor), or from the command line.
+**Add app…** opens a catalog of 25 well-known remote apps (Linear, Notion, Jira and Confluence, Figma, Stripe,
+GitHub, Sentry, Hugging Face…); `offload apps catalog` lists the same ones, and `offload apps add notion` adds one.
+
+```bash
+offload apps add notion                                       # from the catalog, then: offload apps login Notion
+offload apps add files -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
+offload apps add linear --url https://mcp.linear.app/mcp      # any Streamable HTTP address
+offload apps login linear                                     # OAuth in your browser, token kept in the Keychain
+offload apps test
+```
+
+- **Web addresses** must be `https://` (plain `http://` only for servers on this Mac). Offload speaks Streamable
+  HTTP (sessions, event streams, a new session when one expires). The older HTTP+SSE transport is not supported;
+  the servers checked have retired it.
+- **Sign-in** follows the MCP authorization spec: Offload finds the sign-in server from the app's own metadata,
+  registers itself (or uses `--client-id`), signs in with PKCE and keeps the token fresh. Apps that register
+  nobody (GitHub, Asana, Box, HubSpot) need an OAuth app of your own, with the redirect address
+  `http://127.0.0.1:47823/callback`; the catalog says so and links to their developer settings. An API key instead:
+  `echo -n KEY | offload apps secret my-key`, then `--header 'Authorization: Bearer keychain:my-key'`.
+- **What apps may ask for**: questions for you (shown in the notch; `--no-elicitation` turns them off), the
+  assistant model writing something for them (`--sampling`; you approve each request, and the model sees only what
+  the app sent), and the folders they work in (`--root ~/project`, named to the app only).
+- **Prompt templates**: `offload apps prompts` lists them; type `/app:prompt arg=value` in the notch or pass it to
+  `offload agent` to run one.
 
 ## Models
 
@@ -198,6 +227,8 @@ you start and approve step by step, can act.
   over-redact (a long Luhn-valid order number), and **screenshots are not redacted**.
 - A hosted model receives the redacted excerpts, profile and screen text of the requests it handles, never the
   whole index. To avoid that entirely, use a local assistant model and connect no MCP client.
+- Connected apps get only what the assistant sends them, with identifiers removed (per app, on by default). Their
+  sign-in tokens and keys stay in the Keychain; Remove all Offload data deletes them.
 - Chats are opt-in per chat. Source databases are read from a copy.
 - The agent asks before anything irreversible, opens only files Offload indexed, and treats everything it reads
   as data, not instructions. Permission rules are yours to set (`agent` in the config, or the `--mode/--allow/
@@ -233,7 +264,7 @@ docs/                          ARCHITECTURE.md (design, decisions, verification)
 ## Tests
 
 ```bash
-swift test     # 677 tests; live tests are skipped unless enabled
+swift test     # 708 tests; live tests are skipped unless enabled
 ```
 
 Some tests use the real on-device model and are skipped where it is unavailable. Live tests that touch real
@@ -245,6 +276,7 @@ services or the screen run only when enabled:
 | `OFFLOAD_LIVE_ANTHROPIC=1`, `OFFLOAD_LIVE_OPENAI=1` | the real APIs with your own key (`LiveProviderTests`) |
 | `OFFLOAD_LIVE_WEB=1` | web fetch and search |
 | `OFFLOAD_LIVE_MCP=1` | Claude Code's MCP server |
+| `OFFLOAD_LIVE_REMOTE_MCP=<https address>` | a remote MCP server: you sign in in the browser (tokens kept in memory only), then its tools, a read-only call, token renewal. For servers that do not register apps (GitHub), add `OFFLOAD_LIVE_REMOTE_CLIENT_ID` / `_CLIENT_SECRET` of your own OAuth app; `_SCOPES` and `_TOOL` narrow it |
 | `OFFLOAD_LIVE_SCREEN=1` | computer control against `offload-target`, its drawn window and its mock web pages (needs Screen Recording and Accessibility; with `OFFLOAD_LIVE_CLI=1`, Claude operating them) |
 | `OFFLOAD_LIVE_AX=1` | reading the front app's accessibility tree |
 | `OFFLOAD_LIVE_NOTCH=<dir>` | the live notch panel, with screenshots saved to `<dir>` |

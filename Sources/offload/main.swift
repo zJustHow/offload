@@ -59,8 +59,15 @@ USE
   agent <task> [--computer] [--yes] [--max-steps TURNS] [--mode read-only|write|act|prompt|allow] [--plan] [--no-mcp]
         [--allow RULE,...] [--deny RULE,...] [--ask RULE,...]   rules: tool, prefix*, tool(pattern*)
   tools [--computer]                       list what the assistant can do, and what each tool needs
-  apps list | add <name> [--env K=V,K=keychain:acct] [--required] [--read-only] [--no-redact] [--timeout S] [--tools a,b] -- <command> [args...]
+  apps list | add <name> [--env K=V,K=keychain:acct] [options] -- <command> [args...]
+  apps add <name> --url https://… [--header 'Name: value']... [--client-id ID] [--client-secret keychain:acct] [--scope S] [options]
+                                           options: [--required] [--read-only] [--no-redact] [--timeout S] [--tools a,b]
+                                           [--root FOLDER]... [--sampling] [--no-elicitation]
   apps remove <name> | enable <name> | disable <name> | test [name]   connect assistant apps (MCP servers)
+  apps catalog                             well-known apps; add one by its short name: apps add notion [--client-id ID ...]
+  apps login <name> | logout <name>        sign in to a remote app in the browser (OAuth)
+  apps prompts [name]                      prompt templates; run one with: agent "/app:prompt arg=value"
+  apps secret <account>                    store a value read from stdin for keychain:<account>
   suggestions [list | dismiss <id> | done <id> [what you actually sent]]
   notify --app <bundle-id> --from <sender> [--thread T] [--dry] <text>   decide what to do with a notification and log it (nothing is shown)
   notifications [--db FILE] [status | probe | model | learn <on|off> | poll [--dry] [--backfill HOURS] | watch [--interval S] | ignore <app>... | unignore <app>...]
@@ -82,7 +89,7 @@ USE
 let argv = Array(CommandLine.arguments.dropFirst())
 guard let command = argv.first else { out(usage); exit(0) }
 let rest = Array(argv.dropFirst())
-let valueFlags: Set<String> = ["client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "for", "origin", "ranker", "show", "weights"]
+let valueFlags: Set<String> = ["url", "header", "root", "client-secret", "scope", "client-id", "max", "mode", "limit", "instruction", "provider", "model", "base-url", "kind", "max-steps", "quiet-period", "allow", "deny", "ask", "env", "timeout", "tools", "host", "app", "from", "thread", "backfill", "interval", "db", "for", "origin", "ranker", "show", "weights"]
 let args = Args(rest, valueFlags: valueFlags)
 
 do {

@@ -6,7 +6,7 @@ import OffloadUI
 import ServiceManagement
 import SwiftUI
 
-enum SettingsTab: String, CaseIterable { case general, profile, sources, models, privacy, schedule, advanced }
+enum SettingsTab: String, CaseIterable { case general, profile, sources, apps, models, privacy, schedule, advanced }
 
 /// An app that has sent notifications, as listed in Settings.
 struct NotificationAppChoice: Identifiable, Equatable { var id: String; var name: String }
@@ -46,6 +46,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var notificationLearned = false
     /// Whether the intent recognizer may see past episodes (see `KnowledgeStore.intentHistory`).
     @Published private(set) var notificationHistory = true
+    /// Settings › Apps: what the last check of each connected app found, which remote apps are signed in, and which
+    /// are being checked or signed in to, all by app name.
+    @Published var appChecks: [String: MCPCheckResult] = [:]
+    @Published var appSignedIn: Set<String> = []
+    @Published var appBusy: Set<String> = []
 
     let notch = NotchModel()
     let home = HomeModel()
@@ -109,6 +114,7 @@ final class AppModel: ObservableObject {
         do {
             let cfg = try paths.loadConfig()
             config = cfg
+            retire(runtime)
             runtime = try Runtime(paths: paths, config: cfg)
             startupError = nil
             refreshCounts()
@@ -264,11 +270,18 @@ final class AppModel: ObservableObject {
 
     private func rebuildRuntime() {
         runtimeIsStale = false
+        retire(runtime)
         do { runtime = try Runtime(paths: paths, config: config); startupError = nil } catch { startupError = "\(error)" }
         refreshCounts()
         restartLiveSync()
         restartNotificationWatch()
         startOllamaIfUsed()
+    }
+
+    /// Stops a replaced runtime's connected apps; their processes and sessions would otherwise outlive it.
+    private func retire(_ old: Runtime?) {
+        guard let old else { return }
+        Task { await old.shutdownAssistantTools() }
     }
 
     func refreshCounts() {
@@ -424,6 +437,11 @@ final class AppModel: ObservableObject {
             let canSee = ComputerPermissions.screenRecording
             let canAct = canSee && ComputerPermissions.accessibility
             _ = try? rt.store.linkSelfTask(text)   // marks a matching recent notification as a missed case
+            // `/app:prompt arguments` runs a connected app's prompt template.
+            var task = text
+            if text.hasPrefix("/") {
+                do { if let expanded = try await rt.expandAppPrompt(text) { task = expanded } } catch { notch.fail("\(error)"); return }
+            }
 
             let (agent, toolNotice) = await rt.makeAgent(
                 computer: canAct ? MacComputerController() : nil,
@@ -433,7 +451,7 @@ final class AppModel: ObservableObject {
                 askQuestions: { [notch] questions in await notch.requestAnswers(questions.map { .init($0.question, options: $0.options) }) })
             if let toolNotice { AppLog.shared.warning(toolNotice) }
             let paused = PausedRun(agent: agent, continuation: nil, episodeID: episodeID, canSee: canSee, canAct: canAct)
-            await drive(paused, in: rt, recording: true) { onEvent in await agent.run(task: text, maxSteps: Self.assistantTurns, onEvent: onEvent) }
+            await drive(paused, in: rt, recording: true) { onEvent in await agent.run(task: task, maxSteps: Self.assistantTurns, onEvent: onEvent) }
         }
     }
 
@@ -693,10 +711,23 @@ final class AppModel: ObservableObject {
 
     #if DEBUG
     /// Launch hooks for inspecting real windows: `OFFLOAD_DEBUG_NOTCH=input|thinking|answer` (no model is called),
-    /// `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings[:<tab>]|chats`, and `OFFLOAD_DEBUG_DUMP` (prints
-    /// windows and activation policy to stderr).
+    /// `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings[:<tab>]|chats`, `OFFLOAD_DEBUG_DUMP` (prints
+    /// windows and activation policy to stderr), `OFFLOAD_DEBUG_APP_EDITOR=<app name>|new` (Settings › Apps opens its
+    /// editor), and `OFFLOAD_DEBUG_SNAPSHOT=<file.png>` (after `OFFLOAD_DEBUG_SNAPSHOT_DELAY` seconds, 4 by default,
+    /// draws the frontmost window into the file and quits; needs no Screen Recording).
     private func debugHooks() {
         let env = ProcessInfo.processInfo.environment
+        if let path = env["OFFLOAD_DEBUG_SNAPSHOT"] {
+            let delay = env["OFFLOAD_DEBUG_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 4
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                let window = NSApp.windows.first { $0.isVisible && $0.title == "Settings" } ?? NSApp.keyWindow
+                if let view = window?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+                NSApp.terminate(nil)
+            }
+        }
         if let state = env["OFFLOAD_DEBUG_NOTCH"] {
             notch.onSubmit = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in

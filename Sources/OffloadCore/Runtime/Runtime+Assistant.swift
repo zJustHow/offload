@@ -31,8 +31,10 @@ public struct AssistantOverrides: Sendable {
 
 public extension Runtime {
     /// Returns the optional tools enabled in settings (web, MCP servers), their hooks, and a notice describing any
-    /// server that failed to connect. MCP servers connect on first call; the discovery report is cached.
-    func assistantExtras(useMCP: Bool = true) async -> (tools: [Tool], hooks: [ToolHook], notice: String?) {
+    /// server that failed to connect. MCP servers connect on first call; the discovery report is cached, and tool
+    /// lists a server said changed are read again. `interaction`, from an interactive run, lets servers ask the user
+    /// and the model (sampling, elicitation) during it.
+    func assistantExtras(useMCP: Bool = true, interaction: MCPInteraction? = nil) async -> (tools: [Tool], hooks: [ToolHook], notice: String?) {
         let settings = config.agent
         var tools: [Tool] = []
         var hooks: [ToolHook] = []
@@ -45,6 +47,8 @@ public extension Runtime {
             let manager = assistantTools.manager(for: config.mcpServers)
             let report: MCPDiscoveryReport
             if let known = assistantTools.report { report = known } else { report = await manager.connectAll(); assistantTools.store(report) }
+            if let interaction { await manager.setInteraction(interaction) }
+            await manager.refreshChangedTools()
             for line in report.warnings { AppLog.shared.warning("MCP: \(line)") }
             for failure in report.failed { AppLog.shared.warning("MCP server \(failure.name) is unavailable in phase \(failure.phase.rawValue): \(failure.message)") }
             if let missing = Self.requiredAppsNotice(report) {
@@ -87,7 +91,7 @@ public extension Runtime {
         options.approval = approval
         options.askQuestions = askQuestions
         options.profile = config.profile
-        let extras = await assistantExtras(useMCP: overrides.useMCP)
+        let extras = await assistantExtras(useMCP: overrides.useMCP, interaction: overrides.readOnly ? nil : mcpInteraction(confirm: confirm, ask: ask, askQuestions: askQuestions))
         options.extraTools = extras.tools
         options.hooks = extras.hooks
         return (Agent(model: baseAssistantModel, memory: memory, computer: computer, confirm: confirm, ask: ask, options: options), extras.notice)
@@ -100,6 +104,36 @@ public extension Runtime {
         overrides.planFirst = false
         overrides.readOnly = true
         return await makeAgent(computer: requestComputer?(), confirm: { _ in false }, overrides: overrides).agent
+    }
+
+    /// How servers reach the user during an interactive run: questions go through `askQuestions` (or `ask`, one at a
+    /// time), and sampling requests to the assistant model after `confirm`, redacted as for any hosted request.
+    func mcpInteraction(confirm: @escaping @Sendable (String) async -> Bool, ask: @escaping @Sendable (String) async -> String?,
+                        askQuestions: (@Sendable ([UserQuestion]) async -> [String?])?) -> MCPInteraction {
+        let model = baseAssistantModel
+        let questions: @Sendable ([UserQuestion]) async -> [String?] = askQuestions ?? { list in
+            var answers: [String?] = []
+            for q in list { answers.append(await ask(q.question + (q.options.isEmpty ? "" : " (\(q.options.joined(separator: " / ")))"))) }
+            return answers
+        }
+        return MCPInteraction(
+            confirm: confirm, askQuestions: questions,
+            samplingTarget: model.capabilities.isLocal ? "the assistant model on this Mac" : "your assistant model (\(model.name))",
+            sample: { request in
+                let target = model.redactingIfHosted()
+                let messages = (request.system.map { [ChatMessage.system($0)] } ?? []) + request.messages
+                let text = try await target.complete(CompletionRequest(messages: messages, temperature: request.temperature, maxTokens: request.maxTokens))
+                return (text, target.name)
+            })
+    }
+
+    /// Expands a request written as `/app:prompt arguments` into that app's prompt. Nil when the text is not such a
+    /// command or names no connected app; throws when the app has no such prompt.
+    func expandAppPrompt(_ text: String) async throws -> String? {
+        guard let command = MCPPromptCommand(text), !config.mcpServers.filter(\.enabled).isEmpty else { return nil }
+        let manager = assistantTools.manager(for: config.mcpServers)
+        if assistantTools.report == nil { assistantTools.store(await manager.connectAll()) }
+        return try await manager.expand(command)
     }
 
     /// Drops the MCP connections and stops their processes. The next `makeAgent` reconnects.

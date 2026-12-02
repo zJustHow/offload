@@ -1,16 +1,34 @@
 import Foundation
 
-// MCP client: lets the assistant use tools from MCP servers the user added. Supports stdio servers only
-// (newline-delimited JSON-RPC 2.0). Everything a server returns is untrusted text.
+// MCP client: lets the assistant use tools from MCP servers the user added: programs on this Mac (stdio,
+// newline-delimited JSON-RPC 2.0) and remote servers (Streamable HTTP; see `MCPHTTPTransport`). Everything a server
+// returns is untrusted text.
+
+/// How Offload reaches an MCP server.
+public enum MCPTransportKind: String, Codable, Sendable, CaseIterable {
+    /// A program on this Mac, started as a child process.
+    case stdio
+    /// A web address speaking Streamable HTTP.
+    case http
+}
 
 /// A user-configured MCP server.
 public struct MCPServerConfig: Codable, Equatable, Sendable {
     public var name: String
+    public var transport: MCPTransportKind
+    /// stdio: the program and its arguments.
     public var command: String
     public var args: [String]
-    /// Extra environment variables. A value `keychain:<account>` is read from the Keychain at launch, so secrets
-    /// stay out of the config file.
+    /// stdio: extra environment variables. A value `keychain:<account>` is read from the Keychain at launch, so
+    /// secrets stay out of the config file.
     public var env: [String: String]
+    /// http: the server's address.
+    public var url: String?
+    /// http: extra request headers; `keychain:<account>` may follow a word ("Bearer keychain:my-token"). An
+    /// `Authorization` header here replaces OAuth sign-in.
+    public var headers: [String: String]
+    /// http: a client ID for servers that do not register apps themselves.
+    public var oauth: MCPOAuthSettings?
     public var enabled: Bool
     /// When a required server fails, the assistant is offered no MCP tools at all (see `Runtime.assistantExtras`).
     public var required: Bool
@@ -21,28 +39,75 @@ public struct MCPServerConfig: Codable, Equatable, Sendable {
     public var timeoutSeconds: Double
     /// When set, only these tools (by the server's own names) are offered.
     public var allowedTools: [String]?
+    /// Folders the server is told it may work in (`roots/list`); none by default.
+    public var roots: [String]
+    /// Lets the server ask the assistant model for a completion (`sampling/createMessage`); each request asks the
+    /// user first. Off by default.
+    public var allowSampling: Bool
+    /// Lets the server ask the user for information (`elicitation/create`), shown as questions in the notch.
+    public var allowElicitation: Bool
 
     public init(
-        name: String, command: String, args: [String] = [], env: [String: String] = [:], enabled: Bool = true,
-        required: Bool = false, readOnly: Bool = false, redactArguments: Bool = true, timeoutSeconds: Double = 60, allowedTools: [String]? = nil
+        name: String, command: String = "", args: [String] = [], env: [String: String] = [:], enabled: Bool = true,
+        required: Bool = false, readOnly: Bool = false, redactArguments: Bool = true, timeoutSeconds: Double = 60, allowedTools: [String]? = nil,
+        transport: MCPTransportKind = .stdio, url: String? = nil, headers: [String: String] = [:], oauth: MCPOAuthSettings? = nil,
+        roots: [String] = [], allowSampling: Bool = false, allowElicitation: Bool = true
     ) {
         self.name = name; self.command = command; self.args = args; self.env = env; self.enabled = enabled
         self.required = required; self.readOnly = readOnly; self.redactArguments = redactArguments
         self.timeoutSeconds = timeoutSeconds; self.allowedTools = allowedTools
+        self.transport = transport; self.url = url; self.headers = headers; self.oauth = oauth
+        self.roots = roots; self.allowSampling = allowSampling; self.allowElicitation = allowElicitation
+    }
+
+    /// A remote server at `url`.
+    public static func remote(name: String, url: String, headers: [String: String] = [:]) -> MCPServerConfig {
+        MCPServerConfig(name: name, transport: .http, url: url, headers: headers)
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let url = try c.decodeIfPresent(String.self, forKey: .url)
+        // Entries from before remote servers have no transport: a URL means Streamable HTTP, otherwise a program.
+        // Any kind other than "stdio" ("http", or "sse", a transport no longer supported) is read as Streamable HTTP.
+        let kind = try c.decodeIfPresent(String.self, forKey: .transport)
+        let transport: MCPTransportKind = kind == "stdio" || (kind == nil && url == nil) ? .stdio : .http
         self.init(
-            name: try c.decode(String.self, forKey: .name), command: try c.decode(String.self, forKey: .command),
+            name: try c.decode(String.self, forKey: .name), command: try c.decodeIfPresent(String.self, forKey: .command) ?? "",
             args: try c.decodeIfPresent([String].self, forKey: .args) ?? [], env: try c.decodeIfPresent([String: String].self, forKey: .env) ?? [:],
             enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true, required: try c.decodeIfPresent(Bool.self, forKey: .required) ?? false,
             readOnly: try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false, redactArguments: try c.decodeIfPresent(Bool.self, forKey: .redactArguments) ?? true,
-            timeoutSeconds: try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 60, allowedTools: try c.decodeIfPresent([String].self, forKey: .allowedTools))
+            timeoutSeconds: try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 60, allowedTools: try c.decodeIfPresent([String].self, forKey: .allowedTools),
+            transport: transport,
+            url: url, headers: try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:],
+            oauth: try c.decodeIfPresent(MCPOAuthSettings.self, forKey: .oauth),
+            roots: try c.decodeIfPresent([String].self, forKey: .roots) ?? [],
+            allowSampling: try c.decodeIfPresent(Bool.self, forKey: .allowSampling) ?? false,
+            allowElicitation: try c.decodeIfPresent(Bool.self, forKey: .allowElicitation) ?? true)
     }
 
-    /// Identifies the launched program; entries with the same command and arguments are duplicates.
-    var signature: String { ([command] + args).joined(separator: "\u{1}") }
+    public var isRemote: Bool { transport != .stdio }
+
+    /// What is missing for the entry to be usable, or nil.
+    public var problem: String? {
+        if MCPNaming.normalize(name).isEmpty { return "it has no name" }
+        if isRemote {
+            guard let url = URL(string: (url ?? "").trimmingCharacters(in: .whitespaces)), url.host?.isEmpty == false else { return "it has no web address" }
+            if !url.isSecureForMCP { return "only https:// addresses can be used, except for servers on this Mac" }
+            return nil
+        }
+        return command.isEmpty ? "it has no command" : nil
+    }
+
+    /// The command line or address, for lists.
+    public var displayTarget: String {
+        isRemote ? (url ?? "") : ([command] + args).map { $0.contains(" ") ? "\"\($0)\"" : $0 }.joined(separator: " ")
+    }
+
+    /// Identifies the launched program or address; entries with the same one are duplicates.
+    var signature: String {
+        isRemote ? "url\u{1}" + MCPOAuthClient.canonicalResource(URL(string: url ?? "") ?? URL(fileURLWithPath: "/")) : ([command] + args).joined(separator: "\u{1}")
+    }
 }
 
 /// Names MCP tools `mcp__<server>__<tool>`, so servers cannot collide or impersonate built-in tools.
@@ -60,7 +125,7 @@ public enum MCPNaming {
     }
 }
 
-public enum MCPPhase: String, Sendable { case spawn, initialize, toolDiscovery, resourceDiscovery, ready, invocation, shutdown }
+public enum MCPPhase: String, Sendable { case spawn, authorization, initialize, toolDiscovery, resourceDiscovery, ready, invocation, shutdown }
 
 public enum MCPClientError: Error, CustomStringConvertible, Sendable {
     case spawnFailed(String)
@@ -68,10 +133,19 @@ public enum MCPClientError: Error, CustomStringConvertible, Sendable {
     case closed(String)
     case rpc(code: Int, message: String)
     case protocolViolation(String)
+    /// A remote server wants the user to sign in (or to grant more access).
+    case authorizationRequired(String)
+    /// A remote server forgot the session; the connection starts a new one.
+    case sessionExpired
+    /// A remote server could not be reached, or answered with an HTTP error.
+    case unreachable(String)
 
     public var description: String {
         switch self {
         case .spawnFailed(let m): return "could not start the server: \(m)"
+        case .authorizationRequired(let m): return m
+        case .sessionExpired: return "the server ended the session"
+        case .unreachable(let m): return "could not reach the server: \(m)"
         case .timeout(let method, let s): return "the server did not answer \(method) within \(Int(s)) seconds"
         case .closed(let m): return "the server closed the connection" + (m.isEmpty ? "" : " (\(m))")
         case .rpc(let code, let message): return "the server reported an error (\(code)): \(message)"
@@ -236,221 +310,4 @@ final class MCPLoopbackTransport: MCPTransport, @unchecked Sendable {
     func close() { lock.lock(); isClosed = true; lock.unlock(); continuation.finish() }
     /// Simulates a server crash.
     func crash() { close() }
-}
-
-// MARK: - Connection
-
-struct MCPToolInfo: Sendable {
-    var name: String
-    var description: String
-    var inputSchema: JSONValue
-    var readOnlyHint: Bool
-}
-
-struct MCPResourceInfo: Sendable {
-    var uri: String
-    var name: String
-    var description: String
-}
-
-struct MCPCallResult: Sendable {
-    var text: String
-    var isError: Bool
-}
-
-/// One server connection: handshake, request matching with timeouts, and restart after the process dies. Server
-/// requests other than `ping` are refused (no sampling or roots).
-actor MCPConnection {
-    static let clientVersion = "0.2.0"
-    static let maxOutputCharacters = 40_000
-
-    let config: MCPServerConfig
-    private let makeTransport: @Sendable () throws -> MCPTransport
-    private var transport: MCPTransport?
-    private var reader: Task<Void, Never>?
-    private struct Pending { var continuation: CheckedContinuation<JSONValue, Error>; var timeout: Task<Void, Never> }
-    private var pending: [Int: Pending] = [:]
-    private var nextID = 1
-    private(set) var capabilities: JSONValue = .null
-    private(set) var toolsChanged = false
-    /// Whether the handshake has completed.
-    private var ready = false
-    /// The in-flight connection attempt, shared by concurrent callers.
-    private var connecting: Task<Void, Error>?
-
-    init(config: MCPServerConfig, makeTransport: @escaping @Sendable () throws -> MCPTransport) {
-        self.config = config; self.makeTransport = makeTransport
-    }
-
-    var isConnected: Bool { transport != nil }
-    var supportsResources: Bool { capabilities["resources"] != nil }
-
-    /// Connects if not connected, or awaits the attempt already in progress.
-    func ensureConnected(timeout: TimeInterval) async throws {
-        if transport != nil, ready { return }
-        if let pendingConnection = connecting { return try await pendingConnection.value }
-        let task = Task { try await self.connect(timeout: timeout) }
-        connecting = task
-        defer { connecting = nil }
-        try await task.value
-    }
-
-    func connect(timeout: TimeInterval) async throws {
-        close()
-        let t = try makeTransport()
-        transport = t
-        reader = Task { [weak self] in
-            for await line in t.incoming { await self?.receive(line) }
-            await self?.transportClosed(t)
-        }
-        do {
-            let result = try await request("initialize", [
-                "protocolVersion": "2025-03-26", "capabilities": [:],
-                "clientInfo": ["name": "offload", "version": .string(Self.clientVersion)],
-            ], timeout: timeout)
-            capabilities = result["capabilities"] ?? .null
-            try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
-            ready = true
-        } catch { close(); throw error }
-    }
-
-    func close() {
-        ready = false
-        reader?.cancel(); reader = nil
-        let t = transport
-        transport = nil
-        t?.close()
-        failAll(MCPClientError.closed(t?.diagnostics ?? ""))
-    }
-
-    func listTools(timeout: TimeInterval) async throws -> [MCPToolInfo] {
-        var tools: [MCPToolInfo] = []
-        var cursor: String?
-        for _ in 0..<20 {
-            let page = try await request("tools/list", cursor.map { ["cursor": .string($0)] } ?? [:], timeout: timeout)
-            for t in page["tools"]?.asArray ?? [] {
-                guard let name = t["name"]?.asString, !name.isEmpty else { continue }
-                tools.append(MCPToolInfo(
-                    name: name, description: t["description"]?.asString ?? "",
-                    inputSchema: t["inputSchema"]?.asObject != nil ? t["inputSchema"]! : JSONSchema.none,
-                    readOnlyHint: t["annotations"]?["readOnlyHint"]?.asBool == true))
-            }
-            cursor = page["nextCursor"]?.asString
-            if cursor == nil { break }
-        }
-        toolsChanged = false
-        return tools
-    }
-
-    func listResources(timeout: TimeInterval) async throws -> [MCPResourceInfo] {
-        try await ensureConnected(timeout: timeout)
-        var out: [MCPResourceInfo] = []
-        var cursor: String?
-        for _ in 0..<10 {
-            let page = try await request("resources/list", cursor.map { ["cursor": .string($0)] } ?? [:], timeout: timeout)
-            for r in page["resources"]?.asArray ?? [] {
-                guard let uri = r["uri"]?.asString else { continue }
-                out.append(MCPResourceInfo(uri: uri, name: r["name"]?.asString ?? uri, description: r["description"]?.asString ?? ""))
-            }
-            cursor = page["nextCursor"]?.asString
-            if cursor == nil { break }
-        }
-        return out
-    }
-
-    func readResource(uri: String, timeout: TimeInterval) async throws -> String {
-        try await ensureConnected(timeout: timeout)
-        let r = try await request("resources/read", ["uri": .string(uri)], timeout: timeout)
-        let parts = (r["contents"]?.asArray ?? []).map { c -> String in
-            if let text = c["text"]?.asString { return text }
-            return "[binary content omitted: \(c["mimeType"]?.asString ?? "unknown type")]"
-        }
-        return Self.capped(parts.joined(separator: "\n"))
-    }
-
-    func callTool(_ name: String, arguments: JSONObject) async throws -> MCPCallResult {
-        try await ensureConnected(timeout: min(config.timeoutSeconds, 30))   // Restarts the server if it died.
-        let r = try await request("tools/call", ["name": .string(name), "arguments": .object(arguments)], timeout: config.timeoutSeconds)
-        var parts: [String] = []
-        for block in r["content"]?.asArray ?? [] {
-            switch block["type"]?.asString {
-            case "text": parts.append(block["text"]?.asString ?? "")
-            case "image": parts.append("[image omitted]")
-            case "audio": parts.append("[audio omitted]")
-            case "resource": parts.append(block["resource"]?["text"]?.asString ?? "[resource: \(block["resource"]?["uri"]?.asString ?? "?")]")
-            case "resource_link": parts.append("[link: \(block["uri"]?.asString ?? "?")]")
-            default: break
-            }
-        }
-        if parts.isEmpty, let structured = r["structuredContent"], !structured.isNull { parts.append(structured.jsonText) }
-        return MCPCallResult(text: Self.capped(parts.joined(separator: "\n")), isError: r["isError"]?.asBool == true)
-    }
-
-    static func capped(_ text: String) -> String {
-        text.count > maxOutputCharacters ? String(text.prefix(maxOutputCharacters)) + "\n[output cut at \(maxOutputCharacters) characters]" : text
-    }
-
-    // MARK: JSON-RPC
-
-    private func send(_ message: JSONValue) throws {
-        guard let transport else { throw MCPClientError.closed("") }
-        try transport.send(message.jsonText)
-    }
-
-    private func request(_ method: String, _ params: JSONObject, timeout: TimeInterval) async throws -> JSONValue {
-        guard transport != nil else { throw MCPClientError.closed("") }
-        let id = nextID
-        nextID += 1
-        let message: JSONValue = ["jsonrpc": "2.0", "id": .int(id), "method": .string(method), "params": .object(params)]
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
-            let timer = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(0.05, timeout) * 1_000_000_000))
-                if !Task.isCancelled { await self?.expire(id, method: method, seconds: timeout) }
-            }
-            pending[id] = Pending(continuation: continuation, timeout: timer)
-            do { try send(message) } catch { resolve(id, .failure(error)) }
-        }
-    }
-
-    private func resolve(_ id: Int, _ result: Result<JSONValue, Error>) {
-        guard let p = pending.removeValue(forKey: id) else { return }
-        p.timeout.cancel()
-        p.continuation.resume(with: result)
-    }
-
-    private func expire(_ id: Int, method: String, seconds: Double) {
-        resolve(id, .failure(MCPClientError.timeout(method: method, seconds: seconds)))
-    }
-
-    private func failAll(_ error: Error) {
-        for id in Array(pending.keys) { resolve(id, .failure(error)) }
-    }
-
-    private func transportClosed(_ t: MCPTransport) {
-        guard transport === t else { return }     // Ignore a transport that was already replaced.
-        transport = nil
-        ready = false
-        failAll(MCPClientError.closed(t.diagnostics))
-    }
-
-    private func receive(_ line: String) {
-        guard let message = JSONValue(jsonText: line), case .object(let o) = message else { return }
-        let method = o["method"]?.asString
-        if let method {
-            if let id = o["id"] {
-                // Server-to-client request: only `ping` applies to a client with no capabilities.
-                let reply: JSONValue = method == "ping"
-                    ? ["jsonrpc": "2.0", "id": id, "result": [:]]
-                    : ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("Method not found: \(method)")]]
-                try? send(reply)
-            } else if method == "notifications/tools/list_changed" { toolsChanged = true }
-            return
-        }
-        guard let id = o["id"]?.asInt else { return }
-        if let error = o["error"] {
-            resolve(id, .failure(MCPClientError.rpc(code: error["code"]?.asInt ?? -1, message: error["message"]?.asString ?? "unknown error")))
-        } else {
-            resolve(id, .success(o["result"] ?? .null))
-        }
-    }
 }

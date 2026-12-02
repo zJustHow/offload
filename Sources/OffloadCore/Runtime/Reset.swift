@@ -9,7 +9,8 @@ public enum Reset {
         /// next run rebuilds them.
         public static let index = Options(rawValue: 1 << 0)
         public static let settings = Options(rawValue: 1 << 1)
-        /// API keys and the Google sign-in stored in the Keychain (the accounts in `keychainAccounts`).
+        /// API keys, the Google sign-in and connected apps' sign-ins stored in the Keychain (the accounts in
+        /// `keychainAccounts`, and those the connected apps' settings name).
         public static let secrets = Options(rawValue: 1 << 3)
         public static let schedule = Options(rawValue: 1 << 4)
         public static let logs = Options(rawValue: 1 << 5)
@@ -17,7 +18,8 @@ public enum Reset {
     }
 
     static let keychainAccounts = ["google-oauth", "triage-app", "knowledge-app", "assistant-app", "embedding",
-                                   "triage-openai", "knowledge-openai", "assistant-openai", "triage-anthropic", "knowledge-anthropic", "assistant-anthropic"]
+                                   "triage-openai", "knowledge-openai", "assistant-openai", "triage-anthropic", "knowledge-anthropic", "assistant-anthropic",
+                                   MCPTokenStore.account]
 
     public static func perform(
         _ options: Options, paths: AppPaths,
@@ -25,12 +27,14 @@ public enum Reset {
         removeSecret: (String) -> Void = { Keychain.delete(account: $0) }
     ) throws {
         let fm = FileManager.default
+        // Read before the settings go: connected apps name their own Keychain items (`keychain:<account>`).
+        let appSecrets = options.contains(.secrets) ? ((try? paths.loadConfig())?.mcpServers.flatMap(MCPSecrets.accounts(in:)) ?? []) : []
         if options.contains(.index) {
             for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: paths.database.path + suffix) }
             for name in ["gmail-metadata.json", "history.jsonl", paths.writingStyle.lastPathComponent] { try? fm.removeItem(at: paths.support.appendingPathComponent(name)) }
         }
         if options.contains(.settings) { try? fm.removeItem(at: paths.config) }
-        if options.contains(.secrets) { keychainAccounts.forEach(removeSecret) }
+        if options.contains(.secrets) { (keychainAccounts + appSecrets).forEach(removeSecret) }
         if options.contains(.schedule) { try removeSchedule() }
         if options.contains(.logs) { try? fm.removeItem(at: paths.logs) }
     }
