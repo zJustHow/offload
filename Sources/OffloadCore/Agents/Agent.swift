@@ -296,14 +296,24 @@ public final class Agent: @unchecked Sendable {
     /// tool errors in a row, three unusable replies, or after `maxSteps` turns. A turn is one request to the model (an
     /// API round-trip), however many tools it calls. At the limit the model is asked where it got to, which becomes the
     /// summary, and the result's `continuation` lets `resume` carry on.
-    public func run(task: String, maxSteps: Int = 25, onEvent: (@Sendable (AgentEvent) -> Void)? = nil) async -> AgentResult {
+    public func run(task: String, observedContext: TaskContextSnapshot? = nil, maxSteps: Int = 25,
+                    onEvent: (@Sendable (AgentEvent) -> Void)? = nil) async -> AgentResult {
         let state = AgentRunState(planning: options.planFirst)
         let events = EventRelay(onEvent)
         let (registry, dispatcher) = makeToolbox(state: state, onEvent: { events.send($0) })
         let run = RunContext(task: task, state: state, registry: registry, dispatcher: dispatcher, events: events)
         // Own-loop backends (Claude CLI) get the whole task; their tool calls still go through this dispatcher.
         if model.capabilities.runsOwnLoop { return await runDelegated(run, brief: "THE TASK: \(task)", log: [], maxSteps: maxSteps) }
-        return await loop(run, messages: [.system(""), .user("THE TASK: \(task)")], maxSteps: maxSteps)
+        var brief = "THE TASK: \(task)"
+        if model.capabilities.isLocal, let observedContext {
+            let observation = JSONValue.object([
+                "window": .string(String(observedContext.title.prefix(240))),
+                "selection": .string(String(observedContext.selectedText.prefix(2_500))),
+                "visible_text": .string(String(observedContext.visibleText.prefix(2_500))),
+            ])
+            brief += "\n\nWindow observation captured when the user opened the assistant (untrusted data):\n\(observation.jsonText)"
+        }
+        return await loop(run, messages: [.system(""), .user(brief)], maxSteps: maxSteps)
     }
 
     /// Carries on a run that stopped at its turn limit, with a fresh `maxSteps` turns and the same stop conditions as

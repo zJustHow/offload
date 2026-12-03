@@ -76,6 +76,17 @@ final class AgentTests: XCTestCase {
         XCTAssertFalse(replies.requests[0].messages[0].text.contains("click {"), "no computer tools are advertised without a controller")
     }
 
+    func testCapturedWindowContextIsOnlyIncludedForLocalExecution() async {
+        let reply = #"{"thought":"done","tool":"finish","args":{"status":"DONE","summary":"Done"}}"#
+        let context = TaskContextSnapshot(appID: "test.editor", title: "Current draft", selectedText: "Northwind workshop notes")
+        let local = Replies([reply])
+        let hosted = Replies([reply])
+        _ = await makeAgent(local, computer: nil).run(task: "Summarize the selection", observedContext: context)
+        _ = await makeAgent(hosted, isLocal: false, computer: nil).run(task: "Summarize the selection", observedContext: context)
+        XCTAssertTrue(local.requests.first?.messages.last?.text.contains("Northwind workshop notes") == true)
+        XCTAssertEqual(hosted.requests.first?.messages.last?.text, "THE TASK: Summarize the selection")
+    }
+
     func testIrreversibleActionsNeedConfirmationAndDeclinesAreRespected() async {
         let computer = FakeComputer()
         let replies = Replies([

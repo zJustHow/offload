@@ -103,38 +103,21 @@ enum Commands {
             if role == "intent" {
                 // Only a model on this Mac reads notifications and the screen; nothing else stands in for it.
                 guard profile.runsOnThisMac else {
-                    fail("the model that reads notifications and the screen must run on this Mac: --provider apple, ollama or lmstudio, or openai with a --base-url on localhost")
+                    fail("the model that suggests requests for notifications and the screen must run on this Mac: --provider apple, ollama or lmstudio, or openai with a --base-url on localhost")
                 }
                 cfg.intent = profile
-                out("Notifications and the screen are now read by \(profile.model ?? provider); answers and tasks keep the assistant's model.")
+                out("Requests for notifications and the screen are now suggested by \(profile.model ?? provider); answers and tasks keep the assistant's model.")
             } else { cfg.assistant = profile }
         case "embedding":
-            let usage = "usage: config embedding [--for episodes] --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin] | config embedding --for episodes --clear"
-            let forEpisodes: Bool
-            switch a.flags["for"] {
-            case nil: forEpisodes = false
-            case "episodes": forEpisodes = true
-            default: fail(usage)
+            guard a.flags["kind"] != nil else {
+                fail("usage: config embedding --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]")
             }
-            if forEpisodes, a.has("clear") {
-                cfg.episodeEmbedding = nil
-                try paths.save(cfg)
-                out("Earlier cases use the index's embedding again. Saved.")
-                return
-            }
-            guard a.flags["kind"] != nil else { fail(usage) }
             var p = embeddingProfile(a)
             if p.kind == .openaiCompatible, a.has("key-stdin"), let key = readLine(strippingNewline: true), !key.isEmpty {
-                let account = forEpisodes ? "episode-embedding" : "embedding"
-                try Keychain.set(key, account: account); p.keyAccount = account
+                try Keychain.set(key, account: "embedding"); p.keyAccount = "embedding"
             }
-            if forEpisodes {
-                cfg.episodeEmbedding = p
-                out("Earlier notification and screen cases will be embedded with it as the next prediction runs; the index is unchanged.")
-            } else {
-                cfg.embedding = p
-                out("Embedding changed. Existing vectors belong to the old embedder; run `offload reset --yes` and a new cycle to re-index.")
-            }
+            cfg.embedding = p
+            out("Embedding changed. Existing vectors belong to the old embedder; run `offload reset --yes` and a new cycle to re-index.")
         default: fail("unknown config command")
         }
         try paths.save(cfg)

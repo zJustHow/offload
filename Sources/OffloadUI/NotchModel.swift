@@ -47,7 +47,10 @@ public final class NotchModel: ObservableObject {
     public struct Suggestion: Equatable, Sendable {
         public var label: String
         public var input: String
-        public init(_ label: String, input: String? = nil) { self.label = label; self.input = input ?? label }
+        public var candidateID: String?
+        public init(_ label: String, input: String? = nil, candidateID: String? = nil) {
+            self.label = label; self.input = input ?? label; self.candidateID = candidateID
+        }
     }
     /// How a shown prompt ended. A prompt displaced before the user could answer has no outcome.
     public enum PromptOutcome: Sendable { case accepted, dismissed, expired }
@@ -110,6 +113,7 @@ public final class NotchModel: ObservableObject {
 
     /// Called with the submitted text; the app runs the request.
     public var onSubmit: ((String) -> Void)?
+    public var onSuggestionSelected: ((Suggestion) -> Void)?
     public var onStop: (() -> Void)?
     /// Called when the user has a task that stopped at its turn limit carry on; the app resumes it.
     public var onContinue: (() -> Void)?
@@ -209,7 +213,9 @@ public final class NotchModel: ObservableObject {
     /// Puts a suggestion's text in the field, in place of what it held.
     public func useSuggestion(_ suggestion: Suggestion) {
         guard phase == .input else { return }
+        if suggestion.candidateID != nil, !suggestions.contains(suggestion) { return }
         input = suggestion.input
+        onSuggestionSelected?(suggestion)
     }
 
     /// The suggestions to draw: those whose text is not already in the field, at most `maxSuggestions`.
@@ -449,13 +455,15 @@ public final class NotchModel: ObservableObject {
     // MARK: Prompts
 
     /// Queues a prompt to show when the surface is hidden. One with the same `group` as a shown or queued prompt
-    /// updates it instead; beyond `maxQueuedPrompts` new prompts are dropped without an outcome.
+    /// updates it instead (its detail, task and suggestions); beyond `maxQueuedPrompts` new prompts are dropped without
+    /// an outcome.
     public func offer(_ new: Prompt) {
         if var shown = prompt, shown.group == new.group {
-            shown.detail = new.detail; shown.task = new.task; prompt = shown; return
+            shown.detail = new.detail; shown.task = new.task; shown.suggestions = new.suggestions; prompt = shown; return
         }
         if let i = promptQueue.firstIndex(where: { $0.group == new.group }) {
-            promptQueue[i].detail = new.detail; promptQueue[i].task = new.task; return
+            promptQueue[i].detail = new.detail; promptQueue[i].task = new.task; promptQueue[i].suggestions = new.suggestions
+            return
         }
         guard promptQueue.count < Self.maxQueuedPrompts else { return }
         promptQueue.append(new)

@@ -203,7 +203,8 @@ extension Commands {
             for e in try rt.store.episodes(limit: limit) {
                 let score = e.score.map { String(format: " p=%.2f", $0) } ?? ""
                 out("\(f.string(from: e.createdAt))  \(e.origin.padding(toLength: 12, withPad: " ", startingAt: 0)) \(e.outcome.rawValue.padding(toLength: 15, withPad: " ", startingAt: 0)) \(e.app)  \(e.origin == "instruction" ? String((e.action ?? "").prefix(60)) : (e.proposed ?? ""))\(score)")
-                // Detail line: the rules' verdict, the recognized intent, the predicted task, and whether it was kept.
+                // Detail line: the rules' verdict, and for older notifications the recognized intent, the predicted task,
+                // and whether it was kept.
                 var parts: [String] = []
                 if let v = e.verdict { parts.append("rules: \(v)") }
                 if let i = e.intent { parts.append("intent: \(i)") }
@@ -235,101 +236,7 @@ extension Commands {
                 }
                 out()
             }
-        case "eval":
-            // Replays the log: for each request sent about a notification or screen, what the earlier cases would have
-            // suggested (no model is called), beside what the language model predicted at the time.
-            let usage = "usage: episodes eval [--origin notification|screen] [--ranker hand|learned] [--show N]"
-            let origin = a.flags["origin"]
-            if let origin, !["notification", "screen"].contains(origin) { fail(usage) }
-            let ranking: IntentRetriever.Ranking
-            switch a.flags["ranker"] {
-            case nil: ranking = .stored
-            case "hand": ranking = .handSet
-            case "learned":
-                // The last learned weights, even ones not in use, to compare.
-                guard let learned = try rt.store.learnedRanker(), learned.embedder == rt.episodeEmbedder.name, learned.pairs > 0 else {
-                    fail("No learned weights for \(rt.episodeEmbedder.name) yet. Run: offload episodes learn")
-                }
-                ranking = .learned(learned)
-            default: fail(usage)
-            }
-            let show = a.flags["show"].flatMap(Int.init) ?? 0
-            let report = try await IntentPredictionEval.run(store: rt.store, embedder: rt.episodeEmbedder, origin: origin, ranking: ranking, samples: show)
-            out("embedder       : \(rt.episodeEmbedder.name)")
-            out(IntentPredictionEval.format(report))
-            for s in report.samples {
-                out()
-                out("[\(s.origin)] sent      : \"\(s.sent.prefix(100))\"")
-                out("  suggested   : " + (s.suggested.isEmpty ? "(nothing)" : s.suggested.map { "\"\($0.prefix(60))\"" }.joined(separator: " | ")) + (s.confident ? "  (confident)" : ""))
-                if let m = s.model, !m.isEmpty { out("  model said  : \"\(m.prefix(100))\"") }
-            }
-        case "learn":
-            // Learns how earlier cases are weighed from the replayed log, and says whether the result is used.
-            let r = try await IntentRanker.train(store: rt.store, embedder: rt.episodeEmbedder)
-            out("embedder  : \(r.embedder)")
-            out("requests  : \(r.cases) replayed, \(r.pairs) pairs, \(r.matches) where the earlier request was the same one")
-            if r.pairs > 0 {
-                out("weights   : " + zip(LearnedRanker.featureNames, r.weights).map { String(format: "%@ %+.2f", $0, $1) }.joined(separator: ", ")
-                    + String(format: ", bias %+.2f", r.bias))
-            }
-            if r.check.heldOut > 0 {
-                let k = r.check
-                out("checked   : the newest \(k.heldOut) requests, with weights learned without them")
-                out("            right first: learned \(k.learnedRight), hand-set \(k.handRight)")
-                out("            confident: learned \(k.learnedConfident) (\(k.learnedConfidentWrong) wrong), hand-set \(k.handConfident) (\(k.handConfidentWrong) wrong)")
-            }
-            out("verdict   : \(r.active ? "the learned weights are used" : "the hand-set weights stay") (\(r.reason))")
-        case "compare":
-            // Replays one log with the embedder in use and another, both with the hand-set weights (learned ones are tied
-            // to the embedder they were trained on). The other's vectors stay until the nightly cycle prunes them.
-            guard a.flags["kind"] != nil else {
-                fail("usage: episodes compare --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--synthetic] [--show N]")
-            }
-            let candidate: Embedder
-            do { candidate = try Runtime.makeEmbedder(embeddingProfile(a)) } catch { fail("cannot use that embedder: \(error)") }
-            let synthetic = a.has("synthetic")
-            let store = synthetic ? try IntentPredictionEval.syntheticStore() : rt.store
-            out(synthetic ? "log            : a bundled set of English and Chinese notifications (not yours)" : "log            : yours")
-            let show = a.flags["show"].flatMap(Int.init) ?? 0
-            for (label, embedder) in [("in use", rt.episodeEmbedder), ("candidate", candidate)] {
-                out()
-                out("== \(label): \(embedder.name)")
-                let started = Date()
-                do {
-                    let report = try await IntentPredictionEval.run(store: store, embedder: embedder, ranking: .handSet, samples: show)
-                    out(IntentPredictionEval.format(report))
-                    for s in report.samples {
-                        out("  sent \"\(s.sent.prefix(60))\" -> " + (s.suggested.first.map { "\"\($0.prefix(60))\"" } ?? "(nothing)") + (s.confident ? "  (confident)" : ""))
-                    }
-                    out(String(format: "(embedding and replay took %.1f s)", Date().timeIntervalSince(started)))
-                } catch { out("failed: \(error)") }
-            }
-        case "presets":
-            // Scores the bundled screens and notifications against the common requests (`IntentPreset`), with the
-            // embedder in use or another (`--kind`).
-            let embedder: Embedder
-            if a.flags["kind"] != nil {
-                do { embedder = try Runtime.makeEmbedder(embeddingProfile(a)) } catch { fail("cannot use that embedder: \(error)") }
-            } else { embedder = rt.episodeEmbedder }
-            out("embedder       : \(embedder.name)")
-            // --weights floor,full,dense,words,app,min tries other weights (`IntentPreset.Weights`).
-            var weights = IntentPreset.Weights()
-            if let w = a.flags["weights"]?.split(separator: ",").compactMap({ Double($0) }), w.count == 6 {
-                (weights.denseFloor, weights.denseFull, weights.denseWeight, weights.keywordWeight, weights.appWeight, weights.minScore) = (w[0], w[1], w[2], w[3], w[4], w[5])
-            }
-            let report = try await IntentPresetEval.run(embedder: embedder, weights: weights)
-            out(IntentPresetEval.format(report))
-            if a.has("show") {
-                for r in report.results {
-                    let mark = r.offered == r.testCase.expected ? "ok " : "-- "
-                    let top = r.matches.prefix(2).map { m in
-                        String(format: "%@ %.2f (cos %@, words %d%@)", m.preset, m.score, m.cosine.map { String(format: "%.2f", $0) } ?? "-", m.keywords, m.app ? ", app" : "")
-                    }.joined(separator: "  |  ")
-                    let first = r.testCase.text.split(separator: "\n").dropFirst(r.testCase.origin == "screen" ? 0 : 1).first.map { String($0.prefix(28)) } ?? ""
-                    out("\(mark)\(r.testCase.origin.prefix(6)) want \(r.testCase.expected ?? "none") got \(r.offered ?? "none")  [\(first)]  \(top)")
-                }
-            }
-        default: fail("usage: episodes [stats | list [--limit N] | runs [--limit N] | run <id> | eval [--origin notification|screen] [--ranker hand|learned] [--show N] | learn | compare --kind K [--model M] [--base-url U] [--synthetic] | presets [--kind K] [--show]]")
+        default: fail("usage: episodes [stats | list [--limit N] | runs [--limit N] | run <id>]")
         }
     }
 }

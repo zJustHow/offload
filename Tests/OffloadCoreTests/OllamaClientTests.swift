@@ -64,9 +64,8 @@ final class OllamaClientTests: XCTestCase {
         do { try await refused.pull("x") { _ in }; XCTFail() } catch { XCTAssertTrue("\(error)".contains("404"), "\(error)") }
     }
 
-    func testTheSuggestionsCoverBothJobs() {
-        XCTAssertEqual(Set(RecommendedLocalModel.all.map(\.role)), [.intent, .episodeEmbedding])
-        for s in RecommendedLocalModel.all where s.role == .episodeEmbedding { XCTAssertTrue(OllamaClient.isEmbeddingModel(s.id), s.id) }
-        for s in RecommendedLocalModel.all where s.role == .intent { XCTAssertFalse(OllamaClient.isEmbeddingModel(s.id), s.id) }
+    func testTheSuggestedModelIsOneThatWrites() {
+        XCTAssertFalse(RecommendedLocalModel.all.isEmpty)
+        for s in RecommendedLocalModel.all { XCTAssertFalse(OllamaClient.isEmbeddingModel(s.id), s.id) }
     }
 }

@@ -30,11 +30,8 @@ public final class Runtime: @unchecked Sendable {
     public let config: OffloadConfig
     public let store: KnowledgeStore
     public let embedder: Embedder
-    /// Embeds what earlier notification and screen cases said (`IntentRetriever`): `config.episodeEmbedding`, or `embedder`.
-    public let episodeEmbedder: Embedder
-    /// The model on this Mac that reads notifications and the screen (`IntentRecognizer`), or nil when none is set, it
-    /// cannot be built, or it does not run on this Mac (`ModelProfile.runsOnThisMac`). Nothing stands in for it: without
-    /// it, double taps and notification offers are off.
+    /// The model on this Mac for notification offers and screen task predictions. Without one, the screen-help input
+    /// can still offer suggestions from the selection and local history.
     public let intentModel: LanguageModel?
     /// The configured model (redacting when hosted), used by the assistant's own runs.
     public let baseAssistantModel: LanguageModel
@@ -97,35 +94,27 @@ public final class Runtime: @unchecked Sendable {
             notes.append("Embedding model unavailable; using the built-in one")
             self.embedder = AppleContextualEmbedder()
         }
-        // An intent model that is not on this Mac or cannot be built is not used, and nothing stands in for it; an
-        // episode embedder that cannot be built falls back to the index's. On Ollama, either starts it when a request
-        // finds it down (that request fails; `IntentRetriever.predict` then ranks by words).
+        // An intent model that is not on this Mac or cannot be built is not used, and nothing stands in for it. On
+        // Ollama, it starts Ollama when a request finds it down (that request fails; suggestions then come from the
+        // selection and earlier requests).
         let launcher = cfg.startOllama ? OllamaLauncher.shared : nil
         if let p = cfg.intent {
             if !p.runsOnThisMac {
-                notes.append("The model set to read notifications and the screen (\(p.model ?? p.provider.rawValue)) does not run on this Mac, so it is not used: double taps and notification offers are off until one that does is set")
+                notes.append("The intent model (\(p.model ?? p.provider.rawValue)) does not run on this Mac. Until a local model is set, screen help uses local matching and notification offers are off.")
                 self.intentModel = nil
             } else {
                 do {
                     let model = try Self.makeModel(p)
                     self.intentModel = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingModel(inner: model, launcher: $0) : model } ?? model
                 } catch {
-                    notes.append("Intent model unavailable (\(error)); double taps and notification offers are off until it works")
+                    notes.append("Intent model unavailable (\(error)). Screen help uses local matching and notification offers are off.")
                     self.intentModel = nil
                 }
             }
         } else { self.intentModel = nil }
-        if let p = cfg.episodeEmbedding {
-            if let e = try? Self.makeEmbedder(p) {
-                self.episodeEmbedder = launcher.map { OllamaClient.serves(p.baseURL) ? OllamaStartingEmbedder(inner: e, launcher: $0) : e } ?? e
-            } else {
-                notes.append("Embedding model for earlier cases unavailable; using the index's")
-                self.episodeEmbedder = self.embedder
-            }
-        } else { self.episodeEmbedder = self.embedder }
         self.fallbackNotes = notes
         self.startsOllama = cfg.startOllama
-            && ([cfg.intent?.baseURL, cfg.episodeEmbedding?.baseURL, cfg.embedding.baseURL].contains { OllamaClient.serves($0) }
+            && ([cfg.intent?.baseURL, cfg.embedding.baseURL].contains { OllamaClient.serves($0) }
                 || (cfg.assistant.provider == .openaiCompatible && OllamaClient.serves(cfg.assistant.baseURL)))
         self.indexer = Indexer(store: store, embedder: embedder)
         self.history = CycleHistory(url: paths.support.appendingPathComponent("history.jsonl"))
@@ -258,14 +247,6 @@ public final class Runtime: @unchecked Sendable {
         tracker.update { $0.source = nil; $0.currentTitle = nil; $0.done = 0; $0.total = 0 }
         emit(.embedding, "Indexing")
         do { report.vectorsStored = try await indexer.embedPending() } catch { report.warnings.append("indexing failed: \(error)") }
-        // Re-learns how earlier cases are weighed when predicting a request, from the user's answers, on this Mac; the
-        // learned weights are used only if they beat the hand-set ones on the newest requests. Vectors left by other
-        // embedders (an earlier setting, `offload episodes compare`) go.
-        if !Task.isCancelled {
-            _ = try? store.pruneEpisodeVectors(keeping: episodeEmbedder.name)
-            do { try await IntentRanker.train(store: store, embedder: episodeEmbedder) } catch { report.warnings.append("learning from your answers failed: \(error)") }
-        }
-
         tracker.update { $0.done = 0; $0.total = 0 }
         if !skipProactive, !Task.isCancelled {
             emit(.suggestions, "Preparing suggestions")

@@ -93,8 +93,14 @@ private struct GeneralTab: View {
             Section {
                 Toggle("Open Offload when I log in", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
                 Toggle("Help with what is on screen with a double-tap of the right ⌘ key", isOn: $model.doubleTapEnabled)
-                note("Reads the message on your screen and pastes an unsent draft in your voice. Needs Screen Recording, Accessibility, and a model on this Mac to read the screen.")
-                if model.doubleTapEnabled && !model.intentModelReady { NeedsLocalModel(model: model, what: "A double tap only says so") }
+                note("Opens the assistant and offers requests about your selection or focused window. Accessibility provides the text. Screen Recording can help when the window provides no readable text.")
+                if model.doubleTapEnabled {
+                    if !ComputerPermissions.accessibility {
+                        Button("Request Accessibility access") { ComputerPermissions.requestAccessibility() }
+                    }
+                    Toggle("Learn from my screen-help requests", isOn: $model.assistantContextHistory)
+                    note("Keeps redacted context, suggestions, and responses on this Mac to improve later suggestions. Turning this off stops collecting and using this history.")
+                }
             }
             Section("Ask from anywhere") {
                 LabeledContent("Open the assistant") { Text("Click the notch, or press ⌘⇧Space").foregroundStyle(.secondary) }
@@ -288,18 +294,19 @@ private struct NotificationAppRows: View {
             }
             note("The notch asks whether you want a hand: \"Help me\" opens the assistant with the notification as the task, for you to change before you send it; \"Not now\" closes it. What you choose teaches Offload which senders are worth asking about.")
             Toggle("Decide for me when it is sure (experimental)", isOn: Binding(get: { model.notificationLearned }, set: { model.setNotificationLearned($0) }))
-            note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure and leaves the rest to the model; a few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
+            note("Offload learns from your answers on this Mac, from codes for the words, the sender and the app, never from what was said. After about 20 answers (at least 3 accepted and 3 turned down) it can tell which offers you tend to take. Switched on, it decides by itself when it is quite sure; otherwise every notification the rules let through is offered. A few of the offers it would skip are shown anyway, so it keeps learning. Off, it only keeps its guesses for checking.")
             Toggle("Use what I asked for before", isOn: Binding(get: { model.notificationHistory }, set: { model.setNotificationHistory($0) }))
-            note("When a notification comes in, the model is also shown a few earlier cases that bear on it: whether you took up offers about this sender, and what you asked the assistant for about the same thing, in your words. It then words the task the way you would. It all stays on this Mac, as does Offload's own suggestion of what you might ask from those cases.")
+            note("When you accept an offer, Offload keeps the redacted notification, the requests it suggested and what you sent, on this Mac. Later offers are suggested with the closest of your earlier requests in mind, worded the way you would. Off, it stops keeping and using them.")
             if !model.notificationLiveApps.isEmpty && !model.intentModelReady {
-                NeedsLocalModel(model: model, what: "Notifications from the apps you switched on are read and logged, but none is offered")
+                NeedsLocalModel(model: model, what: "Offers open with the notification and few or no suggested requests")
             }
         }
         .onAppear { model.refreshNotificationApps() }
     }
 }
 
-/// Says that a feature is off because no model on this Mac reads notifications and the screen, with a way to choose one.
+/// Says that suggestions are limited because no model on this Mac reads notifications and the screen, with a way to
+/// choose one.
 private struct NeedsLocalModel: View {
     @ObservedObject var model: AppModel
     /// What happens meanwhile, as the start of a sentence.
@@ -376,8 +383,8 @@ private struct ModelsTab: View {
     }
 }
 
-/// Small models on this Mac through Ollama: get Ollama, download the suggested models, choose which reads
-/// notifications and which finds earlier cases, and compare an embedder with the one in use before choosing it.
+/// Small models on this Mac through Ollama: get Ollama, download the suggested model, and choose which one suggests
+/// requests for notifications and the screen.
 private struct LocalModelsSection: View {
     @ObservedObject var local: LocalModelsModel
     @ObservedObject var app: AppModel
@@ -396,7 +403,7 @@ private struct LocalModelsSection: View {
                     Button("Check again") { Task { await local.refresh() } }
                 }
             case .notRunning:
-                note("Small models can run on this Mac through Ollama, a free app. Double taps and notification offers need one to read the screen and notifications, here and nowhere else; an embedding model finds earlier cases across Chinese and English.")
+                note("Small models can run on this Mac through Ollama, a free app. A local model suggests what you will likely ask about the screen and your notifications.")
                 HStack {
                     Button("Get Ollama") { NSWorkspace.shared.open(OllamaClient.downloadPage) }
                     Button("Check again") { Task { await local.refresh() } }
@@ -405,19 +412,14 @@ private struct LocalModelsSection: View {
                 Text("Ollama \(version) is running.").font(.callout).foregroundStyle(.secondary)
                 ForEach(RecommendedLocalModel.all) { suggestion in row(suggestion) }
                 Picker("Reads notifications and the screen", selection: Binding(get: { app.localIntentModel }, set: { app.setIntentModel($0) })) {
-                    Text("None (double taps and offers off)").tag(String?.none)
+                    Text("None (suggestions from earlier requests only)").tag(String?.none)
                     ForEach(Self.options(local.chatModels, current: app.localIntentModel), id: \.self) { Text($0).tag(String?.some($0)) }
                 }
-                note("Double taps and notification offers need a model here: the assistant's model never reads notifications or the screen. It answers in a second or two and keeps them on this Mac. Answers and tasks keep the assistant's model.")
-                Picker("Finds earlier cases", selection: Binding(get: { app.localEpisodeEmbedder }, set: { app.setEpisodeEmbedder($0) })) {
-                    Text("The index's (built in)").tag(String?.none)
-                    ForEach(Self.options(local.embeddingModels, current: app.localEpisodeEmbedder), id: \.self) { Text($0).tag(String?.some($0)) }
-                }
-                comparison
+                note("Screen and notification suggestions use this local model. Your assistant model handles the requests you send.")
             }
-            if app.localIntentModel != nil || app.localEpisodeEmbedder != nil {
+            if app.localIntentModel != nil {
                 Toggle("Start Ollama when Offload needs it", isOn: Binding(get: { app.config.startOllama }, set: { app.setStartOllama($0) }))
-                note("When Offload opens, and when a request finds it stopped. While it isn't running, notifications are not offered, a double tap says it can't reach the model, and earlier cases are found by their words.")
+                note("When Offload opens, and when a request finds it stopped. While it isn't running, suggestions come only from your selection and earlier requests.")
             }
         }
         .task { await local.refresh() }
@@ -448,29 +450,6 @@ private struct LocalModelsSection: View {
                 }
             } else {
                 Button("Download (\(suggestion.download))") { local.download(suggestion.id) }
-            }
-        }
-    }
-
-    /// Comparing a downloaded embedder with the one in use, and its result.
-    @ViewBuilder private var comparison: some View {
-        if let name = local.comparing {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("Comparing \(name) with the one in use…").font(.caption).foregroundStyle(.secondary)
-            }
-        } else {
-            if let c = local.comparison {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(c.candidate) against the one in use").font(.caption.weight(.semibold))
-                    ForEach(c.lines, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                    if app.localEpisodeEmbedder != c.candidate { Button("Use \(c.candidate)") { app.setEpisodeEmbedder(c.candidate) } }
-                }
-            }
-            if let candidate = local.embeddingModels.first(where: { $0 != app.localEpisodeEmbedder }) {
-                Button(local.comparison?.candidate == candidate ? "Compare again" : "Compare \(candidate) with the one in use") {
-                    local.compare(candidate, runtime: app.runtime)
-                }
             }
         }
     }

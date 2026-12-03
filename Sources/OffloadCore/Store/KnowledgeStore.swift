@@ -28,9 +28,11 @@ public final class KnowledgeStore: @unchecked Sendable {
         }
         try ensureEpisodeTables()
         try ensureIntentColumns()
-        try ensureRetrievalTables()
+        try dropRetrievalTables()
         try pruneEpisodeContext()
         try ensureRunTables()
+        try ensureTaskPredictionTables()
+        try pruneTaskPredictionContexts()
     }
 
     public convenience init(path: String) throws { try self.init(db: Database(path: path)) }

@@ -150,126 +150,57 @@ How to read this honestly:
   backstops apply even under an explicit `allow` rule. `open_source` only opens
   files Offload indexed; `open_url` allows http(s)/mailto only. What runs, asks or is refused is decided by
   the tool layer, not by the loop (§13).
-* **Notification intent** (`IntentRecognizer`): after the rules and the personal model, the intent model reads
-  one notification and answers `{"help","kind","summary","task"}`. That model must run on this Mac
-  (`Runtime.intentModel`, `ModelProfile.runsOnThisMac`: the built-in one, or a server on localhost); the assistant's
-  never stands in for it. Without one the monitor still reads and logs notifications, but offers nothing
-  (`NotificationMonitor.init(runtime:)` drops `onIntervene`); one that cannot be reached offers nothing either
-  (`skip: model unavailable`), while one that answers badly or late still lets the rules' offer through; `task` is what the user would likely ask for, put
-  in the input when they accept. History is added **selectively** (after IntPro, arXiv 2603.03325): `intentHistory`
-  returns at most four cases that bear on this notification (same sender first, then requests the user sent sharing
-  its words by salted-hash match (typed ones, accepted offers' and double taps' alike; a case already shown as the same
-  sender or app is not repeated), then the same app) and none otherwise, so the prompt is unchanged when nothing is
-  relevant. A case is what was offered, what the user answered, what they asked for and, while it is kept, what the
-  notification said (`it said: "…"`, its first 240 characters). What an accepted offer led to is written back as its `action` (the notification text the input
-  carried is cut off first), and `task_kept` says whether they sent the predicted task as it was, to measure the
-  predictions. When the recognizer gives no `task` (or did not run, for an offer the personal model made), the offer
-  carries only the notification text and the user writes the request; no phrase is made up in its place. History is on by default, since only a model on this Mac reads notifications (Settings: "Use what I asked for before").
-* **What each step decided** has its own column on the episode, so a later step no longer overwrites an earlier one:
-  `verdict` is what the rules said (`intervene`, `digest`, `ignore`) and is never replaced; `intent` is the recognizer's
-  kind of help, or `none`; `predicted` is the task it predicted (redacted, at most 400 characters); `task_kept` is 1 or 0
-  once an accepted offer's task is sent. `proposed` still moves on as before (`offer: reply`, `skip: learned`…). Rows
-  from before the columns are filled in once from `proposed` (marker `episodes.intent-columns`); their predicted tasks
-  were never kept. The predicted task is the model's wording of what the user would ask, so it can carry a name or a
-  subject from the notification: it is kept like the user's own requests (`action`), redacted.
-* **Context** (`episodes.context`): what a case was decided on, so history can show it beside the answer. For a
-  notification that passed the rules, its sender, subtitle and first 600 characters of text; one the rules skipped
-  (a one-time code among them) keeps none. For a double tap, the end of the screen text it read (2,500 characters).
-  Redacted by `PIIScan` like every other column, never the screenshot, and cleared after 180 days
-  (`contextRetention`, at each start of the store) while the rest of the row stays; resetting the index deletes it
-  with the database. It is sent to a model only inside history, so the history setting governs it, and only to the
-  intent model, which is on this Mac. Rows from before the column have none.
-* **Screen intent** (`IntentRecognizer.recognize(screen:)`): it needs the intent model; without one the double tap
-  only says so in the notch and reads nothing. Otherwise the double-⌘ hotkey photographs the screen (without
-  Offload's windows), reads it by OCR, and asks the same recognizer, with its own instructions (`screenSystem`: the
-  user asked for help, so the question is what with), what the user most likely wants. The OCR text is cleaned like a
-  notification's and its tail kept (2,500 characters); the screenshot goes only to a model with `vision`, as the
-  reply drafter's does. The notch opens at once on the steps, with Stop ("Looking at your screen", "Working out what
-  you need"; the intent model is sent no tools). Nothing is done on the recognizer's word
-  alone: the input then opens with the predicted `task` to change, send or close. Whatever is sent goes to the
-  assistant, like any notch request, whatever kind the recognizer named (a reply is written by the agent into the
-  app's field, and sending it is asked about). Nothing found, or no answer, opens the input empty; so does an answer
-  with no `task` (no phrase is made up in its place); a model that cannot be reached ends the double tap with that
-  said, unless an early task from earlier cases is already in the input. Stop cancels the model call and ends the
-  model's program. The time limit is 45 s. Each double tap is an episode (`origin = screen`,
-  `app` = the front app's bundle identifier) with the screen text as its context: sending the suggested task, changed
-  or not, accepts it (`task_kept` says which), closing it turns it down, and typing into an input that opened empty is
-  a `selfTask`. The request is the episode's `action` and the agent run is tied to it; no separate `instruction`
-  row is written. With history on, the recognizer sees up to three earlier answered double taps on the same app
-  (`screenHistory`): the end of what that screen said, what was suggested and what the user asked for.
-  The log gives each double tap's total and its parts (`PhaseClock`), in the order they ran: screenshot, OCR, earlier
-  cases (the prediction), then inside the recognizer similar cases, history and model; durations only. Before this it gave only the total, which
-  was 18–20 s on every first tap whatever the screen held, against 6.5 s for one tap again half a minute later. OCR
-  alone, measured outside the app on a 3024×1964 screen, takes 0.3–0.6 s.
-* **Similar cases** (`IntentRetriever`, after Smart Reply, arXiv 1705.00652): ranks what the user asked in earlier
-  cases like this one, with no model call (about 10 ms on `AppleContextualEmbedder`). It works on this Mac from the
-  log alone, like the personal model, so it runs whatever the history setting says; the setting governs only what
-  the model is shown. Its embedder is `config.episodeEmbedding`, or the index's
-  when unset (`Runtime.episodeEmbedder`), so trying a multilingual one re-embeds only the kept contexts. Settings →
-  Models → "Models on this Mac" (`LocalModelsModel`, `OllamaClient` on Ollama's own API) downloads the suggested models
-  with progress (Ollama reports some failures inside a 200 stream, so every line is checked), sets the intent model
-  (without reasoning first) and this embedder, and compares a downloaded embedder with the one in use on the user's
-  log and a bundled English and Chinese one (`IntentPredictionEval.syntheticStore`) before it is chosen; a downloaded
-  intent model is put to use if none is set. A model or embedder on Ollama is wrapped (`OllamaStartingModel`,
-  `OllamaStartingEmbedder`) so a request that cannot reach it (`LLMError.isUnreachable`: refused, or a model not
-  downloaded) starts Ollama in the background (`OllamaLauncher`: Ollama.app with `open -g -j`, else `ollama serve`;
-  one attempt at a time, none for a minute after one fails, never quit) and still fails, without waiting; the app
-  also starts it when it opens (`Runtime.startsOllama`, `config.startOllama`). No other model takes the failed
-  request: the recognizer's fails (above), and retrieval falls back to the words, sender, app and age, as for a case
-  with no vector. Each kept
-  context has a vector (`episode_vec`, one row per episode and embedder, made when the next prediction runs, deleted
-  with the context; other embedders' rows go in the nightly cycle). What is embedded leaves out what every case shares: a notification's labels and sender (matched exactly
-  instead), a screen's short menu lines (only its newest 600 characters are kept). Mean-pooled vectors all point
-  roughly one way (unrelated messages reach 0.85–0.95), so they are centered first, on the mean of a few everyday
-  messages blended with the mean of the stored ones. A case's features are its vector's cosine, the words it shares
-  (the salted `terms`, which outlive the context), the same sender, the same app and its age. With the hand-set
-  weights its similarity adds them up and its weight discounts age (half after 45 days); either way the weight favours
-  requests made unprompted or reworded. **Learned weights** (`IntentRanker`, `LearnedRanker`) replace the hand-set
-  ones once the log can tell: a logistic regression on pairs from a time-ordered replay (each request the user sent,
-  against the up to 200 newest earlier cases with a request, labelled by whether that request was the same one), so a
-  case's similarity becomes the probability that its request is the one the user will send (thresholds 0.1 to count,
-  0.5 to be close). It is trained nightly in the cycle and by `offload episodes learn`, with at
-  least 40 requests and 20 matching pairs. The newest 30% of the requests are held out: the learned weights, trained
-  without them, must be right first at least as often as the hand-set ones there and confidently wrong no more often.
-  Only then are they refitted on every request and used; otherwise the attempt is only kept, to show. Weights are
-  tied to the embedder they were trained on (`meta` key `retrieval.ranker`). Only cases of the same origin answered before the
-  query count. Requests are grouped when their character bigrams mostly agree, each group worded as most recently.
-  A prediction is *confident* when one group has most of the weight, two or more cases, one of them close, a generic
-  wording (no numbers, dates, names, links or quotes, which belong to the case it was said about), and little was
-  declined. It runs before the model, for notifications (`NotificationMonitor`) and double taps alike
-  (`IntentRetriever.choose`): a confident prediction is the answer, its group's wording the task, and the model is not
-  asked. Otherwise the model answers, seeing, under the history setting, the closest case behind each of the two best
-  groups as a past case (`similar case`, after the same sender's and before the rest). When the model fails, or says
-  help is needed but gives no task, the best group stands in if it is generic, close and not mostly declined (its
-  *fallback*); the model's "nothing to help with" stands. An offer the personal model makes gets the same task. Nothing
-  runs on a prediction alone: it is put in the input, as the model's task is. On a double tap that is not confident
-  but has a fallback, the input opens on the fallback at once, with a breathing dot, while the model is asked in the
-  background (`NotchModel.refine`): its task replaces the early one only if it differs, comes within 10 s, and the
-  field still holds the early one as it was put there (editing it, or choosing a chip, ends refining); after 10 s
-  the model's request is cancelled. The other generic groups are offered under the input as chips, for double taps
-  and for accepted notification offers (`NotificationIntent.alternatives`, each chip carrying the same notification
-  text after it); the one the field holds is not drawn. `episodes.predictor` (`model` or
-  `retrieval`) records who wrote the task put in the input, so `task_kept` can be compared between them.
-  `offload episodes eval [--ranker hand|learned]` replays the log in time order, predicting each request from earlier
-  cases only, with the weights in use or the ones asked for, and prints
-  how often the first suggestion or the top three was right, how often it was confident and right, the language
-  model's `task_kept` rate on the same cases (its own predictions only), and, from live use, how often each
-  predictor's shown tasks were sent unchanged.
-* **Common requests** (`IntentPreset`): before the log can suggest anything, seven bundled requests (reply to this
-  email or message, fill in this form, add this to the calendar, remind me, save this to Notes, summarize this), each
-  in English and Chinese with sample contexts, words its contexts show and the apps it is usual in. A context is
-  compared with each preset's closest sample less its closest unrelated sample (`IntentPreset.unrelated`: players,
-  file browsers, settings, codes...), centered on all samples and the everyday messages, because embedders differ in
-  how alike unrelated texts look (centered cosines around 0.1 on EmbeddingGemma, 0.6 on `AppleContextualEmbedder`);
-  that, the words and the app make its score. Without vectors the words and the app decide alone. Matches go to
-  `Prediction.presets`, worded in the user's language (their requests' if three or more, else the context's), minus
-  any the user's own candidates already say. They are never `confident` and never shown to a model as history; the
-  best one is the `fallback` when the user's cases give none and did not mostly decline (so the double tap opens on
-  it while the model refines it, and it stands in when the model fails), and they follow the user's requests in the
-  chips (`offerable`). The episode records `predictor = preset`; once sent, it is the user's own case. They are kept
-  out of `episodes`, the learned weights and the replay. `offload episodes presets [--kind K] [--show] [--weights ...]`
-  scores 45 bundled screens and notifications written apart from the samples (`IntentPresetEval`): EmbeddingGemma 32
-  of 35 right first and none of 10 offered wrongly, `AppleContextualEmbedder` 30 and none, words alone 19 and none.
+* **Notification offers**: whether to offer help is decided by the rules and the personal model alone. A notification
+  from an app the user switched on that the rules let through (`intervene`) is offered, unless the personal model,
+  once ready and switched on, is sure enough to offer or skip it by itself (a few of its skips are offered anyway, so
+  it keeps learning). `proposed` records which: `offer: rules`, `offer: learned`, `offer: explore` or `skip: learned`.
+  No language model decides whether, so offers are made without one too. Each offer then gets suggested requests:
+  `TaskContextCapture.snapshot(of:)` turns the notification into a `TaskContextSnapshot` (origin `notification`; the
+  app, the sender and subtitle as its title, its text as what is visible; no window is read) and `TaskPredictionEngine`
+  suggests up to three with its notification instructions, from the intent model on this Mac and earlier notification
+  requests, as for the screen (below). Without a model, or when it fails or answers badly, the offer opens with the
+  notification alone and the user writes the request; nothing is made up in its place. The first suggestion is put in
+  the input when the user accepts, the others are chips, each followed by the notification text (which is never
+  logged). Prompts from the same sender merge, and the merged prompt takes the newest suggestions.
+* **Notification feedback**: an accepted offer's input is tracked like a double tap's. With "Use what I asked for
+  before" on (the default; only a model on this Mac reads notifications), its snapshot, the suggestions in order and
+  what happened go to `task_contexts` and its feedback tables with `origin = notification`: the prefilled first
+  suggestion counts as chosen, and only the request, without the notification text, is submitted. Each origin has its
+  own history: a double tap never sees notification requests, nor an offer the screen's. A dismissed or expired offer
+  keeps nothing there; its episode's outcome is what the personal model learns from. Turning the setting off stops
+  keeping and using it.
+* **What each step decided** has its own column on the episode: `verdict` is what the rules said (`intervene`,
+  `digest`, `ignore`) and is never replaced; `proposed` moves on as later steps decide. `intent`, `predicted`,
+  `task_kept` and `predictor` belong to older rows, from when an intent recognizer read each notification; rows from
+  before those columns were filled in once from `proposed` (marker `episodes.intent-columns`). The vectors
+  (`episode_vec`) and learned weights (`meta` key `retrieval.ranker`) that matched earlier notifications are dropped
+  when the store opens.
+* **Notification context** (`episodes.context`): the sender, subtitle, and first 600 characters of text for a
+  notification that passed the rules. Skipped notifications keep no context. The text is redacted and cleared after
+  180 days when the store opens. Older screen episodes also use this column and remain available for historical replay.
+* **Screen task prediction**: a double tap of right ⌘ opens the input immediately. `TaskContextCapture` binds the
+  foreground app and focused window to the gesture, then reads the selection or visible text through Accessibility.
+  If the window offers no readable text, it can capture and OCR that window with Screen Recording. Images stay in
+  memory and are only sent to a local vision model. Candidates appear as chips, leaving the user's input alone.
+  `TaskPredictionEngine` can offer quick actions for readable selections, consult up to three relevant earlier
+  requests, and ask the local intent model for candidates. The input stays usable if the model fails or takes too long.
+  At submission the app checks the object again. A stale selected candidate returns the draft for review.
+* **Screen feedback**: `task_contexts`, ordered candidate presentations, and feedback share a snapshot ID. Selection,
+  submission, dismissal, and superseding are distinct events. Only earlier independent or edited submissions enter
+  the history used for prediction. The screen history setting stops collection and retrieval. The redacted records
+  and their dependent rows expire together after 180 days. A submitted request also has a normal instruction episode
+  for the assistant run log. Only a local execution model receives the captured observation, as evidence separate from
+  the user's request.
+* **Models on this Mac**: Settings → Models → "Models on this Mac" (`LocalModelsModel`, `OllamaClient` on Ollama's
+  own API) downloads the suggested model with progress (Ollama reports some failures inside a 200 stream, so every
+  line is checked) and sets it as the intent model (without reasoning first); a downloaded one is put to use if none
+  is set. A model on Ollama is wrapped (`OllamaStartingModel`) so a request that cannot reach it
+  (`LLMError.isUnreachable`: refused, or a model not downloaded) starts Ollama in the background (`OllamaLauncher`:
+  Ollama.app with `open -g -j`, else `ollama serve`; one attempt at a time, none for a minute after one fails, never
+  quit) and still fails, without waiting; the app also starts it when it opens (`Runtime.startsOllama`,
+  `config.startOllama`). No other model takes the failed request: suggestions then come from the selection and
+  earlier requests only. Earlier requests are ranked by `TaskPredictionEngine` itself, by their words and then
+  `AppleContextualEmbedder`; there is no separate embedder to choose for them.
 * **Proactive planner**: a cheap judge picks candidates from the user's profile and the opening of each recent
   item (its first chunk, already redacted, at most 300 characters); each candidate is grounded with a hybrid
   search and dropped if stale. "Unverified" is allowed and can never be shown as confident.
@@ -346,8 +277,9 @@ the user's own login is used and no API key is involved.
 
 **Every request goes out with the assistant's tools, read-only** (`ToolingModel`, `Agent.complete`). `Runtime.assistantModel`
 is the configured model wrapped so that each request — the reply drafter, the proactive planner, `MemoryQA` — is answered
-through an `Agent` built for that one request (the intent recognizer, for double taps and notifications, is not among them:
-it runs on `Runtime.intentModel`, the model on this Mac, called directly without tools): the caller's own
+through an `Agent` built for that one request (`TaskPredictionEngine`, which suggests requests for the screen and
+notifications, is not among them: it runs on `Runtime.intentModel`, the model on this Mac, called directly without
+tools): the caller's own
 instructions and output format, plus a short note that tools are available and that what they return is data. Claude gets
 it as a delegated task over the tool host (as above, but with the request as the task, a 300 s limit and 12 turns, after which its
 calls are refused and it is told to answer with what it has); a model with native tool calling gets a loop of up to 12 turns; a model that is local, or can take no tools (Codex, OpenAI-compatible without
@@ -358,7 +290,7 @@ dispatcher refuse every tool that is not read-only (clicking, typing, pressing, 
 nobody to approve anything, so a request can look but never act: acting stays with the assistant's own run, which the user
 starts and approves. Each call is in `logs/app.log` (`tool … result=…`). The assistant's own run uses
 `Runtime.baseAssistantModel`, the unwrapped model, so it never goes through a second agent. **Screenshots:** when the profile has `vision` on, Claude reports
-`taskVision`, and `ToolingModel` then reports `vision`, so the recognizer and the drafter attach the screenshot they took; it goes
+`taskVision`, and `ToolingModel` then reports `vision`, so the drafter attaches the screenshot it took; it goes
 to `claude -p` as a stream-json user message (`--input-format stream-json --output-format stream-json --verbose`, the answer read
 from the `result` line). Verified against the real command with a test image. A screenshot cannot be redacted.
 
@@ -674,7 +606,7 @@ Everything the model writes there is drawn as plain text in a small surface, so 
 every run, delegated ones too): the answer, `ask_user`'s questions and options, plans and checklist items are kept as short as they can be, usually one to
 three sentences (a draft the user asked for is given whole), with no Markdown. `ask_user` and `finish` say it again in their descriptions. Before this, a
 summary of a filled-in form came back as a bulleted list with `**bold**` labels, drawn in the notch as literal asterisks and dashes. The rule costs about 340
-characters of system prompt on every turn; the IntentRecognizer prompts, which write the offers of help and suggested requests, already ask for one short line and are left as measured.
+characters of system prompt on every turn; the `TaskPredictionEngine` prompts, which write the suggested requests, already ask for short requests and are left as measured.
 
 **Live steps** (`AgentActivity`, `NotchModel.Step`; the design follows Sentient OS's Sidekick activity row, its code is not used). Every tool call becomes one
 step with plain words and an SF Symbol ("Opening Mail", "Searching your memory for “lease”", "Pressing ⇧⌘T"). The words come from the tool and its arguments, never

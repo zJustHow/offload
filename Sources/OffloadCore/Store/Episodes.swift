@@ -39,11 +39,12 @@ public struct Episode: Sendable, Equatable, Identifiable {
     public var score: Double?
     /// The rules' first verdict on a notification (`intervene`, `digest`, `ignore`); unlike `proposed`, never updated.
     public var verdict: String?
-    /// The recognizer's help kind (`reply`…), `none`, or nil if it never ran.
+    /// The help kind (`reply`…) or `none` that the intent recognizer, since removed, gave older notifications; nil
+    /// otherwise. Suggestions for notifications are now kept with the screen's (`task_contexts`).
     public var intent: String?
-    /// The task the recognizer predicted the user would ask for.
+    /// The task the removed recognizer predicted for an older notification.
     public var predictedTask: String?
-    /// For an accepted offer: whether the predicted task was sent unchanged.
+    /// For an older accepted offer: whether the predicted task was sent unchanged.
     public var taskKept: Bool?
     /// What the user was looking at when this was decided: a notification that passed the rules, or the screen text a
     /// double tap read. Redacted; nil for instructions, for skipped notifications, and once older than the retention.
@@ -212,13 +213,20 @@ extension KnowledgeStore {
                 else if let r = head.range(of: " · task changed") { kept = false; head = String(head[..<r.lowerBound]) }
                 if ["intervene", "digest", "ignore"].contains(head) { verdict = head }
                 else if head.hasPrefix("offer: ") || head.hasPrefix("skip: ") { verdict = "intervene" }
-                if head == "skip: nothing to help with" { intent = "none" } else { intent = Self.offeredKind(head)?.rawValue }
+                if head == "skip: nothing to help with" { intent = "none" } else { intent = Self.offeredKind(head) }
                 try db.run(
                     "UPDATE episodes SET verdict = COALESCE(verdict, ?), intent = COALESCE(intent, ?), task_kept = COALESCE(task_kept, ?), proposed = ? WHERE id = ?",
                     [.opt(verdict), .opt(intent), .opt(kept.map { $0 ? 1 : 0 }), .text(head), .text(id)])
             }
             try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('episodes.intent-columns', '1')")
         }
+    }
+
+    /// The help kind in an older verdict like `offer: reply`, as the intent recognizer (since removed) wrote it.
+    static func offeredKind(_ verdict: String) -> String? {
+        guard verdict.hasPrefix("offer: ") else { return nil }
+        let word = verdict.dropFirst("offer: ".count).prefix { $0.isLetter }.lowercased()
+        return ["reply", "followUp", "reminder", "booking", "research"].first { $0.lowercased() == word }
     }
 
     // MARK: Keys
@@ -248,7 +256,7 @@ extension KnowledgeStore {
 
     /// Cap for a stored `action`; enough for a whole reply.
     static let actionLimit = 2_000
-    /// Cap for a stored `context`: the screen text the recognizer reads (`IntentRecognizer.maxScreenChars`).
+    /// Cap for a stored `context`: the screen text older double-tap episodes kept.
     static let contextLimit = 2_500
     /// How long `context` is kept; the rest of the row stays. Matches the window `intentHistory` searches.
     public static let contextRetention: TimeInterval = 180 * 86_400
@@ -300,21 +308,15 @@ extension KnowledgeStore {
             [.text(outcome.rawValue), .double(Clock.epoch(date)), .opt(Self.clean(action, limit: Self.actionLimit)), .text(id)]) > 0
     }
 
+    /// The vectors (`episode_vec`) and learned weights that matched earlier notifications are no longer used.
+    func dropRetrievalTables() throws {
+        try db.exec("DROP TABLE IF EXISTS episode_vec")
+        try db.run("DELETE FROM meta WHERE key = 'retrieval.ranker'")
+    }
+
     /// Replaces `proposed`, e.g. when a later step finds nothing to help with.
     public func setProposed(id: String, _ text: String) throws {
         try db.run("UPDATE episodes SET proposed = ? WHERE id = ?", [.opt(Self.clean(text, limit: 200)), .text(id)])
-    }
-
-    /// Stores the recognizer's help kind (or `none`) and predicted task. Leaves `proposed` to the caller.
-    public func setIntent(id: String, _ intent: NotificationIntent) throws {
-        let task = intent.task.trimmingCharacters(in: .whitespacesAndNewlines)
-        try db.run(
-            "UPDATE episodes SET intent = ?, predicted = ? WHERE id = ?",
-            [.text(intent.worthHelping ? intent.kind.rawValue : "none"), .opt(Self.clean(task.isEmpty ? nil : task)), .text(id)])
-    }
-
-    public func setTaskKept(id: String, _ kept: Bool) throws {
-        try db.run("UPDATE episodes SET task_kept = ? WHERE id = ?", [.int(kept ? 1 : 0), .text(id)])
     }
 
     /// Records a direct request as an `accepted` episode whose action is the request. `surface` is "offload.assistant"

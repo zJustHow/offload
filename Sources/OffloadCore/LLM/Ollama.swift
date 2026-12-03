@@ -105,23 +105,17 @@ public struct OllamaClient: Sendable {
     }
 }
 
-/// The small local models suggested for the two jobs one fits: reading notifications and the screen, and finding
-/// earlier cases like a new one.
+/// The small local model suggested for suggesting requests about the screen and notifications.
 public struct RecommendedLocalModel: Sendable, Identifiable, Equatable {
-    public enum Role: Sendable { case intent, episodeEmbedding }
     /// Ollama's name for it.
     public var id: String
-    public var role: Role
     public var title: String
     public var detail: String
     public var download: String
 
     public static let all: [RecommendedLocalModel] = [
-        RecommendedLocalModel(id: "qwen3.5:4b", role: .intent, title: "Qwen3.5 4B",
-                              detail: "Reads notifications and the screen: whether to offer help, and what you will likely ask. Strong in Chinese and English.",
+        RecommendedLocalModel(id: "qwen3.5:4b", title: "Qwen3.5 4B",
+                              detail: "Suggests what you will likely ask about the screen or a notification. Strong in Chinese and English.",
                               download: "3.3–4 GB"),
-        RecommendedLocalModel(id: "embeddinggemma", role: .episodeEmbedding, title: "EmbeddingGemma",
-                              detail: "Finds earlier cases like a new one, across Chinese and English.",
-                              download: "about 620 MB"),
     ]
 }

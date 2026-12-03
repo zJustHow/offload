@@ -33,6 +33,12 @@ final class AppModel: ObservableObject {
     @Published var doubleTapEnabled = UserDefaults.standard.bool(forKey: "doubleTapEnabled") {
         didSet { UserDefaults.standard.set(doubleTapEnabled, forKey: "doubleTapEnabled"); updateDoubleTap() }
     }
+    @Published var assistantContextHistory = UserDefaults.standard.object(forKey: "assistantContextHistory") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(assistantContextHistory, forKey: "assistantContextHistory")
+            if !assistantContextHistory { stopUsingTaskHistory(.screen) }
+        }
+    }
 
     /// Opt-in, since it reads every notification.
     @Published var notificationWatchEnabled = UserDefaults.standard.bool(forKey: "notificationWatchEnabled") {
@@ -44,7 +50,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var notificationApps: [NotificationAppChoice] = []
     /// Whether the personal model may decide on its own when confident.
     @Published private(set) var notificationLearned = false
-    /// Whether the intent recognizer may see past episodes (see `KnowledgeStore.intentHistory`).
+    /// Whether notification suggestions keep and use earlier notification requests (`KnowledgeStore.notificationHistoryEnabled`).
     @Published private(set) var notificationHistory = true
     /// Settings › Apps: what the last check of each connected app found, which remote apps are signed in, and which
     /// are being checked or signed in to, all by app name.
@@ -69,9 +75,8 @@ final class AppModel: ObservableObject {
     private lazy var notchController = NotchWindowController(model: notch)
     private let edgeGlow = ScreenEdgeGlowController()
     private var assistantTask: Task<Void, Never>?
-    /// The model refining a double tap's early suggestion, and the deadline that ends it (`refine`).
-    private var refineTask: Task<Void, Never>?
-    private var refineTimer: Task<Void, Never>?
+    private var taskPredictionWork: Task<Void, Never>?
+    private var taskPredictionTimer: Task<Void, Never>?
     private var hotkeyMonitors: [Any] = []
     var permissionTask: Task<Void, Never>?
 
@@ -89,14 +94,14 @@ final class AppModel: ObservableObject {
         notchController.onNotchClick = { [weak self] in self?.notch.present() }
         localModels.onDownloaded = { [weak self] name in self?.localModelDownloaded(name) }
         notch.onSubmit = { [weak self] text in self?.submitted(text) }
+        notch.onSuggestionSelected = { [weak self] suggestion in self?.selectedTaskSuggestion(suggestion) }
         notch.onStop = { [weak self] in self?.assistantTask?.cancel() }   // Stop then dismisses
         notch.onContinue = { [weak self] in self?.continueAssistant() }
         notch.onPromptEnd = { [weak self] prompt, outcome in self?.promptEnded(prompt, outcome) }
         notch.onDismiss = { [weak self] in   // closed without sending
-            self?.stopRefining()
             self?.pausedRun = nil
             self?.acceptedOffer = nil
-            self?.closeScreenEpisode()
+            self?.endTaskPredictionInput(.dismissed)
         }
         windows.onClose = { [weak self] id in self?.windowClosed(id) }
         wireHome()
@@ -141,8 +146,7 @@ final class AppModel: ObservableObject {
 
     /// Whether the assistant model is local. If not, what it is given (redacted) goes to the provider.
     var assistantIsLocal: Bool { runtime?.assistantModel.capabilities.isLocal ?? true }
-    /// Whether a model on this Mac reads notifications and the screen (`Runtime.intentModel`). Without one, double taps
-    /// and notification offers are off; the assistant's model never reads them.
+    /// Whether a model is configured on this Mac for notification offers and screen task predictions.
     var intentModelReady: Bool { runtime?.intentModel != nil }
 
     /// Restarts the notification monitor if enabled. The old monitor is always stopped: it holds the replaced runtime.
@@ -154,7 +158,9 @@ final class AppModel: ObservableObject {
         let monitor = NotificationMonitor(
             runtime: rt,
             onChange: { [weak self] status in Task { @MainActor in self?.notificationStatus = status } },
-            onIntervene: { [weak self] handled, intent in Task { @MainActor in self?.offerHelp(with: handled, intent: intent) } })
+            onIntervene: { [weak self] handled, snapshot, candidates in
+                Task { @MainActor in self?.offerHelp(with: handled, snapshot: snapshot, candidates: candidates) }
+            })
         monitor.start()
         notificationMonitor = monitor
         refreshNotificationApps()
@@ -170,13 +176,14 @@ final class AppModel: ObservableObject {
             .filter { !NotificationWatcher.ownApps.contains($0) && !$0.hasPrefix(NotificationWatcher.systemPrefix) }
         notificationLiveApps = live
         notificationLearned = (try? store.notificationLearned()) ?? false
-        notificationHistory = store.notificationHistoryEnabled(modelIsLocal: true)   // only a model on this Mac reads them
+        notificationHistory = store.notificationHistoryEnabled()
         notificationApps = seen.map { NotificationAppChoice(id: $0, name: Self.appName($0)) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     func setNotificationHistory(_ on: Bool) {
         try? runtime?.store.setNotificationHistory(on)
         notificationHistory = on
+        if !on { stopUsingTaskHistory(.notification) }
     }
 
     func setNotificationLearned(_ on: Bool) {
@@ -195,29 +202,30 @@ final class AppModel: ObservableObject {
     /// An accepted offer, kept until its task is sent (and recorded as the episode's action) or the notch closes.
     private struct AcceptedOffer { var id: String; var suggested: String }
     private var acceptedOffer: AcceptedOffer?
-    /// The episode a double tap logged, kept until the input it opened is sent or closed. `suggested` is the task put
-    /// in the input, or "" when it opened empty.
-    private struct ScreenEpisode { var id: String; var suggested: String }
-    private var screenEpisode: ScreenEpisode?
+    /// What each offer shown or queued was suggested for, by the prompt's `group`: merged prompts keep the newest.
+    private struct PendingOffer { var snapshot: TaskContextSnapshot; var candidates: [TaskPredictionCandidate] }
+    private var pendingOffers: [String: PendingOffer] = [:]
     /// Separates an offer's suggested task from the appended notification text.
     private static let offerContextMark = " — about this "
 
-    /// Offers help in the notch with a notification the recognizer flagged (or could not classify). The task is the
-    /// predicted request, if the recognizer gave one, plus the notification text, which exists only on screen.
-    private func offerHelp(with handled: NotificationWatcher.Handled, intent: NotificationIntent?) {
+    /// Offers help in the notch with a notification the rules (and the personal model) let through. The task is the
+    /// first suggested request, if any, plus the notification text, which exists only on screen; the other suggestions
+    /// are offered under the input, each with the same notification text after it.
+    private func offerHelp(with handled: NotificationWatcher.Handled, snapshot: TaskContextSnapshot,
+                           candidates: [TaskPredictionCandidate]) {
         let e = handled.notification.event
         let source = Self.appName(e.app)
         let who = e.title.isEmpty ? source : e.title
         let said = e.body.isEmpty ? e.subtitle : e.body
-        let summary = intent?.summary ?? ""
-        // No prediction, no request: the user writes it. The mark stays so the notification text is never logged.
-        let suggested = intent?.task ?? ""
+        // No suggestion, no request: the user writes it. The mark stays so the notification text is never logged.
+        let suggested = candidates.first?.task ?? ""
         let context = Self.offerContextMark + "\(source) notification from \(who): \(String(said.prefix(1_000)))"
-        // Other requests made about notifications like this one, each with the same notification text after it.
-        let offered = ([suggested] + (intent?.alternatives ?? [])).filter { !$0.isEmpty }.map { NotchModel.Suggestion($0, input: $0 + context) }
+        let offered = candidates.map { NotchModel.Suggestion($0.task, input: $0.task + context, candidateID: $0.id) }
+        let group = e.app + "\u{1F}" + e.title
+        pendingOffers[group] = PendingOffer(snapshot: snapshot, candidates: candidates)
         notch.offer(NotchModel.Prompt(
-            id: "notification:" + e.id, title: who, detail: String((summary.isEmpty ? said : summary).prefix(300)), source: source,
-            task: suggested + context, group: e.app + "\u{1F}" + e.title, suggestions: offered))
+            id: "notification:" + e.id, title: who, detail: String(said.prefix(300)), source: source,
+            task: suggested + context, group: group, suggestions: offered))
     }
 
     /// Records the prompt's outcome. Accepting puts the task in the notch input; nothing runs until it is sent.
@@ -225,14 +233,39 @@ final class AppModel: ObservableObject {
         let recorded: EpisodeOutcome
         switch outcome { case .accepted: recorded = .accepted; case .dismissed: recorded = .dismissed; case .expired: recorded = .expired }
         _ = try? runtime?.store.resolveEpisode(id: prompt.id, outcome: recorded, onlyIfPending: true)
+        let pending = pendingOffers.removeValue(forKey: prompt.group)
         if outcome == .accepted {
-            screenEpisode = nil
+            endTaskPredictionInput(.superseded)
             notch.present()
             notch.input = prompt.task
             notch.offerSuggestions(prompt.suggestions)
             // Parsed from the task: merged prompts keep the first id but the newest task.
             acceptedOffer = AcceptedOffer(id: prompt.id, suggested: Self.request(in: prompt.task))
+            if let pending { startNotificationInput(pending) }
         }
+    }
+
+    /// Tracks the input an accepted offer opened like a double tap's: its suggestions are recorded as shown, and the
+    /// first, which the input holds, as chosen. Nothing is kept while the notification history setting is off.
+    private func startNotificationInput(_ offer: PendingOffer) {
+        guard let rt = runtime else { return }
+        var input = TaskPredictionInput(store: rt.store, origin: .notification, keepsHistory: notificationHistory)
+        input.capture = (offer.snapshot, nil)
+        input.shown = offer.candidates
+        input.hasPresented = true
+        input.selectedID = offer.candidates.first?.id
+        if input.keepsHistory {
+            do {
+                try rt.store.recordTaskContext(offer.snapshot)
+                let modelName = offer.candidates.contains { $0.source == .model } ? rt.intentModel?.name : nil
+                try rt.store.recordTaskPrediction(snapshotID: offer.snapshot.id, candidates: offer.candidates, modelName: modelName)
+                input.recorded = true
+            } catch {
+                AppLog.shared.warning("notification suggestions: could not record the offer")
+            }
+        }
+        taskPredictionInput = input
+        if let first = input.selectedID { recordTaskFeedback(.selected, in: input, candidateID: first) }
     }
 
     /// Returns the request part of an offer's task, i.e. the text before `offerContextMark`.
@@ -242,12 +275,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Resolves the offer's episode with the sent request as its `action` (without the notification text, which is
-    /// never logged) and records whether the suggested task was sent unchanged.
+    /// never logged). Whether a suggestion was sent as it was is the input's feedback (`recordTaskFeedback`).
     private func recordAcceptedOffer(_ offer: AcceptedOffer, sent text: String, in store: KnowledgeStore) {
         let request = Self.request(in: text)
-        let kept = request == offer.suggested
         _ = try? store.resolveEpisode(id: offer.id, outcome: .accepted, action: request.isEmpty ? nil : request)
-        if !offer.suggested.isEmpty { try? store.setTaskKept(id: offer.id, kept) }
     }
 
     /// Returns an app's display name for a bundle identifier, falling back to the identifier's last component.
@@ -399,44 +430,28 @@ final class AppModel: ObservableObject {
 
     /// Cancels the notch's current task and runs `body` instead. A task waiting to continue is dropped.
     private func startNotchTask(_ body: @escaping @MainActor () async -> Void) {
-        stopRefining()
+        cancelTaskPredictionWork()
         pausedRun = nil
         assistantTask?.cancel()
         assistantTask = Task { @MainActor in await body() }
     }
 
     private static func elapsed(since start: Date) -> String { String(format: "%.1fs", Date().timeIntervalSince(start)) }
-    /// The total, then each part `phases` measured: "19.0s: screenshot 0.3s, OCR 0.5s". Just the total when none was.
-    private static func elapsed(since start: Date, _ phases: PhaseClock) -> String {
-        let parts = phases.summary
-        return elapsed(since: start) + (parts.isEmpty ? "" : ": " + parts)
-    }
-
     /// Runs the agent on a notch request. Computer control requires Screen Recording and Accessibility; sending and
     /// entering sensitive data need the user's approval.
     private func runAssistant(_ text: String) {
         guard let rt = runtime else { notch.fail("Not ready: \(startupError ?? "no configuration")"); return }
-        // The run is logged against the episode of what opened the input (an accepted offer, a double tap), or a new
-        // instruction episode; one request is one row.
-        let episodeID: String?
-        if let offer = acceptedOffer {
-            acceptedOffer = nil
-            recordAcceptedOffer(offer, sent: text, in: rt.store)
-            episodeID = offer.id
-        } else if let episode = screenEpisode {
-            screenEpisode = nil
-            // Sending the suggestion (changed or not) accepts it; typing into an empty input is a request of their own.
-            let sent = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try? rt.store.resolveEpisode(id: episode.id, outcome: episode.suggested.isEmpty ? .selfTask : .accepted, action: sent.isEmpty ? nil : sent)
-            if !episode.suggested.isEmpty { try? rt.store.setTaskKept(id: episode.id, sent == episode.suggested) }
-            episodeID = episode.id
-        } else {
-            episodeID = try? rt.store.recordInstruction(text, surface: "offload.assistant")
-        }
+        let offer = acceptedOffer
+        acceptedOffer = nil
+        let predictionInput = taskPredictionInput
+        taskPredictionInput = nil
         startNotchTask { [self] in
+            var recordedFeedback = false
+            defer {
+                if !recordedFeedback, let predictionInput { recordTaskFeedback(.superseded, in: predictionInput) }
+            }
             let canSee = ComputerPermissions.screenRecording
             let canAct = canSee && ComputerPermissions.accessibility
-            _ = try? rt.store.linkSelfTask(text)   // marks a matching recent notification as a missed case
             // `/app:prompt arguments` runs a connected app's prompt template.
             var task = text
             if text.hasPrefix("/") {
@@ -449,9 +464,44 @@ final class AppModel: ObservableObject {
                 ask: { [notch] question in await notch.requestAnswer(question: question) },
                 approval: { [notch] request in await notch.requestApproval(.init(request)) },
                 askQuestions: { [notch] questions in await notch.requestAnswers(questions.map { .init($0.question, options: $0.options) }) })
+            guard !Task.isCancelled else { return }
             if let toolNotice { AppLog.shared.warning(toolNotice) }
+            var observation: TaskContextSnapshot?
+            if let predictionInput, let capture = predictionInput.capture {
+                // A notification has no window to change; its text is already in the request.
+                let current = await capture.target?.isCurrent() ?? true
+                guard !Task.isCancelled else { return }
+                if current {
+                    if capture.target != nil { observation = capture.snapshot }
+                    let request = predictionInput.origin == .notification ? Self.request(in: text) : text
+                    if request.isEmpty {
+                        recordTaskFeedback(.superseded, in: predictionInput)
+                    } else {
+                        recordTaskFeedback(.submitted, in: predictionInput, candidateID: predictionInput.selectedID, request: request)
+                    }
+                    recordedFeedback = true
+                } else {
+                    recordTaskFeedback(.superseded, in: predictionInput)
+                    recordedFeedback = true
+                    if predictionInput.selectedID != nil {
+                        notch.input = text
+                        notch.fail("The window or selection changed. Reopen the assistant to review and send your request.")
+                        return
+                    }
+                }
+            }
+            let episodeID: String?
+            if let offer {
+                recordAcceptedOffer(offer, sent: text, in: rt.store)
+                episodeID = offer.id
+            } else {
+                episodeID = try? rt.store.recordInstruction(text, surface: "offload.assistant")
+                if predictionInput == nil { _ = try? rt.store.linkSelfTask(text) }
+            }
             let paused = PausedRun(agent: agent, continuation: nil, episodeID: episodeID, canSee: canSee, canAct: canAct)
-            await drive(paused, in: rt, recording: true) { onEvent in await agent.run(task: task, maxSteps: Self.assistantTurns, onEvent: onEvent) }
+            await drive(paused, in: rt, recording: true) { onEvent in
+                await agent.run(task: task, observedContext: observation, maxSteps: Self.assistantTurns, onEvent: onEvent)
+            }
         }
     }
 
@@ -529,184 +579,134 @@ final class AppModel: ObservableObject {
         } else { doubleTap.stop() }
     }
 
-    /// Notch steps for a double tap.
-    private static let lookingStep = (title: "Looking at your screen", symbol: "eye")
-    private static let recognizingStep = (title: "Working out what you need", symbol: "sparkles")
+    /// The input a double tap or an accepted offer opened, while it is open: what it was captured for, what was
+    /// suggested, and which suggestion was chosen. A notification has no window, so no `target`.
+    private struct TaskPredictionInput {
+        let id = UUID()
+        let store: KnowledgeStore
+        let origin: TaskContextSnapshot.Origin
+        let keepsHistory: Bool
+        var capture: (snapshot: TaskContextSnapshot, target: TaskContextCapture.Target?)?
+        var recorded = false
+        var shown: [TaskPredictionCandidate] = []
+        var hasPresented = false
+        var selectedID: String?
+    }
 
-    /// Reads the screen (without Offload's windows), showing steps and Stop in the notch, and asks the recognizer what
-    /// the user wants. The input then opens with the predicted task, if any; nothing runs until the user sends it.
-    /// Without a model on this Mac to read the screen, the notch says so and nothing is read.
+    private var taskPredictionInput: TaskPredictionInput?
+
+    /// Opens an editable composer immediately. The source is captured before the notch can take focus.
     private func startHelpWithScreen() {
-        let log = AppLog.shared
-        log.info("double-tap: triggered")
-        guard let rt = runtime else { log.warning("double-tap: ignored, Offload has not started"); return }
-        guard !cycleRunning else { log.info("double-tap: ignored, a sync cycle is running"); return }
-        guard let recognizer = NotificationMonitor.recognizer(rt) else {
-            log.info("double-tap: ignored, no model on this Mac reads the screen")
-            notch.present(); notch.fail(Self.noLocalModel)
-            return
+        guard [.hidden, .prompt, .answer, .error].contains(notch.phase) else { return }
+        let started = Date()
+        let source = TaskContextCapture.frontmost()
+        let canTakeScreenshot = ComputerPermissions.screenRecording
+        endTaskPredictionInput(.superseded)
+        notch.present()
+        guard notch.phase == .input, let rt = runtime, let source else { return }
+
+        let input = TaskPredictionInput(store: rt.store, origin: .screen, keepsHistory: assistantContextHistory)
+        let originalText = notch.input
+        taskPredictionInput = input
+        taskPredictionWork = Task { [weak self] in
+            guard let capture = await source.capture(at: started, allowScreenshot: canTakeScreenshot),
+                  !Task.isCancelled, let self, self.taskPredictionInput?.id == input.id, self.notch.phase == .input
+            else { return }
+            self.taskPredictionInput?.capture = (capture.snapshot, capture.target)
+            if input.keepsHistory {
+                do {
+                    try input.store.recordTaskContext(capture.snapshot)
+                    self.taskPredictionInput?.recorded = true
+                } catch {
+                    AppLog.shared.warning("screen prediction: could not record the context")
+                }
+            }
+
+            let presets = TaskPredictionEngine.presets(for: capture.snapshot)
+            if !presets.isEmpty { self.showTaskSuggestions(presets, startedAt: started) }
+            let engine = TaskPredictionEngine(store: rt.store, model: rt.intentModel)
+            let result = (try? await engine.suggest(for: capture.snapshot, image: capture.image, useHistory: input.keepsHistory)) ?? []
+            guard !Task.isCancelled, self.taskPredictionInput?.id == input.id, self.notch.phase == .input else { return }
+            let current = await capture.target.isCurrent(checkVisual: false)
+            guard !Task.isCancelled, self.taskPredictionInput?.id == input.id, self.notch.phase == .input else { return }
+            self.taskPredictionTimer?.cancel()
+            if current, let active = self.taskPredictionInput {
+                guard !active.hasPresented || (active.selectedID == nil && self.notch.input == originalText) else { return }
+                self.showTaskSuggestions(result, modelName: rt.intentModel?.name, startedAt: started)
+            } else {
+                self.notch.offerSuggestions([])
+                if self.taskPredictionInput?.selectedID == nil { self.endTaskPredictionInput(.superseded) }
+            }
         }
-        guard ComputerPermissions.screenRecording, ComputerPermissions.accessibility else {
-            log.warning("double-tap: missing permission (screen recording \(ComputerPermissions.screenRecording), accessibility \(ComputerPermissions.accessibility))")
-            ComputerPermissions.requestScreenRecording(); ComputerPermissions.requestAccessibility()
-            notch.present(); notch.fail("To help with what is on your screen I need Screen Recording and Accessibility permission. Allow them in System Settings, then try again.")
-            return
+        taskPredictionTimer = Task { [weak self] in
+            try? await Task.sleep(for: TaskPredictionEngine.presentationBudget)
+            guard !Task.isCancelled, let self, self.taskPredictionInput?.id == input.id, self.notch.phase == .input else { return }
+            self.taskPredictionWork?.cancel()
+            if self.taskPredictionInput?.hasPresented == false { self.showTaskSuggestions([], startedAt: started) }
         }
-        // Read before the notch appears, while the user's app is still frontmost.
-        let front = NSWorkspace.shared.frontmostApplication
-        let app = front?.localizedName ?? "", appKey = front?.bundleIdentifier ?? app
-        guard notch.beginWork(status: Self.lookingStep.title) else { log.info("double-tap: ignored, the notch is in use"); return }
-        screenEpisode = nil
-        startNotchTask { [self] in await helpWithScreen(rt, recognizer, app: app, appKey: appKey) }
     }
 
-    private static let noLocalModel = "To help with what is on your screen I need a model on this Mac to read it. Choose one in Settings → Models → Models on this Mac, then try again."
-
-    /// Closes the double tap's episode without a send: a suggestion closed is turned down; an empty input says nothing.
-    private func closeScreenEpisode() {
-        guard let episode = screenEpisode else { return }
-        screenEpisode = nil
-        if !episode.suggested.isEmpty { _ = try? runtime?.store.resolveEpisode(id: episode.id, outcome: .dismissed, onlyIfPending: true) }
+    private func showTaskSuggestions(_ candidates: [TaskPredictionCandidate], modelName: String? = nil, startedAt: Date) {
+        guard let input = taskPredictionInput, let capture = input.capture else { return }
+        var seen = Set([notch.input])
+        let shown = Array(candidates.filter { !$0.task.isEmpty && seen.insert($0.task).inserted }.prefix(NotchModel.maxSuggestions))
+        guard !input.hasPresented || shown.map(\.task) != input.shown.map(\.task) else { return }
+        var tracked = true
+        if input.recorded {
+            do {
+                try input.store.recordTaskPrediction(snapshotID: capture.snapshot.id, candidates: shown, modelName: modelName)
+            } catch {
+                tracked = false
+                AppLog.shared.warning("screen prediction: could not record the offered suggestions")
+            }
+        }
+        // Preserve the selection identity for the target check, even if this session's history is disabled.
+        taskPredictionInput?.shown = shown
+        taskPredictionInput?.hasPresented = true
+        if !tracked { taskPredictionInput?.recorded = false }
+        notch.offerSuggestions(shown.map { .init($0.task, candidateID: $0.id) })
+        AppLog.shared.info("screen prediction: \(shown.count) suggestions (\(Self.elapsed(since: startedAt)))")
     }
 
-    /// Logs a double tap: the screen text it read (redacted, its end kept, cleared after the retention), what the
-    /// recognizer or earlier cases made of it, and which of them wrote the suggested task. Answered when the input it
-    /// opened is sent or closed.
-    private func recordScreenEpisode(_ rt: Runtime, appKey: String, visible: String, intent: NotificationIntent?, suggested: String,
-                                     predictor: TaskPredictor? = nil) {
-        let text = visible.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let id = "screen:" + UUID().uuidString
+    private func selectedTaskSuggestion(_ suggestion: NotchModel.Suggestion) {
+        guard let id = suggestion.candidateID, let input = taskPredictionInput, input.shown.contains(where: { $0.id == id }) else { return }
+        taskPredictionInput?.selectedID = id
+        recordTaskFeedback(.selected, in: input, candidateID: id)
+    }
+
+    private func recordTaskFeedback(_ kind: TaskPredictionFeedbackKind, in input: TaskPredictionInput,
+                                    candidateID: String? = nil, request: String? = nil) {
+        guard input.recorded, let snapshot = input.capture?.snapshot else { return }
         do {
-            try rt.store.recordEpisode(Episode(id: id, origin: "screen", app: appKey, proposed: intent.map { $0.worthHelping ? "offer: \($0.kind.rawValue)" : "skip: nothing to help with" },
-                                               context: String(text.suffix(2_500))))
-            if let intent { try rt.store.setIntent(id: id, intent) }
-            if let predictor, !suggested.isEmpty { try rt.store.setPredictor(id: id, predictor) }
-            screenEpisode = ScreenEpisode(id: id, suggested: suggested)
+            try input.store.recordTaskPredictionFeedback(snapshotID: snapshot.id, kind: kind, candidateID: candidateID, request: request)
         } catch {
-            AppLog.shared.warning("double-tap: could not log the episode: \(error)")
+            AppLog.shared.warning("screen prediction: could not record \(kind) feedback")
         }
     }
 
-    private func helpWithScreen(_ rt: Runtime, _ recognizer: IntentRecognizer, app: String, appKey: String) async {
-        // Logs counts, kinds and durations only, never screen content or the task.
-        let log = AppLog.shared, started = Date(), phases = PhaseClock()
-        func elapsed() -> String { Self.elapsed(since: started) }
-        // The total, then each part so far: "19.0s: screenshot 0.3s, OCR 0.5s, earlier cases 0.9s, …".
-        func breakdown() -> String { Self.elapsed(since: started, phases) }
-        // True once cancelled or the notch no longer shows the work (Stop does both).
-        func stopped() -> Bool {
-            guard Task.isCancelled || !notch.isShowingWork else { return false }
-            log.info("double-tap: stopped (\(breakdown()))")
-            return true
-        }
-
-        notch.beginStep(Self.lookingStep.title, symbol: Self.lookingStep.symbol)
-        let shot: Data, visible: String
-        do {
-            shot = try await phases.measure("screenshot") { try await MacComputerController(excludingOwnWindows: true).screenshot() }
-            // Vision OCR is synchronous and slow on first use; off the main actor, the notch keeps animating.
-            visible = await phases.measure("OCR") {
-                await Task.detached(priority: .userInitiated) { (try? OCR.recognize(imageData: shot)) ?? "" }.value
-            }
-        } catch {
-            log.error("double-tap: could not read the screen after \(breakdown()): \(error)")
-            notch.fail("Couldn't read your screen: \(ErrorText.friendly(error))")
-            return
-        }
-        if stopped() { return }
-
-        notch.beginStep(Self.recognizingStep.title, symbol: Self.recognizingStep.symbol)
-        // Earlier cases first (milliseconds): a confident prediction is the answer and the model is not asked; a close
-        // one stands in when the model fails or gives no task.
-        let prediction = await phases.measure("earlier cases") { await NotificationMonitor.screenPrediction(rt, text: visible, appKey: appKey) }
-        // Other requests made in cases like this one, then common ones it looks like, offered under the input.
-        let alternatives = (prediction?.offerable ?? []).map { NotchModel.Suggestion($0.task) }
-        if stopped() { return }
-        // Not sure enough to answer alone, but close enough to start with: the input opens on it at once, and the model
-        // may still replace it while the user leaves it untouched.
-        if let prediction, !prediction.confident, let early = prediction.fallback {
-            recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: early.intent, suggested: early.task, predictor: early.predictor)
-            notch.finishWork(input: early.task, suggestions: alternatives, refining: true)
-            let source = early.preset.map { "the common request \($0)" } ?? "earlier cases"
-            log.info("double-tap: opened the notch with an early task from \(source) (\(breakdown())); the model may still refine it")
-            refine(rt, recognizer, early: early.task, alternatives: alternatives, visible: visible, shot: shot, app: app, appKey: appKey)
-            return
-        }
-        let choice = await IntentRetriever.choose(prediction) {
-            try await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey, phases: phases)
-        }
-        if let error = choice.modelError, !Task.isCancelled {
-            log.warning("double-tap: intent recognition failed after \(breakdown()): \(error)")
-            // The model on this Mac is not there (Ollama not running, the model not downloaded): no other reads the screen.
-            if LLMError.isUnreachable(error) {
-                notch.fail("Couldn't reach the model on this Mac that reads your screen (\(ErrorText.friendly(error))). Check Settings → Models → Models on this Mac, then try again.")
-                return
-            }
-        }
-        let intent = choice.intent
-        if let intent {
-            let source = choice.predictor == .retrieval ? ", task from earlier cases" : choice.predictor == .preset ? ", a common request" : ""
-            log.info("double-tap: intent \(intent.worthHelping ? intent.kind.rawValue : "none")\(source) (\(visible.count) characters on screen, \(breakdown()))")
-        }
-        if stopped() { return }
-
-        // Nothing further runs until the user sends the input.
-        guard let intent, intent.worthHelping else {
-            recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: intent, suggested: "")
-            notch.finishWork(suggestions: alternatives)
-            log.info("double-tap: opened the notch empty (\(elapsed()))")
-            return
-        }
-        let suggested = intent.task
-        recordScreenEpisode(rt, appKey: appKey, visible: visible, intent: intent, suggested: suggested, predictor: choice.predictor)
-        notch.finishWork(input: suggested, suggestions: [NotchModel.Suggestion(suggested)] + alternatives)
-        log.info("double-tap: opened the notch with a suggested \(intent.kind.rawValue) task (\(elapsed()))")
+    private func endTaskPredictionInput(_ outcome: TaskPredictionFeedbackKind) {
+        cancelTaskPredictionWork()
+        guard let input = taskPredictionInput else { return }
+        taskPredictionInput = nil
+        recordTaskFeedback(outcome, in: input)
+        notch.offerSuggestions([])
     }
 
-    /// Seconds the model has to replace an early suggestion; after that the user has been reading it, and the model's
-    /// request is cancelled.
-    private static let refineWindow: TimeInterval = 10
-
-    /// Asks the model about the screen in the background while the input shows `early` from earlier cases. Its task
-    /// replaces `early` only if it is a different one, comes within `refineWindow`, and the field still holds `early` as
-    /// it was put there (`NotchModel.refine`); the episode then records the model's task. Sending or closing the input
-    /// stops it (`stopRefining`). A model that fails, unreachable included, leaves `early` as it is.
-    private func refine(_ rt: Runtime, _ recognizer: IntentRecognizer, early: String, alternatives: [NotchModel.Suggestion], visible: String, shot: Data,
-                        app: String, appKey: String) {
-        stopRefining()
-        let log = AppLog.shared, started = Date(), phases = PhaseClock()
-        guard let episodeID = screenEpisode?.id else { notch.endRefining(); return }
-        refineTask = Task { [weak self] in
-            let intent = try? await recognizer.recognize(screen: visible, screenshot: shot, app: app, appKey: appKey, phases: phases)
-            guard let self, !Task.isCancelled else { return }
-            self.refineTimer?.cancel()
-            let took = Self.elapsed(since: started, phases)
-            guard let intent, intent.worthHelping, !intent.task.isEmpty, intent.task != early, self.screenEpisode?.id == episodeID,
-                  self.notch.refine(input: intent.task, suggestions: [NotchModel.Suggestion(intent.task), NotchModel.Suggestion(early)] + alternatives)
-            else {
-                self.notch.endRefining()
-                log.info("double-tap: kept the early task; the model answered in \(took)")
-                return
-            }
-            self.screenEpisode?.suggested = intent.task
-            try? rt.store.setIntent(id: episodeID, intent)
-            try? rt.store.setPredictor(id: episodeID, .model)
-            log.info("double-tap: the model replaced the early task (\(took))")
-        }
-        refineTimer = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.refineWindow * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
-            self.refineTask?.cancel()
-            self.notch.endRefining()
-            let done = phases.summary
-            log.info("double-tap: kept the early task; the model took longer than \(Int(Self.refineWindow))s\(done.isEmpty ? "" : " (done by then: \(done))")")
-        }
+    /// Stops keeping the open input's history when its origin's setting is turned off.
+    private func stopUsingTaskHistory(_ origin: TaskContextSnapshot.Origin) {
+        guard let input = taskPredictionInput, input.origin == origin else { return }
+        cancelTaskPredictionWork()
+        recordTaskFeedback(.superseded, in: input)
+        taskPredictionInput?.recorded = false
+        taskPredictionInput?.shown = []
+        notch.offerSuggestions([])
     }
 
-    private func stopRefining() {
-        refineTask?.cancel(); refineTimer?.cancel()
-        refineTask = nil; refineTimer = nil
+    private func cancelTaskPredictionWork() {
+        taskPredictionWork?.cancel()
+        taskPredictionTimer?.cancel()
+        taskPredictionWork = nil
+        taskPredictionTimer = nil
     }
 
     #if DEBUG

@@ -1,53 +1,20 @@
 import XCTest
 @testable import OffloadCore
 
-/// A notification episode's rules verdict, recognized intent and predicted task are stored in separate columns.
+/// A notification episode's rules verdict has its own column; rows from when an intent recognizer ran also carry its
+/// intent and whether its task was kept, filled in from `proposed`.
 final class EpisodeIntentTests: XCTestCase {
-    private func notification(_ store: KnowledgeStore, id: String = "notification:1", verdict: String = "intervene") throws {
-        try store.recordEpisode(Episode(id: id, origin: "notification", app: "com.test.chat", proposed: verdict, verdict: verdict))
-    }
-
     func testTheRulesVerdictSurvivesWhatComesAfter() throws {
         let store = try T.store()
-        try notification(store)
-        try store.setProposed(id: "notification:1", "offer: reply")
-        try store.setIntent(id: "notification:1", NotificationIntent(worthHelping: true, kind: .reply, task: "Tell Priya Friday works"))
+        try store.recordEpisode(Episode(id: "notification:1", origin: "notification", app: "com.test.chat", proposed: "intervene", verdict: "intervene"))
+        try store.setProposed(id: "notification:1", "offer: rules")
         let e = try XCTUnwrap(store.episode(id: "notification:1"))
         XCTAssertEqual(e.verdict, "intervene", "what the rules said is kept")
-        XCTAssertEqual(e.proposed, "offer: reply", "the running verdict still moves on as before")
-        XCTAssertEqual(e.intent, "reply")
-        XCTAssertEqual(e.predictedTask, "Tell Priya Friday works")
-        XCTAssertNil(e.taskKept)
-        try store.setTaskKept(id: "notification:1", false)
-        XCTAssertEqual(try store.episode(id: "notification:1")?.taskKept, false)
-        XCTAssertEqual(try store.episode(id: "notification:1")?.proposed, "offer: reply", "nothing is added to the verdict any more")
-    }
-
-    func testNothingToHelpWithIsRecordedAsNone() throws {
-        let store = try T.store()
-        try notification(store)
-        try store.setIntent(id: "notification:1", NotificationIntent(worthHelping: false, kind: .other))
-        let e = try XCTUnwrap(store.episode(id: "notification:1"))
-        XCTAssertEqual(e.intent, "none")
-        XCTAssertNil(e.predictedTask, "no task was predicted")
-    }
-
-    func testThePredictedTaskIsRedactedAndCapped() throws {
-        let store = try T.store()
-        try notification(store)
-        try store.setIntent(id: "notification:1", NotificationIntent(worthHelping: true, kind: .reply, task: "Pay with 4111 1111 1111 1111 " + String(repeating: "x", count: 900)))
-        let task = try XCTUnwrap(store.episode(id: "notification:1")?.predictedTask)
-        XCTAssertFalse(task.contains("4111 1111"))
-        XCTAssertLessThanOrEqual(task.count, 400)
-    }
-
-    func testTheHistoryShownToTheRecognizerReadsTheIntentColumn() throws {
-        let store = try T.store()
-        try store.recordEpisode(Episode(id: "notification:old", origin: "notification", app: "com.test.chat", proposed: "offer: learned",
-                                        outcome: .accepted, intent: "followUp"))
-        XCTAssertEqual(KnowledgeStore.offeredKind("offer: learned"), nil)
-        let e = try XCTUnwrap(store.episode(id: "notification:old"))
-        XCTAssertEqual(e.intent.flatMap { NotificationIntent.Kind(rawValue: $0) }, .followUp)
+        XCTAssertEqual(e.proposed, "offer: rules", "the running verdict still moves on")
+        XCTAssertNil(e.intent)
+        XCTAssertNil(e.predictedTask)
+        XCTAssertNil(KnowledgeStore.offeredKind("offer: rules"))
+        XCTAssertEqual(KnowledgeStore.offeredKind("offer: followUp"), "followUp")
     }
 
     /// Migration: rows that encoded all of this in `proposed` are backfilled once from that text.
@@ -78,7 +45,7 @@ final class EpisodeIntentTests: XCTestCase {
         XCTAssertNil(try row("f").verdict, "only notifications have a rules verdict")
         XCTAssertNil(try row("a").predictedTask, "a predicted task from then was never kept")
         // Reopening does not re-run the backfill or overwrite a later intent.
-        try store.setIntent(id: "d", NotificationIntent(worthHelping: true, kind: .booking))
+        try db.exec("UPDATE episodes SET intent = 'booking' WHERE id = 'd'")
         _ = try KnowledgeStore(db: db)
         XCTAssertEqual(try row("d").intent, "booking")
     }

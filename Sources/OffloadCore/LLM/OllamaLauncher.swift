@@ -119,18 +119,3 @@ struct OllamaStartingModel: LanguageModel {
         }
     }
 }
-
-/// An embedder on Ollama that starts Ollama when it cannot be reached, like `OllamaStartingModel`.
-struct OllamaStartingEmbedder: Embedder {
-    let inner: Embedder
-    let launcher: OllamaLauncher
-
-    var name: String { inner.name }
-
-    func embed(_ texts: [String]) async throws -> [EmbeddedVector?] {
-        do { return try await inner.embed(texts) } catch {
-            if LLMError.isUnreachable(error) { launcher.startInBackground() }
-            throw error
-        }
-    }
-}

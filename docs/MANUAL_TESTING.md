@@ -85,21 +85,31 @@ sqlite3 .sandbox/home/offload.sqlite "select verdict, title, reason from items o
     without asking, then ask before sending, with the draft shown in the question; say No and the message must stay
     unsent in the field. Ask it to sign in somewhere: filling the password field must be asked about first. Then ask it to do something on the
     Mac: the screen edge should glow only once it starts clicking or typing. With "Help with what is on screen"
-    on in Settings, double-tap the right ⌘ key over a chat with a message waiting: the notch should open at once on the
-    steps, with Stop, as for a request you typed ("Looking at your screen", then "Working out what you need", with any
-    tool the model calls, such as a memory search, as a step of its own), never as a single line in the notch; Stop
-    should close it and nothing should follow. Then the input should open with a suggested reply in it (for example
-    "reply that Friday works") and nothing else should happen. Send it: "Drafting a reply" and its tool steps should
-    show the same way, then the draft in the notch with Copy and Insert, reaching the reply field (unsent) only on Insert; close the
-    notch instead and nothing should be drafted. Do it over an article or a form: the notch should open with a
-    suggested task in the input (for example "summarize this article"); over an empty desktop it should open empty.
-    Each double tap leaves `double-tap:` lines in `logs/app.log`. For a fast look
+    on in Settings, select a paragraph in an editor and double-tap the right ⌘ key. The input should open
+    immediately, then show suggestions beneath it. Start typing before the suggestions load and confirm the text is
+    preserved. Choose a suggestion, edit it, and submit. Over an empty desktop or without a local intent model, the
+    input should still work. If the source window or selection changes before a chosen suggestion is submitted,
+    the draft should be kept for review. Prediction timings appear in the `screen prediction:` log messages.
+    For a fast look
     at one window: `OFFLOAD_DEBUG_WINDOW=home|onboarding|suggestions|settings|chats
     Scripts/sandbox.sh app`.
 13. **No network.** Repeat any command with `offline` instead of `run`. With the default built-in models
     nothing needs the network.
 14. **Reset.** `reindex` then `cycle` rebuilds the index; `init --force` starts over. Resetting the index from
     the app (Settings > Advanced) also deletes the copied writing-style examples (`writing-style.md`).
+15. **Task prediction replay.** Run `offload task-prediction eval --synthetic`. Check that all three strategies
+    report the same number of cases. With a local model, repeat using `--local-model`. After collecting screen-help
+    requests, run `offload task-prediction eval --personal --limit 20` to replay the saved text and inspect aggregate
+    action, target, parameter, coverage, and timing counts.
+
+### Live screen-help check
+
+Use test text in two windows. Enable screen help in Settings and give the running app Accessibility permission.
+Check the right Command double tap opens the blank composer immediately, and that a suggestion refers to the
+selected text in the foreground window. After choosing a candidate, switch to the other window with the keyboard
+before submitting. The assistant should preserve the draft for review. Repeat after changing the selection. If two
+displays are available, put the foreground window on the secondary display and repeat. With Screen Recording
+enabled, try a window that draws text but exposes no readable AX text. It should offer suggestions about that window.
 
 ## What this cannot test
 

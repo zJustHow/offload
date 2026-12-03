@@ -57,8 +57,8 @@ final class OllamaFallbackTests: XCTestCase {
         for _ in 0..<200 where starts.value == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(starts.value, 1, "started in the background")
 
-        let bad = OllamaStartingEmbedder(inner: Failing(error: LLMError.badResponse("odd")), launcher: launcher)
-        _ = try? await bad.embed(["x"])
+        let bad = OllamaStartingModel(inner: MockModel { _ in throw LLMError.badResponse("odd") }, launcher: launcher)
+        _ = try? await bad.complete(system: "s", user: "u")
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(starts.value, 1, "a server that answers badly is running: nothing to start")
     }
@@ -68,7 +68,7 @@ final class OllamaFallbackTests: XCTestCase {
         XCTAssertTrue(LLMError.isUnreachable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)), "as URLSession throws it")
         XCTAssertTrue(LLMError.isUnreachable(LLMError.http(status: 404, body: #"{"error":"model \"qwen3.5:4b\" not found, try pulling it first"}"#)))
         XCTAssertFalse(LLMError.isUnreachable(LLMError.http(status: 500, body: "")))
-        XCTAssertFalse(LLMError.isUnreachable(IntentError.unreadable), "an answer, however bad, came")
+        XCTAssertFalse(LLMError.isUnreachable(LLMError.badResponse("odd")), "an answer, however bad, came")
         XCTAssertFalse(LLMError.isUnreachable(URLError(.cancelled)))
     }
 
@@ -84,18 +84,14 @@ final class OllamaFallbackTests: XCTestCase {
         XCTAssertFalse(try Runtime(paths: AppPaths(support: home), config: cfg).startsOllama, "nothing set on Ollama")
 
         cfg.intent = ModelProfile(provider: .openaiCompatible, baseURL: Self.ollama, model: "qwen3.5:4b", thinking: false)
-        cfg.episodeEmbedding = EmbeddingProfile(kind: .openaiCompatible, baseURL: Self.ollama, model: "embeddinggemma")
         let rt = try Runtime(paths: AppPaths(support: home), config: cfg)
         XCTAssertTrue(rt.startsOllama)
         XCTAssertTrue(rt.intentModel is OllamaStartingModel)
-        XCTAssertTrue(rt.episodeEmbedder is OllamaStartingEmbedder)
-        XCTAssertEqual(rt.episodeEmbedder.name, "oai.embeddinggemma", "the same name, so the same vectors")
 
         cfg.startOllama = false
         let off = try Runtime(paths: AppPaths(support: home), config: cfg)
         XCTAssertFalse(off.startsOllama)
         XCTAssertFalse(off.intentModel is OllamaStartingModel)
-        XCTAssertFalse(off.episodeEmbedder is OllamaStartingEmbedder)
 
         XCTAssertTrue(OllamaClient.serves("http://127.0.0.1:11434/v1"))
         XCTAssertFalse(OllamaClient.serves("http://localhost:1234/v1"), "LM Studio's")
@@ -105,38 +101,34 @@ final class OllamaFallbackTests: XCTestCase {
     // MARK: - Not falling back
 
     func testAnUnreachableIntentModelIsNotHandedToAnother() async throws {
-        let local = IntentRecognizer(model: MockModel(name: "qwen") { _ in throw Self.refused })
-        do { _ = try await local.recognize(NotificationEvent(app: "com.test.chat", title: "Alice", body: "Are you coming tonight?")); XCTFail() } catch {
-            XCTAssertTrue(LLMError.isUnreachable(error), "the caller is told, and offers nothing: \(error)")
-        }
-        do { _ = try await local.recognize(screen: "Alice: are you coming tonight?", app: "Messages", appKey: "com.apple.MobileSMS"); XCTFail() } catch {
-            XCTAssertTrue(LLMError.isUnreachable(error), "the double tap too: \(error)")
-        }
-        let bad = IntentRecognizer(model: MockModel { _ in "not json" })
-        do { _ = try await bad.recognize(NotificationEvent(app: "a", title: "b", body: "c")); XCTFail() } catch {
-            XCTAssertEqual(error as? IntentError, .unreadable, "a bad answer came: it is not taken for an unreachable model")
-        }
+        let asked = Box(0)
+        let engine = TaskPredictionEngine(store: try T.store(), model: MockModel(name: "qwen") { _ in asked.mutate { $0 += 1 }; throw Self.refused })
+        let snapshot = TaskContextCapture.snapshot(of: NotificationEvent(app: "com.test.chat", title: "Alice", body: "Are you coming tonight?"))
+        let suggested = try await engine.suggest(for: snapshot, useHistory: false)
+        XCTAssertEqual(asked.value, 1)
+        XCTAssertEqual(suggested, [], "nothing stands in for the model: the offer opens with the notification alone")
     }
 
-    func testEarlierCasesAreFoundByTheirWordsWhenTheEmbedderIsDown() async throws {
-        let store = try T.store(), now = Date(timeIntervalSince1970: 1_790_000_000)
-        func logged(_ title: String, _ body: String, daysAgo: Double, asked: String) throws {
-            let e = NotificationEvent(date: now.addingTimeInterval(-daysAgo * 86_400), app: "com.test.chat", title: title, body: body)
-            let id = "notification:" + e.id
-            try store.recordEpisode(Episode(id: id, createdAt: e.date, origin: "notification", app: e.app, sender: try store.senderKey(title),
-                                            proposed: "offer: reply", verdict: "intervene", intent: "reply",
-                                            context: KnowledgeStore.notificationContext(e)), titleAndBody: (title, body))
-            try store.resolveEpisode(id: id, outcome: .accepted, at: e.date.addingTimeInterval(60), action: asked)
+    func testEarlierRequestsAreFoundByTheirWordsWhenTheEmbedderIsDown() async throws {
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        func earlier(_ title: String, _ body: String, daysAgo: Double, asked: String) -> TaskPredictionExample {
+            let at = now.addingTimeInterval(-daysAgo * 86_400)
+            let snapshot = TaskContextCapture.snapshot(of: NotificationEvent(date: at, app: "com.test.chat", title: title, body: body), at: at)
+            return TaskPredictionExample(snapshot: snapshot, request: asked, respondedAt: at.addingTimeInterval(60))
         }
-        try logged("Alice", "Can you send me the slides from the planning meeting?", daysAgo: 3, asked: "send them the slides")
-        try logged("Bob", "Could you send me the slides from the planning meeting today?", daysAgo: 10, asked: "send them the slides")
-        try logged("Carol", "Lunch on the terrace tomorrow?", daysAgo: 5, asked: "say yes to lunch")
-
+        let examples = [
+            earlier("Alice", "Can you send me the slides from the planning meeting?", daysAgo: 3, asked: "send them the slides"),
+            earlier("Carol", "Lunch on the terrace tomorrow?", daysAgo: 5, asked: "say yes to lunch"),
+        ]
+        let seen = Box<[CompletionRequest]>([])
+        let model = MockModel(name: "qwen") { request in seen.mutate { $0.append(request) }; return #"{"tasks":["send Dan the slides"]}"# }
+        let engine = TaskPredictionEngine(store: try T.store(), model: model, embedder: Failing(error: Self.refused))
         let event = NotificationEvent(date: now, app: "com.test.chat", title: "Dan", body: "Please send me the slides from the planning meeting")
-        let retriever = IntentRetriever(store: store, embedder: Failing(error: Self.refused))
-        let p = try await retriever.predict(try .notification(event, store: store, now: now))
-        XCTAssertEqual(p.best?.task, "send them the slides", "\(p.candidates)")
-        XCTAssertFalse(p.candidates.contains { $0.task == "say yes to lunch" && $0.similarity >= p.best!.similarity })
+        let suggested = try await engine.suggest(for: TaskContextCapture.snapshot(of: event, at: now), examples: examples, strategy: .related)
+        XCTAssertEqual(suggested.map(\.task), ["send Dan the slides"])
+        let prompt = try XCTUnwrap(seen.value.first?.messages.last?.text)
+        XCTAssertTrue(prompt.contains("send them the slides"), prompt)
+        XCTAssertFalse(prompt.contains("say yes to lunch"), "an unrelated case is not shown")
     }
 }
 

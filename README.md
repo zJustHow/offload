@@ -64,16 +64,17 @@ open build/Offload.app
   ask first. Operating the Mac needs Screen Recording and Accessibility; without them the assistant answers from
   memory only. A task gets 25 turns (requests to the model); one that runs out says where it got to, and Continue
   gives it 25 more.
-- **Help with the screen**: double-tap the right ⌘ key (Settings → General); it needs a model on this Mac to read
-  the screen (see Models). The notch shows the steps while that model reads the screen and works out what you need, then puts its suggestion in the input for you to edit,
-  send or dismiss. Nothing happens until you send it; then it goes to the assistant like anything you type there.
+- **Help with the screen**: double-tap the right ⌘ key (Settings → General) to open an editable request. Offload reads
+  the selection or focused window with Accessibility and can fall back to OCR of that window with Screen Recording.
+  Suggestions appear below the input. A model on this Mac can propose additional requests. Offload learns from the
+  requests you send in this flow when **Learn from my screen-help requests** is enabled.
   Before it knows what you usually ask, common requests (reply to this email, fill in this form, add this to the
   calendar, save this to Notes...) open the input at once when the screen looks like them, while the model refines
   them, and are offered under it; what you send becomes yours, and suggested again next time.
-- **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules, a learned
-  preference model and the model on this Mac whether a notification needs you, and offers help in the notch.
-  Without a model on this Mac, notifications are read and logged but none is offered. Your answers are
-  logged and train the preference model.
+- **Notification help**: Offload reads the notification centre (Full Disk Access), decides with rules and a learned
+  preference model whether a notification needs you, and offers help in the notch with suggested requests from the
+  model on this Mac and what you asked about earlier notifications. Without a model on this Mac, offers open with
+  the notification alone. Your answers are logged and train the preference model.
 - **Home and Settings**: what was indexed, source health, the last run, and settings for profile, sources,
   connected apps, models, privacy, the nightly run and diagnostics.
 
@@ -117,12 +118,19 @@ the authoritative full reconciliation.
 | `suggestions` | Review prepared suggestions |
 | `notify`, `notifications` | Decide what to do with a notification; read and learn from the notification centre |
 | `episodes` | The decision log, and step-by-step records of agent runs |
+| `task-prediction eval` | Compare screen-help predictions with no history, recent history, and related history |
 | `mcp` | MCP server on stdio |
 | `schedule install` | Nightly cycle through a per-user LaunchAgent |
 | `eval` | Compare retrieval strategies on the bundled corpus |
 | `reset --yes` | Delete the index (never your source files) |
 
 Run `offload help` for every flag.
+
+`offload task-prediction eval --synthetic` runs the bilingual fixture. Add `--local-model` to generate and grade
+suggestions with the configured local intent model. `--personal --limit 20` replays recent self-authored screen-help
+requests from the local database and prints aggregate counts. Each case can only use feedback received before it.
+The personal replay opens the database read-only and uses the local model for grading. Replay timings cover saved
+text only.
 
 ### Use your memory from Claude
 
@@ -170,30 +178,19 @@ The `assistant` model is used for answers, drafts, the agent and suggestions:
 offload config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--vision]
 ```
 
-Reading notifications and the screen (intent recognition) needs a model of its own on this Mac: the built-in one, or
-Ollama or LM Studio on localhost. The assistant's model never reads them, so without one double taps and notification
-offers are off, and a hosted model is refused here. A small local one answers in a second or two and keeps
-notifications on this Mac. `--no-thinking` stops models that reason by default (Qwen3.5) from doing so on these short
-answers; `--clear` removes it:
+Suggested requests for notification offers and the screen use a separate model on this Mac, such as the built-in
+model, Ollama, or LM Studio on localhost. Offers and the screen-help composer still open without one. `--no-thinking`
+disables reasoning on short predictions for models such as Qwen3.5. `--clear` removes the configured model.
 
 ```bash
 offload config model intent --provider ollama --model qwen3.5:4b --no-thinking
 ```
 
 Settings → Models → "Models on this Mac" does the same without the command line: it finds Ollama (or links to its
-download), downloads the suggested models (Qwen3.5 4B, EmbeddingGemma) with progress, sets which model reads
-notifications and which finds earlier cases, and compares a downloaded embedder with the one in use first.
-When a model set there is on Ollama, Offload starts Ollama (hidden, in the menu bar) when it opens and when a request
-finds it stopped; it never quits it. While Ollama is not running, notifications are not offered, a double tap says it
-cannot reach the model, and earlier cases are found by their words. "Start Ollama when Offload needs it" turns the starting off.
-
-Finding earlier cases like a new notification can have its own embedding model too, without re-indexing everything.
-Compare it with the one in use first, on your log or on a bundled English and Chinese one:
-
-```bash
-offload episodes compare --kind openai --model embeddinggemma --synthetic
-offload config embedding --for episodes --kind openai --model embeddinggemma
-```
+download), downloads the suggested model (Qwen3.5 4B) with progress, and sets it as the model that suggests
+requests. When a model set there is on Ollama, Offload starts Ollama (hidden, in the menu bar) when it opens and when
+a request finds it stopped. While Ollama is unreachable, suggestions come from the selection and earlier requests
+only. "Start Ollama when Offload needs it" controls automatic startup.
 
 | Provider | Notes |
 |---|---|
@@ -209,8 +206,8 @@ API keys are stored in the Keychain, never in the config file. Indexing uses onl
 **Every request to a hosted model goes out with the assistant's tools, read-only** (`ToolingModel`). The reply
 drafter, planner and Q&A may search memory, read the screen (when permitted), use the web or a
 connected app before answering; any tool that would change something is refused, and every call is
-audit-logged. Local models and models without tool support get the request unchanged; so does the intent
-recognizer, which runs on the model on this Mac. Only the agent run, which
+audit-logged. Local models and models without tool support get the request unchanged; so do the suggested
+requests for the screen and notifications, which come from the model on this Mac. Only the agent run, which
 you start and approve step by step, can act.
 
 ## Privacy
@@ -246,7 +243,7 @@ Sources/OffloadCore            the library
   Sources/                     connectors: files, Mail, iMessage, WhatsApp, Notes, SiYuan, Calendar, Google
   LLM/                         model providers, subscription CLIs, subprocess handling
   Tools/                       tool registry, permissions, hooks, dispatcher, tool host; memory/computer/web tools
-  Agents/                      memory service, Q&A, reply drafter, agent loop, ToolingModel, intent recognizer,
+  Agents/                      memory service, Q&A, reply drafter, agent loop, ToolingModel, task prediction,
                                notification decider and preference model, proactive planner, computer control
   MCP/                         stdio MCP server, and the client for other MCP servers
   Runtime/                     config, Keychain, wiring, the cycle, live sync, health checks, shared wording, logging

@@ -39,10 +39,9 @@ SETUP
   config show
   config model assistant --provider <apple|openai|anthropic|claude-cli|codex-cli> [--model M] [--base-url U] [--key-stdin] [--vision] [--memory-tools] [--agent-tools]
   config model intent --provider <apple|ollama|lmstudio|openai> [--model M] [--base-url U] [--no-thinking] | --clear
-                                           the model on this Mac that reads notifications and the screen (a URL on
-                                           localhost); without one, double taps and notification offers are off
-  config embedding [--for episodes] --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
-                                           --for episodes: only for finding earlier cases like a new one (the index is kept)
+                                           the model on this Mac (a URL on localhost) that suggests requests for
+                                           notification offers and the screen
+  config embedding --kind <apple-contextual|apple-sentence|hashing|openai> [--model M] [--base-url U] [--key-stdin]
   sources add-folder <path> | remove-folder <path> | list
   sources chats <imessage|whatsapp>        list chats you could opt into
   sources select <imessage|whatsapp> <chat-id>...
@@ -74,12 +73,8 @@ USE
                                            read the Mac's notification centre (needs Full Disk Access) and log what would be done; nothing is shown
   episodes [stats | list [--limit N]]      the decision log the assistant learns your preferences from
   episodes runs [--limit N] | run <id>     what the assistant did on each task, step by step
-  episodes eval [--origin notification|screen] [--ranker hand|learned] [--show N]
-                                           replay the log: would earlier cases have suggested what you then asked for?
-  episodes learn                           learn from your answers how to weigh earlier cases (also nightly)
-  episodes compare --kind K [--model M] [--base-url U] [--synthetic]
-                                           replay with the embedder in use and another; --synthetic uses a bundled bilingual log
-  episodes presets [--kind K] [--show]     how well bundled screens match the common requests offered before your log can
+  task-prediction eval [--synthetic | --personal] [--local-model] [--limit N]
+                                           replay screen-help predictions against three history strategies
   mcp                                     MCP server on stdio for Claude Desktop / Claude Code
   eval                                     compare retrieval strategies on the bundled corpus
   schedule <install|uninstall|status>      run the cycle nightly through launchd
@@ -111,6 +106,7 @@ do {
     case "notify": try await Commands.notify(args)
     case "notifications": try await Commands.notifications(args)
     case "episodes": try await Commands.episodes(args)
+    case "task-prediction": try await Commands.taskPrediction(args)
     case "mcp": try await Commands.mcp(args)
     case "eval": try await Commands.eval()
     case "schedule": try Commands.schedule(args)

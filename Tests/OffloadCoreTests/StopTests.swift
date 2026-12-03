@@ -37,11 +37,12 @@ final class StopTests: XCTestCase {
         return condition()
     }
 
-    /// A hosted model whose calls never finish in time; `sawCancel` records that a call was cancelled.
+    /// A model (hosted unless `local`) whose calls never finish in time; `sawCancel` records that a call was cancelled.
     struct Stuck: LanguageModel {
         var sawCancel: Box<Bool>?
+        var local = false
         var name: String { "stuck" }
-        var capabilities: ModelCapabilities { ModelCapabilities(contextChars: 40_000, isLocal: false) }
+        var capabilities: ModelCapabilities { ModelCapabilities(contextChars: 40_000, isLocal: local) }
         func complete(_ request: CompletionRequest) async throws -> String {
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { sawCancel?.mutate { $0 = true }; throw error }
             return #"{"help":false}"#
@@ -62,26 +63,19 @@ final class StopTests: XCTestCase {
         XCTAssertTrue(gone, "the program was ended")
     }
 
-    func testStoppingTheRecognizerCancelsTheModelCallAtOnce() async throws {
+    func testStoppingASuggestionCancelsTheModelCallAtOnce() async throws {
         let sawCancel = Box<Bool>(false)
-        let recognizer = IntentRecognizer(model: Stuck(sawCancel: sawCancel))
+        let engine = TaskPredictionEngine(store: try KnowledgeStore(db: .inMemory()), model: Stuck(sawCancel: sawCancel, local: true))
+        let snapshot = TaskContextCapture.snapshot(of: NotificationEvent(app: "com.test.chat", title: "Jake", body: "who teaches HUMA?"))
         let started = Date()
-        let call = Task { try await recognizer.recognize(screen: "Jake: who teaches HUMA?") }
+        let call = Task { try await engine.suggest(for: snapshot, useHistory: false) }
         try await Task.sleep(nanoseconds: 200_000_000)
         call.cancel()
-        do { _ = try await call.value; XCTFail("a stopped recognition has no answer") } catch {
+        do { _ = try await call.value; XCTFail("a stopped suggestion has no answer") } catch {
             XCTAssertTrue(error is CancellationError, "stopped, not timed out: \(error)")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "it does not wait out the 45 s limit")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "it does not wait out the model's time limit")
         let cancelled = try await eventually(within: 2) { sawCancel.value }
         XCTAssertTrue(cancelled, "the model call itself was cancelled")
-    }
-
-    func testTheTimeLimitStillHolds() async throws {
-        let recognizer = IntentRecognizer(model: Stuck())
-        recognizer.timeout = 0.2
-        do { _ = try await recognizer.recognize(screen: "x"); XCTFail("expected the time limit") } catch {
-            XCTAssertFalse(error is CancellationError, "a time limit is not a stop: \(error)")
-        }
     }
 }

@@ -173,13 +173,10 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     public var googleCalendarEnabled = false
     /// Model for answers, reply drafts, suggestions and the agent. Ingestion uses no language model.
     public var assistant: ModelProfile = .apple
-    /// Model that reads notifications and the screen to tell whether to offer help and what the user will ask
-    /// (`IntentRecognizer`); nil uses `assistant`. A small local one answers faster and keeps notifications on this Mac.
+    /// Model that suggests what the user will ask about the screen or a notification (`TaskPredictionEngine`). It must
+    /// run on this Mac; nil, or one elsewhere, leaves suggestions to the selection and earlier requests.
     public var intent: ModelProfile?
     public var embedding: EmbeddingProfile = .default
-    /// Embedding for finding earlier cases like a new notification or screen (`IntentRetriever`); nil uses `embedding`.
-    /// Changing it embeds only the kept contexts again, not the index.
-    public var episodeEmbedding: EmbeddingProfile?
     /// Starts Ollama when a model or embedder set here is on it and it is not running: when the app opens, and when a
     /// request finds it down (`OllamaLauncher`).
     public var startOllama = true
@@ -198,7 +195,7 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
     public init() {}
 
     /// Decodes leniently: missing keys (configs from older versions) take the defaults, which the synthesized decoder
-    /// would reject. Unknown keys from older versions (`vaultPath`, `triage`, `knowledge`) are ignored.
+    /// would reject. Unknown keys from older versions (`vaultPath`, `triage`, `knowledge`, `episodeEmbedding`) are ignored.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = OffloadConfig()
@@ -214,7 +211,6 @@ public struct OffloadConfig: Codable, Equatable, Sendable {
         assistant = try c.decodeIfPresent(ModelProfile.self, forKey: .assistant) ?? d.assistant
         intent = try c.decodeIfPresent(ModelProfile.self, forKey: .intent)
         embedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .embedding) ?? d.embedding
-        episodeEmbedding = try c.decodeIfPresent(EmbeddingProfile.self, forKey: .episodeEmbedding)
         startOllama = try c.decodeIfPresent(Bool.self, forKey: .startOllama) ?? d.startOllama
         scheduleHour = try c.decodeIfPresent(Int.self, forKey: .scheduleHour) ?? d.scheduleHour
         liveSync = try c.decodeIfPresent(Bool.self, forKey: .liveSync) ?? d.liveSync

@@ -72,10 +72,10 @@ public final class Database: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     public let path: String
 
-    public init(path: String) throws {
+    public init(path: String, readOnly: Bool = false) throws {
         self.path = path
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK, let db else {
             let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
             if let db { sqlite3_close(db) }
@@ -84,7 +84,7 @@ public final class Database: @unchecked Sendable {
         handle = db
         sqlite3_busy_timeout(db, 5000)
         try exec("PRAGMA foreign_keys = ON;")
-        if path != ":memory:" {
+        if !readOnly, path != ":memory:" {
             try exec("PRAGMA journal_mode = WAL;")
             try exec("PRAGMA synchronous = NORMAL;")
         }

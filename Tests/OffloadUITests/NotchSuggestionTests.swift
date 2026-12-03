@@ -36,6 +36,27 @@ final class NotchSuggestionTests: XCTestCase {
         XCTAssertEqual(m.visibleSuggestions.map(\.label), ["reply briefly"])
     }
 
+    func testSuggestionsArriveWithoutReplacingTypedTextAndReportTheSelection() {
+        let m = NotchModel()
+        var selected: [String?] = []
+        m.onSuggestionSelected = { selected.append($0.candidateID) }
+        m.present()
+        m.input = "my request"
+        let suggestion = NotchModel.Suggestion("Summarize the selection", candidateID: "summary")
+        m.offerSuggestions([suggestion])
+        XCTAssertEqual(m.input, "my request")
+        XCTAssertTrue(selected.isEmpty)
+        let stale = NotchModel.Suggestion("Older task", candidateID: "stale")
+        m.useSuggestion(stale)
+        XCTAssertEqual(m.input, "my request")
+        XCTAssertTrue(selected.isEmpty)
+        m.useSuggestion(suggestion)
+        m.input += " in three sentences"
+        m.submit()
+        m.useSuggestion(suggestion)
+        XCTAssertEqual(selected, ["summary"])
+    }
+
     func testAnEarlySuggestionIsReplacedOnlyWhileUntouched() {
         let m = opened("summarize it", ["translate it"], refining: true)
         XCTAssertTrue(m.refining)
@@ -91,5 +112,16 @@ final class NotchSuggestionTests: XCTestCase {
                                        suggestions: [.init("say yes"), .init("decline politely")])
         XCTAssertEqual(prompt.suggestions.count, 2)
         XCTAssertEqual(NotchModel.Prompt(id: "1", title: "", detail: "", source: "", task: "", group: "").suggestions, [], "none by default")
+    }
+
+    func testAMergedPromptTakesTheNewestSuggestions() {
+        let m = NotchModel()
+        m.offer(NotchModel.Prompt(id: "1", title: "Priya", detail: "lunch?", source: "Messages", task: "say yes", group: "g",
+                                  suggestions: [.init("say yes", candidateID: "a")]))
+        m.offer(NotchModel.Prompt(id: "2", title: "Priya", detail: "or dinner?", source: "Messages", task: "pick dinner", group: "g",
+                                  suggestions: [.init("pick dinner", candidateID: "b"), .init("decline", candidateID: "c")]))
+        XCTAssertEqual(m.prompt?.id, "1", "the first keeps its place")
+        XCTAssertEqual(m.prompt?.task, "pick dinner")
+        XCTAssertEqual(m.prompt?.suggestions.map(\.candidateID), ["b", "c"], "what was suggested for the newest message")
     }
 }
