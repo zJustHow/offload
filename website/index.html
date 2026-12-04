@@ -71,7 +71,7 @@
 
   <!-- Hero -->
   <section class="hero">
-    <div class="hero-lights" aria-hidden="true"><i class="light hero-bloom"></i><i class="light hero-slats"></i></div>
+    <canvas class="light hero-light" data-light="hero" aria-hidden="true"></canvas>
     <div class="container hero-grid">
       <div class="hero-copy">
         <div class="badges" data-reveal>
@@ -204,7 +204,7 @@
 
   <!-- Scattered -->
   <section class="loose" data-animate>
-    <i class="light horizon" aria-hidden="true"></i>
+    <canvas class="light" data-light="horizon" aria-hidden="true"></canvas>
     <div class="floaties" aria-hidden="true">
       <span class="fl pill" style="--x:5%;--y:12%;--d:-1s">Booking code for Lisbon?</span>
       <span class="fl tile" style="--x:19%;--y:30%;--d:-3s"><svg class="ic"><use href="#i-mail"/></svg><b class="count">23</b></span>
@@ -231,8 +231,6 @@
 
   <!-- Meet Offload -->
   <section class="band" id="features" data-animate>
-    <i class="light band-glow sky" aria-hidden="true"></i>
-    <i class="light band-glow amber" aria-hidden="true"></i>
     <div class="container feat-grid" data-features>
       <div class="feat-copy">
         <p class="eyebrow" data-reveal><span class="mark xs"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>Meet Offload</p>
@@ -262,6 +260,7 @@
       </div>
 
       <div class="feat-stage" data-reveal style="--rd:.1s">
+      <canvas class="light" data-light="band" aria-hidden="true"></canvas>
         <!-- 01 Search -->
         <div class="feat-panel active" id="fp-1">
           <div class="ui search-ui">
@@ -438,6 +437,7 @@
 
       <div class="mcards">
         <article class="mcard feature" data-reveal>
+          <canvas class="light" data-light="card" aria-hidden="true"></canvas>
           <h3>On this Mac</h3>
           <p class="sub">Apple's on-device model</p>
           <div class="big">Built in</div>
@@ -499,13 +499,7 @@
   <!-- CTA -->
   <section class="cta-wrap" id="download">
     <div class="cta" data-animate>
-      <div class="grid-bg" aria-hidden="true"></div>
-      <div class="edge-glow on" aria-hidden="true">
-        <i style="--w:1.5px;--b:0px;--o:.9;--d:0s"></i>
-        <i style="--w:3px;--b:4px;--o:.8;--d:-.5s"></i>
-        <i style="--w:6px;--b:14px;--o:.55;--d:-1s"></i>
-        <i style="--w:10px;--b:30px;--o:.4;--d:-1.5s"></i>
-      </div>
+      <canvas class="light" data-light="cta" aria-hidden="true"></canvas>
       <div class="cta-inner">
         <span class="mark lg" data-reveal aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-sparkle"/></svg></span>
         <p class="cta-eyebrow" data-reveal style="--rd:.05s">Stop digging</p>
@@ -557,6 +551,7 @@
 </main>
 
 <footer class="site">
+  <canvas class="light" data-light="footer" aria-hidden="true"></canvas>
   <div class="container">
     <div class="foot-grid">
       <div>
@@ -589,6 +584,7 @@
   </div>
 </footer>
 
+<script src="light.js"></script>
 <script src="main.js"></script>
 </body>
 </html>
